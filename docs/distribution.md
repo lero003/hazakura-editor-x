@@ -2,7 +2,7 @@
 
 SwiftPM のビルド対象は `HazakuraNext`。内部のモジュール名を保ち、配布アプリを `Hazakura Editor X.app`、Bundle ID を `dev.hazakura.editor-x` とする。開発用 ID は `dev.hazakura.editor-x.dev`。Xcode で開く場合はルートの `Package.swift` を使う。
 
-通常開発は `bash scripts/run-dev.sh --build-only`。Swift テストとアドホック DMG、別 ID・署名不一致・余分な権限を拒否する検査は [CI](../.github/workflows/native.yml) を参照。OKF の同梱 JS のみを再生成するときは `npm ci`、`npm run build:okf`、`npm run check:okf` を順に実行する。
+通常開発は `bash scripts/run-dev.sh --build-only`。Swift テストは `swift test --no-parallel`、アドホック DMG と誤った ID・署名・権限の拒否検査は `bash scripts/test-direct-release-bundle.sh` をローカルで実行する。GitHub 上で検証するときは [Actions](../.github/workflows/native.yml) から手動で起動する。OKF の同梱 JS のみを再生成するときは `npm ci`、`npm run build:okf`、`npm run check:okf` を順に実行する。
 
 ## 配布候補の作成
 
