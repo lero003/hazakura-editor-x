@@ -200,9 +200,9 @@ func stop(_ message: String, status: Int32) -> Never {
 
 func verifyProbe(at app: URL, signing: BundleSigning = .adHoc) throws {
     let sandboxOnly: Set<String> = ["com.apple.security.app-sandbox"]
-    let host = DevelopmentBundle(name: "Core AI probe host", id: "dev.hazakura.editor.next.core-ai-probe.dev",
+    let host = DevelopmentBundle(name: "Core AI probe host", id: "dev.hazakura.editor-x.core-ai-probe.dev",
                                  entitlementKeys: sandboxOnly, executable: "HazakuraNextCoreAIProbeHost", hasProbeService: true)
-    let service = DevelopmentBundle(name: "Core AI probe service", id: "dev.hazakura.editor.next.core-ai-probe.service.dev",
+    let service = DevelopmentBundle(name: "Core AI probe service", id: "dev.hazakura.editor-x.core-ai-probe.service.dev",
                                     entitlementKeys: sandboxOnly, executable: "HazakuraNextCoreAIProbeService", packageType: "XPC!")
     let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
     let services = contents.appending(path: "XPCServices", directoryHint: .isDirectory)
@@ -336,8 +336,8 @@ func verifyCoreAIMachO(at url: URL, minimumOS: UInt32 = 0x001B0200) throws {
 }
 
 func verifyCoreAIService(at bundle: URL) throws {
-    let serviceID = "dev.hazakura.editor.next.core-ai.service.dev"
-    let workerID = "dev.hazakura.editor.next.core-ai.worker.dev"
+    let serviceID = "dev.hazakura.editor-x.core-ai.service.dev"
+    let workerID = "dev.hazakura.editor-x.core-ai.worker.dev"
     let service = "HazakuraNextCoreAIService"
     let worker = "HazakuraNextCoreAIWorker"
     let label = "Core AI service"
@@ -413,7 +413,7 @@ func verifyCoreAIService(at bundle: URL) throws {
 
 func verifyCoreAIHost(at app: URL) throws {
     let label = "Core AI assembly host"
-    let host = DevelopmentBundle(name: label, id: "dev.hazakura.editor.next.dev", entitlementKeys: [])
+    let host = DevelopmentBundle(name: label, id: "dev.hazakura.editor-x.dev", entitlementKeys: [])
     let files = FileManager.default
     guard try files.attributesOfItem(atPath: app.path)[.type] as? FileAttributeType == .typeDirectory else {
         throw Failure(reason: "\(label): expected a non-symlink app directory")
@@ -433,13 +433,13 @@ func verifyCoreAIHost(at app: URL) throws {
                                      "CFBundleName", "CFBundleDisplayName", "LSMinimumSystemVersion",
                                      "LSMultipleInstancesProhibited"]
     guard Set(plist.keys) == expectedKeys, plist["LSMinimumSystemVersion"] as? String == "26.0",
-          plist["CFBundleName"] as? String == "Hazakura Editor Next",
-          plist["CFBundleDisplayName"] as? String == "Hazakura Editor Next (Core AI Assembly)",
+          plist["CFBundleName"] as? String == "Hazakura Editor X",
+          plist["CFBundleDisplayName"] as? String == "Hazakura Editor X (Core AI Assembly)",
           let singleInstance = plist["LSMultipleInstancesProhibited"] as? NSNumber,
           CFGetTypeID(singleInstance) == CFBooleanGetTypeID(), singleInstance.boolValue else {
         throw Failure(reason: "\(label): expected the unconfigured macOS 26 host Info.plist")
     }
-    let serviceName = "dev.hazakura.editor.next.core-ai.service.dev.xpc"
+    let serviceName = "dev.hazakura.editor-x.core-ai.service.dev.xpc"
     let services = app.appending(path: "Contents/XPCServices", directoryHint: .isDirectory)
     guard try files.contentsOfDirectory(atPath: services.path) == [serviceName] else {
         throw Failure(reason: "\(label): expected exactly one embedded Core AI service")
@@ -457,20 +457,20 @@ let sandboxPreviewEntitlements: Set<String> = [
     "com.apple.security.app-sandbox",
     "com.apple.security.files.user-selected.read-write",
 ]
-let sandboxSavePreviewName = "Hazakura Editor Next Sandbox Save Preview"
+let sandboxSavePreviewName = "Hazakura Editor X Sandbox Save Preview"
 let expected = [
-    DevelopmentBundle(name: "Hazakura Editor Next", id: "dev.hazakura.editor.next.dev", entitlementKeys: [],
+    DevelopmentBundle(name: "Hazakura Editor X", id: "dev.hazakura.editor-x.dev", entitlementKeys: [],
                       hasTextDocumentTypes: true),
-    DevelopmentBundle(name: "Hazakura Editor Next Assist Demo", id: "dev.hazakura.editor.next.assist-demo.dev", entitlementKeys: []),
-    DevelopmentBundle(name: "Hazakura Editor Next Sandbox Preview", id: "dev.hazakura.editor.next.sandbox-preview.dev",
+    DevelopmentBundle(name: "Hazakura Editor X Assist Demo", id: "dev.hazakura.editor-x.assist-demo.dev", entitlementKeys: []),
+    DevelopmentBundle(name: "Hazakura Editor X Sandbox Preview", id: "dev.hazakura.editor-x.sandbox-preview.dev",
                       entitlementKeys: sandboxPreviewEntitlements),
-    DevelopmentBundle(name: sandboxSavePreviewName, id: "dev.hazakura.editor.next.sandbox-save-preview.dev",
+    DevelopmentBundle(name: sandboxSavePreviewName, id: "dev.hazakura.editor-x.sandbox-save-preview.dev",
                       entitlementKeys: sandboxPreviewEntitlements, expectedDisplayName: sandboxSavePreviewName),
 ]
 do {
     if args.count == 2, args[0] == "--device-qa", !args[1].isEmpty {
-        let name = "Hazakura Editor 5 Device QA"
-        try DevelopmentBundle(name: name, id: "dev.hazakura.editor.next.device-qa.dev",
+        let name = "Hazakura Editor X Device QA"
+        try DevelopmentBundle(name: name, id: "dev.hazakura.editor-x.device-qa.dev",
                               entitlementKeys: sandboxPreviewEntitlements.union(["com.apple.security.network.client", "com.apple.security.files.bookmarks.app-scope"]),
                               expectedDisplayName: name, hasTextDocumentTypes: true)
             .verify(at: URL(fileURLWithPath: args[1], isDirectory: true), editorResources: true)
@@ -489,7 +489,7 @@ do {
                               editorResources: true)
         }
     } else {
-        stop("Usage: swift next/scripts/verify-dev-bundles.swift <SwiftPM bin path> | --device-qa <QA app path> | --core-ai-xpc-probe <probe app path> | --signed-core-ai-xpc-probe <signed probe app path> | --core-ai-xpc-service <service .xpc path> | --core-ai-xpc-host <app path>", status: 2)
+        stop("Usage: swift scripts/verify-dev-bundles.swift <SwiftPM bin path> | --device-qa <QA app path> | --core-ai-xpc-probe <probe app path> | --signed-core-ai-xpc-probe <signed probe app path> | --core-ai-xpc-service <service .xpc path> | --core-ai-xpc-host <app path>", status: 2)
     }
 } catch let failure as Failure {
     stop(failure.reason, status: 1)

@@ -43,7 +43,7 @@ struct MarkdownEPUBExportTests {
         let package = try document("EPUB/package.opf", in: files, namespace: "http://www.idpf.org/2007/opf")
         let root = try #require(package.rootElement())
         #expect(root.attribute(forName: "version")?.stringValue == "3.0")
-        #expect(try nodes("title", in: package).map(\.stringValue) == ["Hazakura Editor"])
+        #expect(try nodes("title", in: package).map(\.stringValue) == ["Hazakura Editor X"])
         #expect(try nodes("language", in: package).map(\.stringValue) == ["und"])
         let id = try #require(nodes("identifier", in: package).first as? XMLElement)
         #expect(root.attribute(forName: "unique-identifier")?.stringValue == id.attribute(forName: "id")?.stringValue)
@@ -595,7 +595,7 @@ struct MarkdownEPUBExportTests {
             #expect(try nodes(tag, in: chapter).isEmpty)
         }
         let package = try document("EPUB/package.opf", in: files, namespace: "http://www.idpf.org/2007/opf")
-        #expect(try nodes("title", in: package).map(\.stringValue) == ["Hazakura Editor"])
+        #expect(try nodes("title", in: package).map(\.stringValue) == ["Hazakura Editor X"])
         #expect(try nodes("language", in: package).map(\.stringValue) == ["und"])
         for path in ["EPUB/package.opf", "EPUB/nav.xhtml"] {
             let raw = String(decoding: try #require(files[path]), as: UTF8.self)

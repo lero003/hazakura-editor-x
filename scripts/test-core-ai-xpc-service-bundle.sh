@@ -7,8 +7,8 @@ if (( $# != 1 )) || [[ -z "$1" ]]; then
 fi
 
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-service_id=dev.hazakura.editor.next.core-ai.service.dev
-worker_id=dev.hazakura.editor.next.core-ai.worker.dev
+service_id=dev.hazakura.editor-x.core-ai.service.dev
+worker_id=dev.hazakura.editor-x.core-ai.worker.dev
 bundle="$(CDPATH= cd -- "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")"
 worker_name=HazakuraNextCoreAIWorker
 verifier="$project/scripts/verify-dev-bundles.swift"

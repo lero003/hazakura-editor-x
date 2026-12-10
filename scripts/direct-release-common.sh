@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Shared metadata and staging operations for the direct distribution scripts.
 project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-bundle_id=dev.hazakura.editor.direct
-app_name='Hazakura Editor (GitHub).app'
+bundle_id=dev.hazakura.editor-x
+app_name='Hazakura Editor X.app'
 product=HazakuraNext
 minimum_os=26.0
 
@@ -44,11 +44,10 @@ write_direct_info() {
     local release_version
     release_version="$(direct_release_version "$version" "$build" "$channel")"
     # Share the existing app metadata and Alternate document registrations.
-    /usr/bin/install -m 644 "$project/Resources/TestFlight-Info.plist" "$target"
+    /usr/bin/install -m 644 "$project/Resources/DirectRelease-Info.plist" "$target"
     /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id" "$target"
-    /usr/bin/plutil -replace CFBundleShortVersionString -string "$version" "$target"
+    /usr/bin/plutil -insert CFBundleShortVersionString -string "$version" "$target"
     /usr/bin/plutil -insert CFBundleVersion -string "$build" "$target"
-    /usr/bin/plutil -remove ITSAppUsesNonExemptEncryption "$target"
     /usr/bin/plutil -insert HazakuraDirectTeamIdentifier -string "$team" "$target"
     /usr/bin/plutil -insert HazakuraSourceRevision -string "$revision" "$target"
     /usr/bin/plutil -insert HazakuraDirectReleaseChannel -string "$channel" "$target"

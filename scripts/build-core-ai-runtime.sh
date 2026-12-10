@@ -58,8 +58,7 @@ if [[ "$mode" == test || "$mode" == probe ]] && ! version_at_least "$(sw_vers -p
 fi
 
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-repo="${project%/*}"
-lock="$repo/src-helpers/apple-assist/CoreAIProduction.Package.resolved"
+lock="$project/scripts/CoreAIProduction.Package.resolved"
 patches=(
     "$project/scripts/patches/core-ai-kit-local-gemma-tokenizer.patch"
     "$project/scripts/patches/core-ai-kit-gemma-stop-token.patch"
@@ -69,14 +68,14 @@ build_root="$project/.build"
 for patch in "${patches[@]}"; do
     if [[ ! -f "$patch" || -L "$patch" ||
         "$(CDPATH= cd -- "${patch%/*}" && pwd -P)" != "${patch%/*}" ]]; then
-        fail 'Expected the fixed Gemma patches in next/scripts/patches.'
+        fail 'Expected the fixed Gemma patches in scripts/patches.'
     fi
 done
 
 # Keep the copied lockfile, checkouts, configuration and patched sources out of
 # both the editor workspace and the first-generation helper. Never reuse a run.
 umask 077
-[[ ! -L "$build_root" ]] || fail 'next/.build must not be a symbolic link.'
+[[ ! -L "$build_root" ]] || fail '.build must not be a symbolic link.'
 mkdir -p "$build_root"
 run="$(mktemp -d "$build_root/core-ai-runtime.XXXXXX")"
 printf 'Core AI runtime build workspace: %s\n' "$run" >&2
@@ -121,7 +120,7 @@ prepare_runtime() {
     if [[ ! -d "$checkout/.git" || "$(CDPATH= cd -- "$checkout" && pwd -P)" != "$checkout" ]]; then
         fail 'Expected the resolved CoreAIKit checkout inside the isolated scratch directory.'
     fi
-    "$repo/scripts/apply-core-ai-kit-provider-patch.sh" "$checkout"
+    "$project/scripts/apply-core-ai-kit-provider-patch.sh" "$checkout"
     for patch in "${patches[@]}"; do
         git -C "$checkout" apply --check "$patch"
         git -C "$checkout" apply "$patch"
@@ -153,7 +152,7 @@ strip_build_rpaths() {
 
 assemble_service() {
     local bin_dir bundle macos
-    local service_id=dev.hazakura.editor.next.core-ai.service.dev
+    local service_id=dev.hazakura.editor-x.core-ai.service.dev
     {
         swift build "${swiftpm[@]}" -c "$configuration" --product "$service"
         swift build "${swiftpm[@]}" -c "$configuration" --product "$worker"
@@ -167,7 +166,7 @@ assemble_service() {
         install -m 755 "$bin_dir/$worker" "$macos/$worker"
         strip_build_rpaths "$macos/$service"
         strip_build_rpaths "$macos/$worker"
-        codesign --force --sign - --identifier dev.hazakura.editor.next.core-ai.worker.dev \
+        codesign --force --sign - --identifier dev.hazakura.editor-x.core-ai.worker.dev \
             --entitlements "$project/Resources/CoreAIWorker.entitlements" "$macos/$worker"
         codesign --force --sign - --identifier "$service_id" \
             --entitlements "$project/Resources/CoreAIProbe.entitlements" "$bundle"

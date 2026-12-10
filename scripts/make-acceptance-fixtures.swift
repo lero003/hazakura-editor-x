@@ -306,7 +306,7 @@ do {
         fixtures = makeFileAccessP0Fixtures()
         subdirectories = [fileAccessChapterDirectory]
     default:
-        let usage = "Usage: swift next/scripts/make-acceptance-fixtures.swift "
+        let usage = "Usage: swift scripts/make-acceptance-fixtures.swift "
             + "[--long-manuscripts | --workspace-resume | --integrated-review | --file-access-p0]\n"
         FileHandle.standardError.write(Data(usage.utf8))
         exit(2)

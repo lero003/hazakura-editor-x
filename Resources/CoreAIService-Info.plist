@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>HazakuraNextCoreAIService</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.hazakura.editor.next.core-ai.service.dev</string>
+    <string>dev.hazakura.editor-x.core-ai.service.dev</string>
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>LSMinimumSystemVersion</key>

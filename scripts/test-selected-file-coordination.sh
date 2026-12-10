@@ -15,7 +15,7 @@ work="$(mktemp -d "$root/selected-file-coordination.XXXXXX")"
 app="$work/SelectedFileCoordinationProbe.app"
 bin="$app/Contents/MacOS/SelectedFileCoordinationProbe"
 plist="$app/Contents/Info.plist"
-id=dev.hazakura.editor.next.coordinated-read-probe.dev
+id=dev.hazakura.editor-x.coordinated-read-probe.dev
 marker="$work/outside.marker"
 mkdir -p "$app/Contents/MacOS" "$work/modules"
 

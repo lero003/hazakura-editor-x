@@ -216,7 +216,7 @@ package enum MarkdownHTMLExport {
         try output.appendMarkup("""
              style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Hazakura Editor</title>
+            <title>Hazakura Editor X</title>
             <style>
 
             """)

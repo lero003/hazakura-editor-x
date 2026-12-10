@@ -55,8 +55,8 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         savedVersionHistoryStore: SavedVersionHistoryStore? = nil,
         assistSystemCoordinator: AssistGenerationCoordinator? = nil,
         coreAIManagementAccess: CoreAIModelManagement.Access? = nil,
-        windowTitle: String = "Hazakura Editor Next — 開発用",
-        applicationName: String = "Hazakura Editor Next",
+        windowTitle: String = "Hazakura Editor X — 開発用",
+        applicationName: String = "Hazakura Editor X",
         showsDevelopmentMenu: Bool = true,
         isDirectRelease: Bool = false,
         presentExit: PresentExit? = nil,
@@ -702,7 +702,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         let language = appearanceStore?.loadMenuLanguage() ?? .japanese
         let panel = helpWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 470),
                                            styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        panel.title = language.title("Hazakura Editor ヘルプ", "Hazakura Editor Help", "Hazakura Editor へるぷ")
+        panel.title = language.title("Hazakura Editor X ヘルプ", "Hazakura Editor X Help", "Hazakura Editor X へるぷ")
         panel.isReleasedWhenClosed = false
         panel.contentView = NSHostingView(rootView: EditorHelpBrowser(topic: topic, language: language, session: session))
         panel.contentMinSize = NSSize(width: 555, height: 330)

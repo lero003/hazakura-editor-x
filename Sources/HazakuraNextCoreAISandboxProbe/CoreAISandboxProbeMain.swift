@@ -6,7 +6,7 @@ import MachO
 /// Only the opt-in harness installs this binary, once under each executable name.
 @main
 struct CoreAISandboxProbeMain {
-    private static let hostID = "dev.hazakura.editor.next.core-ai.sandbox-probe.dev"
+    private static let hostID = "dev.hazakura.editor-x.core-ai.sandbox-probe.dev"
     private static let workPrefix = "core-ai-sandbox-scope."
     private static let instructionPrefix = "outside-marker:"
     private static let selection = "Synthetic sandbox probe selection."

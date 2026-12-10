@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>HazakuraNextCoreAIProbeService</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.hazakura.editor.next.core-ai-probe.service.dev</string>
+    <string>dev.hazakura.editor-x.core-ai-probe.service.dev</string>
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>XPCService</key>

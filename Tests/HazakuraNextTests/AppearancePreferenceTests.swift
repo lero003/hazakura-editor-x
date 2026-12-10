@@ -115,7 +115,7 @@ struct AppearancePreferenceTests {
         let defaults: UserDefaults
 
         init() throws {
-            let name = "dev.hazakura.editor.next.test.appearance.\(UUID())"
+            let name = "dev.hazakura.editor-x.test.appearance.\(UUID())"
             defaults = try #require(UserDefaults(suiteName: name))
             self.name = name
         }

@@ -15,7 +15,7 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
         case .localData: language.title("端末に保存するデータ", "Local Data Disclosure", "たんまつにほぞんするでーた")
         case .acknowledgements: language.title("ライセンスと謝辞", "Licenses and Acknowledgements", "らいせんすとしゃじ")
         case .diagnostics: language.title("サポート用の診断情報", "Support Diagnostics", "さぽーとようのしんだんじょうほう")
-        case .about: language.title("Hazakura Editor について", "About Hazakura Editor", "Hazakura Editor について")
+        case .about: language.title("Hazakura Editor X について", "About Hazakura Editor X", "Hazakura Editor X について")
         }
     }
 
@@ -36,8 +36,8 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
         if isDirectRelease {
             switch self {
             case .about:
-                return english ? ["Hazakura Editor for GitHub is a Markdown editor by Hazakura Lab. Write plain text and read your manuscripts as a book."] :
-                    ["Hazakura EditorのGitHub版です。Markdownやプレーンテキストで書き、原稿を本として読み返せます。"]
+                return english ? ["Hazakura Editor X for GitHub is a Markdown editor by Hazakura Lab. Write plain text and read your manuscripts as a book."] :
+                    ["Hazakura Editor XのGitHub版です。Markdownやプレーンテキストで書き、原稿を本として読み返せます。"]
             case .privacy:
                 return english ? [
                     "Hazakura Lab does not collect manuscripts, paths, analytics or crash reports. The app handles your manuscripts, drafts and version history on this Mac.",
@@ -83,7 +83,7 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
             ]
         case .privacy:
             english ? [
-                "Hazakura Lab does not collect manuscripts, file paths or usage analytics. Hazakura Editor has no analytics service, advertising tracker or third-party crash reporter.",
+                "Hazakura Lab does not collect manuscripts, file paths or usage analytics. Hazakura Editor X has no analytics service, advertising tracker or third-party crash reporter.",
                 "Manuscripts, recovery drafts and version history are processed on this Mac. Local Assist uses supported on-device models. You review suggestions before applying them.",
                 "Remote images are off by default. If you enable HTTPS images, preview and export may contact the image host, which receives the requested URL and the connection’s IP address. Files you open in a synced folder are subject to that provider’s own settings.",
                 "Contact Hazakura Lab at support@hazakura.dev. Share only information you choose. The public privacy policy and support page open in your browser."
@@ -106,14 +106,14 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
                 "ワークスペース内のPNG・JPEGをプレビューできます。外部フォルダとHTTPS画像の許可は「設定」で個別に変更できます。対応する画像は書き出すファイルに同梱できます。フルパスと診断情報は「コピー」を選んだときにクリップボードへ送ります。"
             ]
         case .acknowledgements:
-            english ? ["Hazakura Editor is developed by Hazakura Lab. Read the application license and acknowledgements below."] :
-                ["Hazakura EditorはHazakura Labが開発しています。アプリのライセンスと、使用している技術の著作権表示を確認できます。"]
+            english ? ["Hazakura Editor X is developed by Hazakura Lab. Read the application license and acknowledgements below."] :
+                ["Hazakura Editor XはHazakura Labが開発しています。アプリのライセンスと、使用している技術の著作権表示を確認できます。"]
         case .diagnostics:
             english ? ["Review the snapshot below before copying it for support. It is generated on this Mac and includes only the build, macOS version and the settings shown. Copying it does not send a report."] :
                 ["問い合わせに添える場合は、下の内容を確認してコピーしてください。このMacで生成したビルド情報、macOSの版、表示中の設定だけを含みます。コピーした情報は自動送信されません。"]
         case .about:
-            english ? ["Hazakura Editor is a Markdown-first native editor by Hazakura Lab. Write plain text, read it as a book and refine selected passages on supported Macs."] :
-                ["Hazakura EditorはHazakura LabのMarkdownエディタです。テキストで書き、本として読み、対応するMacでは選択した文章を端末内で推敲できます。"]
+            english ? ["Hazakura Editor X is a Markdown-first native editor by Hazakura Lab. Write plain text, read it as a book and refine selected passages on supported Macs."] :
+                ["Hazakura Editor XはHazakura LabのMarkdownエディタです。テキストで書き、本として読み、対応するMacでは選択した文章を端末内で推敲できます。"]
         }
     }
 }
@@ -135,8 +135,7 @@ struct EditorSupportSnapshot: Encodable {
         build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development"
         switch bundle.bundleIdentifier {
         case HazakuraNextApp.CandidateLane.direct.rawValue: lane = "direct"
-        case "dev.hazakura.editor": lane = "store"
-        case "dev.hazakura.editor.next.device-qa.dev": lane = "device-qa"
+        case "dev.hazakura.editor-x.device-qa.dev": lane = "device-qa"
         default: lane = "development"
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -201,15 +200,15 @@ struct EditorHelpView: View {
                                 }
                             }
                             Link(language.title("GitHub Releases", "GitHub Releases", "GitHub Releases"),
-                                 destination: URL(string: "https://github.com/lero003/hazakura-editor/releases")!)
+                                 destination: URL(string: "https://github.com/lero003/hazakura-editor-x/releases")!)
                         }
                     }
                 }
                 if topic == .privacy {
-                    Link(language.title("公開プライバシーポリシー", "Public Privacy Policy", "こうかいぽりしー"), destination: URL(string: "https://hazakura.dev/hazakura-editor/privacy/")!)
+                    Link(language.title("公開プライバシーポリシー", "Public Privacy Policy", "こうかいぽりしー"), destination: URL(string: "https://github.com/lero003/hazakura-editor-x/blob/main/PRIVACY.md")!)
                 }
                 if [.about, .privacy, .diagnostics].contains(topic) {
-                    Link(language.title("サポート", "Support", "さぽーと"), destination: URL(string: "https://hazakura.dev/hazakura-editor/support/")!)
+                    Link(language.title("サポート", "Support", "さぽーと"), destination: URL(string: "https://github.com/lero003/hazakura-editor-x/issues")!)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(24)
@@ -219,7 +218,7 @@ struct EditorHelpView: View {
 
     private func noticeTitle(_ name: String) -> String {
         switch name {
-        case "LICENSE": language.title("Hazakura Editor のライセンス", "Hazakura Editor License", "はざくらえでぃたのらいせんす")
+        case "LICENSE": language.title("Hazakura Editor X のライセンス", "Hazakura Editor X License", "はざくらえでぃたのらいせんす")
         case "CoreAI-Notices.txt": language.title("Core AI とモデルのライセンス", "Core AI and Model Licenses", "Core AI ともでるのらいせんす")
         default: language.title("使用している技術と謝辞", "Technologies and Acknowledgements", "つかっているぎじゅつとしゃじ")
         }

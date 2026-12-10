@@ -6,8 +6,8 @@ import XPC
 /// Internal entry point for the signed inference service. Not installed by the
 /// development probe or editor. The dedicated service must be the sole reaper.
 package enum AssistCoreAIXPCServiceListener {
-    package static let hostID = "dev.hazakura.editor.next.dev"
-    package static let serviceID = "dev.hazakura.editor.next.core-ai.service.dev"
+    package static let hostID = "dev.hazakura.editor-x.dev"
+    package static let serviceID = "dev.hazakura.editor-x.core-ai.service.dev"
 
     /// The service supplies distribution configuration and a stable private parent.
     /// Neither is accepted from the peer, and this does not acquire model assets.
@@ -35,8 +35,8 @@ package enum AssistCoreAIXPCServiceListener {
 
     private static func makeListener(owner: AssistCoreAIXPCExecutionOwner,
                                      connections: Connections = Connections()) throws -> XPCListener {
-        let host = XPCPeerRequirement.isFromSameTeam(andMatchesSigningIdentifier: AssistCoreAISignedConfiguration.Lane.running.host)
-        return try XPCListener(service: AssistCoreAISignedConfiguration.Lane.running.service, requirement: host) { incoming in
+        let host = XPCPeerRequirement.isFromSameTeam(andMatchesSigningIdentifier: AssistCoreAISignedConfiguration.DevelopmentIdentity.host)
+        return try XPCListener(service: AssistCoreAISignedConfiguration.DevelopmentIdentity.service, requirement: host) { incoming in
             connections.accept(incoming, owner: owner) { inactiveSession in
                 // The listener's requirement is not inherited by accepted sessions.
                 inactiveSession.setPeerRequirement(host)

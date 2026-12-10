@@ -19,7 +19,7 @@ enum MarkdownEPUBExport {
             case missingTitle, tooLong(Field), invalidCharacter(Field)
         }
 
-        static let defaultTitle = "Hazakura Editor"
+        static let defaultTitle = "Hazakura Editor X"
         static let standard = Self()
 
         let title: String

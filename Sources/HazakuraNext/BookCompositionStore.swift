@@ -10,7 +10,7 @@ struct BookCompositionStore {
         case corruptRecord, unsupportedVersion, changed
     }
 
-    private static let developmentDomain = "dev.hazakura.editor.next.dev.book-composition"
+    private static let developmentDomain = "dev.hazakura.editor-x.dev.book-composition"
     private static let key = "composition"
     private let domain: String
     private let defaults: UserDefaults

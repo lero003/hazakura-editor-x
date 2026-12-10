@@ -13,8 +13,8 @@ umask 077
 mkdir -p "$root"
 work="$(mktemp -d "$root/core-ai-fd-sandbox.XXXXXX")"
 app="$work/Hazakura Next Core AI FD Sandbox Probe.app"
-host_id=dev.hazakura.editor.next.fd-sandbox-probe.dev
-service_id=dev.hazakura.editor.next.fd-sandbox-probe.service.dev
+host_id=dev.hazakura.editor-x.fd-sandbox-probe.dev
+service_id=dev.hazakura.editor-x.fd-sandbox-probe.service.dev
 service="$app/Contents/XPCServices/$service_id.xpc"
 executable=CoreAIFDSandboxProbe
 host="$app/Contents/MacOS/$executable"

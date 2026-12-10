@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/direct-release-common.sh"
 
 output="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/hazakura-direct-test.XXXXXXXX")"
 trap '/bin/rm -rf -- "$output"' EXIT
-version=5.0.0
+version=0.0.0
 build=1
 revision="$(git -C "$project" rev-parse --verify HEAD)"
 

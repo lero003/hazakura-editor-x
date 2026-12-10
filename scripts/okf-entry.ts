@@ -1,9 +1,9 @@
 // Build-time adapter for the pinned compatibility model. The JS context has no host callbacks.
-import { analyzeDiscoveryResult, type OkfDiscoveryLike } from "../../src/features/okf/fromDiscovery";
-import { presentOkfReviewSurface } from "../../src/features/okf/okfReviewSurface";
-import { getOkfScaffoldTemplate } from "../../src/features/okf/okfScaffoldTemplates";
-import { formatOkfFindingMessage, formatOkfSurfaceStatus, formatOkfTruncationMessage, getOkfReviewCopy } from "../../src/lib/locale/okfReview";
-import type { MenuLanguage } from "../../src/types";
+import { analyzeDiscoveryResult, type OkfDiscoveryLike } from "../tools/okf/features/okf/fromDiscovery";
+import { presentOkfReviewSurface } from "../tools/okf/features/okf/okfReviewSurface";
+import { getOkfScaffoldTemplate } from "../tools/okf/features/okf/okfScaffoldTemplates";
+import { formatOkfFindingMessage, formatOkfSurfaceStatus, formatOkfTruncationMessage, getOkfReviewCopy } from "../tools/okf/lib/locale/okfReview";
+import type { MenuLanguage } from "../tools/okf/types";
 
 export function review(discovery: OkfDiscoveryLike, language: MenuLanguage): string {
   for (const file of discovery.files) file.content ??= null;

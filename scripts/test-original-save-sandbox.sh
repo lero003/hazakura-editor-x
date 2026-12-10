@@ -15,7 +15,7 @@ work="$(mktemp -d "$root/original-save-sandbox.XXXXXX")"
 app="$work/OriginalSaveSandboxProbe.app"
 bin="$app/Contents/MacOS/OriginalSaveSandboxProbe"
 plist="$app/Contents/Info.plist"
-id=dev.hazakura.editor.next.original-save-probe.dev
+id=dev.hazakura.editor-x.original-save-probe.dev
 marker="$work/outside.marker"
 mkdir -p "$app/Contents/MacOS" "$work/modules"
 

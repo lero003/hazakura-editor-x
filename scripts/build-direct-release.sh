@@ -56,7 +56,7 @@ write_direct_info "$contents/Info.plist" "$version" "$build" "$team" "$revision"
 /usr/bin/install -m 755 "$bin_dir/$product" "$contents/MacOS/$product"
 # SwiftPM release builds still contain a linker debug map with local object paths.
 /usr/bin/xcrun strip -S "$contents/MacOS/$product"
-/usr/bin/install -m 644 "$project/../LICENSE" "$project/Resources/THIRD_PARTY_NOTICES.md" \
+/usr/bin/install -m 644 "$project/LICENSE" "$project/Resources/THIRD_PARTY_NOTICES.md" \
     "$project/Resources/PrivacyInfo.xcprivacy" "$contents/Resources/"
 /bin/bash "$project/scripts/install-editor-resources.sh" "$contents/Resources"
 /bin/bash "$project/scripts/compile-app-icon.sh" "$contents/Resources" >&2
@@ -67,8 +67,8 @@ verify="$project/scripts/verify-direct-release.sh"
 case "$mode" in
     --adhoc-check)
         /bin/bash "$verify" --channel "$channel" --adhoc-app "$app" "$version" "$build" "$revision" >&2
-        dmg="$work/HazakuraEditor-Direct-Static-Check.dmg"
-        create_direct_dmg "$app" "$work/image" "$dmg" 'Hazakura Editor Static Check'
+        dmg="$work/HazakuraEditorX-Direct-Static-Check.dmg"
+        create_direct_dmg "$app" "$work/image" "$dmg" 'Hazakura Editor X Static Check'
         /bin/bash "$verify" --channel "$channel" --adhoc-dmg "$dmg" "$version" "$build" "$revision" >&2
         result="$(/usr/bin/mktemp -d "$output/Hazakura-Direct-Static-Check.XXXXXXXX")"
         /bin/mv "$dmg" "$result/"

@@ -15,7 +15,7 @@ work="$(mktemp -d "$root/system-document-sandbox.XXXXXX")"
 app="$work/DocumentProbe.app"
 bin="$app/Contents/MacOS/DocumentProbe"
 plist="$app/Contents/Info.plist"
-id=dev.hazakura.editor.next.os-document-probe.dev
+id=dev.hazakura.editor-x.os-document-probe.dev
 mkdir -p "$app/Contents/MacOS" "$work/modules" "$work/files" "$work/folder-files"
 
 /usr/bin/xcrun --sdk macosx swiftc -swift-version 6 -strict-concurrency=complete -whole-module-optimization \

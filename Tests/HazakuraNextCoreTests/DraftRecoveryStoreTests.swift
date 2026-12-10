@@ -505,7 +505,7 @@ struct DraftRecoveryStoreTests {
     @Test func defaultLocationIsDedicatedToTheSecondGeneration() throws {
         let url = try DraftRecoveryStore.defaultDirectory() // Resolve only; never open or create it.
         #expect(url.isFileURL)
-        #expect(url.lastPathComponent == "dev.hazakura.editor.next.dev.draft-recovery")
+        #expect(url.lastPathComponent == "dev.hazakura.editor-x.dev.draft-recovery")
         #expect(url.deletingLastPathComponent().lastPathComponent == "Application Support")
     }
 

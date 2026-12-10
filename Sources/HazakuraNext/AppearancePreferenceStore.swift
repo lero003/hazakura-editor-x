@@ -3,7 +3,7 @@ import Foundation
 /// Explicit presentation choices for the normal development app, isolated from manuscripts and system settings.
 @MainActor
 struct AppearancePreferenceStore {
-    private static let developmentDomain = "dev.hazakura.editor.next.dev.presentation"
+    private static let developmentDomain = "dev.hazakura.editor-x.dev.presentation"
     private static let key = "appearance"
     private static let readerTextSizeKey = "readerTextSize"
     private static let menuLanguageKey = "menuLanguage"

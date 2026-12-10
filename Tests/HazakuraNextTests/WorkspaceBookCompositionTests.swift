@@ -248,7 +248,7 @@ struct WorkspaceBookCompositionTests {
         private let domain: String
 
         init() throws {
-            let domain = "dev.hazakura.editor.next.test.workspace-book-composition.\(UUID())"
+            let domain = "dev.hazakura.editor-x.test.workspace-book-composition.\(UUID())"
             self.domain = domain
             defaults = try #require(UserDefaults(suiteName: domain))
             store = try #require(BookCompositionStore(suiteName: domain))

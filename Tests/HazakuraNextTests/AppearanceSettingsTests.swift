@@ -550,7 +550,7 @@ struct AppearanceSettingsTests {
         let window: NSWindow
 
         init(initialRecord: [String: Any] = Fixture.initialRecord) throws {
-            let name = "dev.hazakura.editor.next.test.appearance-settings.\(UUID())"
+            let name = "dev.hazakura.editor-x.test.appearance-settings.\(UUID())"
             self.name = name
             defaults = try #require(UserDefaults(suiteName: name))
             let store = try #require(AppearancePreferenceStore(suiteName: name))

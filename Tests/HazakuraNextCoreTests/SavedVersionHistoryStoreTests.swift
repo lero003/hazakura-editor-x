@@ -280,7 +280,7 @@ struct SavedVersionHistoryStoreTests {
         #expect(history.isFileURL)
         #expect(history.deletingLastPathComponent() == recovery.deletingLastPathComponent())
         #expect(history.deletingLastPathComponent().lastPathComponent == "Application Support")
-        #expect(history.lastPathComponent == "dev.hazakura.editor.next.dev.saved-version-history")
+        #expect(history.lastPathComponent == "dev.hazakura.editor-x.dev.saved-version-history")
         #expect(history != recovery)
     }
 

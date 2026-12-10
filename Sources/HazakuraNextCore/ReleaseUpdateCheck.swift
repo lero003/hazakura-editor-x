@@ -2,10 +2,10 @@ import Foundation
 
 /// Explicit, read-only parser and trust-boundary policy for manual GitHub Releases checks.
 package enum ReleaseUpdateCheck {
-    package static let apiEndpoint = URL(string: "https://api.github.com/repos/lero003/hazakura-editor/releases?per_page=10")!
-    package static let releasesPageURL = URL(string: "https://github.com/lero003/hazakura-editor/releases")!
+    package static let apiEndpoint = URL(string: "https://api.github.com/repos/lero003/hazakura-editor-x/releases?per_page=10")!
+    package static let releasesPageURL = URL(string: "https://github.com/lero003/hazakura-editor-x/releases")!
     package static let allowedAPIHost = "api.github.com"
-    package static let allowedReleasePrefix = "https://github.com/lero003/hazakura-editor/releases/"
+    package static let allowedReleasePrefix = "https://github.com/lero003/hazakura-editor-x/releases/"
 
     package struct Version: Comparable, Sendable, Equatable {
         package let major: Int
@@ -161,6 +161,8 @@ package enum ReleaseUpdateCheck {
 
     package static func isAllowedRedirectURL(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "https" && url.host?.lowercased() == allowedAPIHost
+            && url.port == nil && url.user == nil && url.password == nil
+            && url.path == apiEndpoint.path
     }
 
     package static func isAllowedReleaseURL(_ url: URL) -> Bool {

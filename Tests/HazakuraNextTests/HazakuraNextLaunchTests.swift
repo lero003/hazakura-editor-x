@@ -25,7 +25,7 @@ struct HazakuraNextLaunchTests {
     }
 
     @MainActor
-    @Test(arguments: [nil, "dev.hazakura.editor.next.sandbox-preview.dev", "dev.hazakura.editor.next.sandbox-save-preview.dev", "dev.hazakura.editor.next.assist-demo.dev"] as [String?])
+    @Test(arguments: [nil, "dev.hazakura.editor-x.sandbox-preview.dev", "dev.hazakura.editor-x.sandbox-save-preview.dev", "dev.hazakura.editor-x.assist-demo.dev"] as [String?])
     func nonstandardLaunchesDoNotLookUpCoreAIConfiguration(bundleID: String?) {
         let coordinator = HazakuraNextApp.makeDevelopmentAssistCoordinator(bundleID: bundleID, configuredCoreAI: {
             Issue.record("An isolated launch must not inspect the inference service.")
@@ -36,12 +36,12 @@ struct HazakuraNextLaunchTests {
 
     @Test func separatesThePreviewBundleFromArgumentSelectedLaunches() {
         typealias Mode = HazakuraNextApp.LaunchMode
-        let previewID = "dev.hazakura.editor.next.sandbox-preview.dev"
-        let devID = "dev.hazakura.editor.next.dev"
-        let demoID = "dev.hazakura.editor.next.assist-demo.dev"
+        let previewID = "dev.hazakura.editor-x.sandbox-preview.dev"
+        let devID = "dev.hazakura.editor-x.dev"
+        let demoID = "dev.hazakura.editor-x.assist-demo.dev"
         #expect(Mode.resolve(bundleID: previewID, arguments: []) == .sandboxPreview)
         #expect(Mode.resolve(bundleID: previewID, arguments: ["--long-sample", "--assist-review-demo"]) == .sandboxPreview)
-        let savePreviewID = "dev.hazakura.editor.next.sandbox-save-preview.dev"
+        let savePreviewID = "dev.hazakura.editor-x.sandbox-save-preview.dev"
         #expect(Mode.resolve(bundleID: savePreviewID, arguments: ["--long-sample"]) == .sandboxSavePreview)
         #expect(Mode.resolve(bundleID: devID, arguments: ["--build-sandbox-save-preview"]) == .rejectPreviewArgument)
         #expect(Mode.resolve(bundleID: demoID, arguments: []) == .assistDemo)
@@ -52,11 +52,11 @@ struct HazakuraNextLaunchTests {
         #expect(Mode.resolve(bundleID: nil, arguments: ["--assist-review-demo"]) == .rejectAssistArgument)
     }
 
-    @Test func testFlightAndDeviceQAHaveExplicitLaunchModes() {
+    @Test func otherProductIsRejectedAndDeviceQAHasItsOwnLaunchMode() {
         typealias Mode = HazakuraNextApp.LaunchMode
         let store = "dev.hazakura.editor"
-        let qa = "dev.hazakura.editor.next.device-qa.dev"
-        #expect(Mode.resolve(bundleID: store, arguments: []) == .storeCandidate)
+        let qa = "dev.hazakura.editor-x.device-qa.dev"
+        #expect(Mode.resolve(bundleID: store, arguments: []) == .rejectCandidateArgument)
         #expect(Mode.resolve(bundleID: qa, arguments: []) == .deviceQA)
         for id in [store, qa] {
             #expect(Mode.resolve(bundleID: id, arguments: ["--long-sample"]) == .rejectCandidateArgument)
@@ -65,7 +65,7 @@ struct HazakuraNextLaunchTests {
     }
 
     @Test func directDistributionRequiresItsOwnBundleAndSandboxHome() throws {
-        let id = "dev.hazakura.editor.direct"
+        let id = "dev.hazakura.editor-x"
         let root = "/isolated-home/Library/Containers/"
         let home = root + id + "/Data"
         #expect(HazakuraNextApp.LaunchMode.resolve(bundleID: id, arguments: []) == .directRelease)
@@ -100,13 +100,13 @@ struct HazakuraNextLaunchTests {
     }
 
     @Test(arguments: [false, true])
-    func candidateRequiresItsOwnSandboxHome(isStore: Bool) throws {
-        let id = isStore ? "dev.hazakura.editor" : "dev.hazakura.editor.next.device-qa.dev"
-        let other = isStore ? "dev.hazakura.editor.next.device-qa.dev" : "dev.hazakura.editor"
+    func candidateRequiresItsOwnSandboxHome(isDirect: Bool) throws {
+        let id = isDirect ? "dev.hazakura.editor-x" : "dev.hazakura.editor-x.device-qa.dev"
+        let other = isDirect ? "dev.hazakura.editor-x.device-qa.dev" : "dev.hazakura.editor-x"
         let root = "/isolated-home/Library/Containers/"
         let expected = root + id + "/Data"
         let resolve = HazakuraNextApp.candidateSandboxHome
-        let lane: HazakuraNextApp.CandidateLane = isStore ? .store : .deviceQA
+        let lane: HazakuraNextApp.CandidateLane = isDirect ? .direct : .deviceQA
         #expect(try resolve(expected, true, lane).path == expected)
         for path in ["/isolated-home", root + other + "/Data", root + id + "/Data/subfolder", "/../" + String(expected.dropFirst())] {
             #expect(throws: DraftRecoveryStore.StoreError.unsafeLocation) { _ = try resolve(path, true, lane) }
@@ -196,10 +196,10 @@ struct HazakuraNextLaunchTests {
 
     @Test func sandboxSaveRecoveryHomeRejectsTheNormalHomeAndOtherAppContainers() throws {
         let prefix = "/synthetic/account/Library/Containers/"
-        let expected = prefix + "dev.hazakura.editor.next.sandbox-save-preview.dev/Data"
+        let expected = prefix + "dev.hazakura.editor-x.sandbox-save-preview.dev/Data"
         let home = try HazakuraNextApp.sandboxSaveRecoveryHome(home: expected, hasSandboxEntitlement: true)
         #expect(home.path == expected)
-        for path in ["/synthetic/account", prefix + "dev.hazakura.editor.next.dev/Data",
+        for path in ["/synthetic/account", prefix + "dev.hazakura.editor-x.dev/Data",
                      expected + "/../Data"] {
             #expect(throws: DraftRecoveryStore.StoreError.unsafeLocation) {
                 _ = try HazakuraNextApp.sandboxSaveRecoveryHome(home: path, hasSandboxEntitlement: true)
@@ -224,7 +224,7 @@ struct HazakuraNextLaunchTests {
                 try? FileManager.default.removeItem(at: directory)
             }
         }
-        let normalStore = directory.appending(path: "dev.hazakura.editor.next.dev.draft-recovery",
+        let normalStore = directory.appending(path: "dev.hazakura.editor-x.dev.draft-recovery",
                                               directoryHint: .isDirectory)
         let normalLease = try DraftRecoveryStore.claimApplicationSession(in: normalStore)
         defer { withExtendedLifetime(normalLease) {} }
@@ -240,7 +240,7 @@ struct HazakuraNextLaunchTests {
         let window = launch.delegate.prepareWindow()
         defer { window.close() }
         let session = try #require(launch.delegate.session)
-        #expect(window.title == "Hazakura Editor Next — 保存権限検証用")
+        #expect(window.title == "Hazakura Editor X — 保存権限検証用")
         #expect(window.isVisible == false)
         #expect(!session.recoveryUnavailable)
         #expect(!session.supportsBookComposition)
@@ -270,7 +270,7 @@ struct HazakuraNextLaunchTests {
         let window = delegate.prepareWindow()
         defer { window.close() }
         let session = try #require(delegate.session)
-        #expect(window.title == "Hazakura Editor Next — 権限検証用")
+        #expect(window.title == "Hazakura Editor X — 権限検証用")
         #expect(window.isVisible == false)
         #expect(session.recovery == nil)
         #expect(session.recoveryUnavailable)

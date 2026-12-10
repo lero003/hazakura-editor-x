@@ -37,7 +37,7 @@ fi
 
 project="$(CDPATH= cd -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 root="$project/.build"
-[[ ! -L "$root" ]] || fail 'next/.build must not be a symbolic link.'
+[[ ! -L "$root" ]] || fail '.build must not be a symbolic link.'
 umask 077
 /bin/mkdir -p "$root"
 work="$(/usr/bin/mktemp -d "$root/core-ai-unconfigured.XXXXXX")"
@@ -45,7 +45,7 @@ cd -- "$work"
 /bin/mkdir home tmp raw
 
 service=HazakuraNextCoreAIService
-service_id=dev.hazakura.editor.next.core-ai.service.dev
+service_id=dev.hazakura.editor-x.core-ai.service.dev
 bundle="$work/$service_id.xpc"
 raw="$work/raw/$service"
 bundled="$bundle/Contents/MacOS/$service"

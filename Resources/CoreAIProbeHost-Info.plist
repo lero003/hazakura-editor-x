@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>HazakuraNextCoreAIProbeHost</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.hazakura.editor.next.core-ai-probe.dev</string>
+    <string>dev.hazakura.editor-x.core-ai-probe.dev</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSBackgroundOnly</key>

@@ -74,5 +74,5 @@ struct BookCompositionStoreTests {
         try BookComposition(decoding: Data([1]) + Data(repeating: first, count: 32) + Data(repeating: second, count: 32))
     }
 
-    private func testDomain() -> String { "dev.hazakura.editor.next.test.book-composition.\(UUID())" }
+    private func testDomain() -> String { "dev.hazakura.editor-x.test.book-composition.\(UUID())" }
 }

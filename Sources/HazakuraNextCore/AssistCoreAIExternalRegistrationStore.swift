@@ -31,7 +31,7 @@ package actor AssistCoreAIExternalRegistrationStore {
     package static func defaultDirectory() throws -> URL {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                   appropriateFor: nil, create: false)
-        return support.appending(component: "dev.hazakura.editor.next.dev.external-model", directoryHint: .isDirectory)
+        return support.appending(component: "dev.hazakura.editor-x.dev.external-model", directoryHint: .isDirectory)
     }
 
     /// Does not create the directory or resolve or use the stored bookmark.

@@ -6,7 +6,7 @@ import Synchronization
 
 @main
 struct SelectedFileCoordinationProbe {
-    private static let bundleID = "dev.hazakura.editor.next.coordinated-read-probe.dev"
+    private static let bundleID = "dev.hazakura.editor-x.coordinated-read-probe.dev"
     private static let source = "# 協調読取り\r\n合成原稿だけ。\r\n"
     private static let bytes = Data(source.utf8)
     private typealias Version = SelectedTextFile.Version

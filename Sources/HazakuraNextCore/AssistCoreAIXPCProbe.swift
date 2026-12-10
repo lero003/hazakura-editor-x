@@ -4,8 +4,8 @@ import XPC
 /// A separate check for a future signed development bundle. This lane can exchange a
 /// confirmation, never a generation request, and is not wired to the normal app.
 package enum AssistCoreAIXPCProbe {
-    package static let hostID = "dev.hazakura.editor.next.core-ai-probe.dev"
-    package static let serviceID = "dev.hazakura.editor.next.core-ai-probe.service.dev"
+    package static let hostID = "dev.hazakura.editor-x.core-ai-probe.dev"
+    package static let serviceID = "dev.hazakura.editor-x.core-ai-probe.service.dev"
 
     package enum Failure: Error, Equatable {
         case unavailable, invalidReply, deadlineElapsed

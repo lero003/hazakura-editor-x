@@ -27,10 +27,10 @@ struct CoreAIHostConfigurationTests {
         #expect(!accepts(values))
     }
 
-    @Test func storeHostRequiresItsOwnService() {
+    @Test func rejectsFirstGenerationStoreHost() {
         let key = AssistCoreAISignedConfiguration.versionKey
         let store = CoreAIHostConfiguration.SignedInfo(team: "TESTTEAM", plist: ["CFBundleIdentifier": "dev.hazakura.editor", key: 1])
-        #expect(CoreAIHostConfiguration.accepts(host: store, service: service(version: 1, extra: ["CFBundleIdentifier": "dev.hazakura.editor.core-ai.service"])))
+        #expect(!CoreAIHostConfiguration.accepts(host: store, service: service(version: 1, extra: ["CFBundleIdentifier": "dev.hazakura.editor.core-ai.service"])))
         #expect(!CoreAIHostConfiguration.accepts(host: store, service: service(version: 1)))
     }
 
@@ -71,7 +71,7 @@ struct CoreAIHostConfigurationTests {
     @Test(arguments: ManagedDownloaderShape.allCases)
     func managedDownloaderRequiresTheFixedSyntheticMetadata(_ shape: ManagedDownloaderShape) {
         // Synthetic signed metadata only; this does not test Apple registration or provisioning.
-        let group = "group.dev.hazakura.editor.next.core-ai"
+        let group = "group.dev.hazakura.editor-x.core-ai"
         let groupsKey = "com.apple.security.application-groups"
         let sandboxKey = "com.apple.security.app-sandbox"
         let extensionKey = "EXAppExtensionAttributes"
@@ -87,7 +87,7 @@ struct CoreAIHostConfigurationTests {
         ]
         var downloaderTeam = "TESTTEAM"
         var downloaderPlist: [String: Any] = [
-            "CFBundleIdentifier": "dev.hazakura.editor.next.core-ai.downloader.dev",
+            "CFBundleIdentifier": "dev.hazakura.editor-x.core-ai.downloader.dev",
             "CFBundlePackageType": "XPC!",
             versionKey: 42,
             extensionKey: [pointKey: "com.apple.background-asset-downloader-extension"],

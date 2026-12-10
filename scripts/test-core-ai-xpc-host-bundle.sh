@@ -9,7 +9,7 @@ fi
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 verifier="$project/scripts/verify-dev-bundles.swift"
 app="$1"
-host_id=dev.hazakura.editor.next.dev
+host_id=dev.hazakura.editor-x.dev
 codesign --verify --strict --deep "$app"
 swift "$verifier" --core-ai-xpc-host "$app"
 

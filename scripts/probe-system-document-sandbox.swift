@@ -43,7 +43,7 @@ private struct Fixtures {
 
     init(folderFixtures: Bool) {
         let bundle = Bundle.main
-        let id = "dev.hazakura.editor.next.os-document-probe.dev"
+        let id = "dev.hazakura.editor-x.os-document-probe.dev"
         guard bundle.bundleIdentifier == id,
               bundle.bundleURL.lastPathComponent == "DocumentProbe.app",
               bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool == true,

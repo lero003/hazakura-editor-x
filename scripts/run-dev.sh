@@ -14,25 +14,25 @@ fi
 
 swift build --package-path "$project" --product HazakuraNext
 bin_dir="$(swift build --package-path "$project" --show-bin-path)"
-bundle_name='Hazakura Editor Next'
+bundle_name='Hazakura Editor X'
 bundle_id=''
 sign_options=(--force --sign -)
 case "$mode" in
     --assist-review-demo|--build-assist-review-demo)
-        bundle_name='Hazakura Editor Next Assist Demo'
-        bundle_id=dev.hazakura.editor.next.assist-demo.dev
+        bundle_name='Hazakura Editor X Assist Demo'
+        bundle_id=dev.hazakura.editor-x.assist-demo.dev
         ;;
     --build-sandbox-preview)
-        bundle_name='Hazakura Editor Next Sandbox Preview'
-        bundle_id=dev.hazakura.editor.next.sandbox-preview.dev
+        bundle_name='Hazakura Editor X Sandbox Preview'
+        bundle_id=dev.hazakura.editor-x.sandbox-preview.dev
         ;;
     --build-sandbox-save-preview)
-        bundle_name='Hazakura Editor Next Sandbox Save Preview'
-        bundle_id=dev.hazakura.editor.next.sandbox-save-preview.dev
+        bundle_name='Hazakura Editor X Sandbox Save Preview'
+        bundle_id=dev.hazakura.editor-x.sandbox-save-preview.dev
         ;;
     --build-device-qa)
-        bundle_name='Hazakura Editor 5 Device QA'
-        bundle_id=dev.hazakura.editor.next.device-qa.dev
+        bundle_name='Hazakura Editor X Device QA'
+        bundle_id=dev.hazakura.editor-x.device-qa.dev
         ;;
 esac
 if [[ "$mode" == --build-sandbox-preview || "$mode" == --build-sandbox-save-preview || "$mode" == --build-device-qa ]]; then
@@ -55,10 +55,10 @@ if [[ -n "$bundle_id" ]]; then
 fi
 if [[ -z "$bundle_id" || "$mode" == --build-device-qa ]]; then
     bash "$project/scripts/compile-app-icon.sh" "$app/Contents/Resources"
-    install -m 644 "$project/../LICENSE" "$project/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
+    install -m 644 "$project/LICENSE" "$project/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/"
     plutil -insert CFBundleIconFile -string HazakuraEditor.icns "$plist"
     plutil -insert CFBundleIconName -string HazakuraEditor "$plist"
-    document_types="$(plutil -extract CFBundleDocumentTypes json -o - "$project/Resources/TestFlight-Info.plist")"
+    document_types="$(plutil -extract CFBundleDocumentTypes json -o - "$project/Resources/DirectRelease-Info.plist")"
     plutil -insert CFBundleDocumentTypes -json "$document_types" "$plist"
 fi
 install -m 755 "$bin_dir/HazakuraNext" "$app/Contents/MacOS/HazakuraNext"

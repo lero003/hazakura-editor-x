@@ -33,7 +33,7 @@ sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source="$project/CoreAIManagedDownloader"
 root="$project/.build"
-[[ ! -L "$root" ]] || { printf 'next/.build must not be a symbolic link.\n' >&2; exit 1; }
+[[ ! -L "$root" ]] || { printf '.build must not be a symbolic link.\n' >&2; exit 1; }
 umask 077
 
 {

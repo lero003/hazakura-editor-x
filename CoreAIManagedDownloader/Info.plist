@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>HazakuraNextBackgroundDownloader</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.hazakura.editor.next.core-ai.downloader.dev</string>
+    <string>dev.hazakura.editor-x.core-ai.downloader.dev</string>
     <key>CFBundleName</key>
     <string>HazakuraNextBackgroundDownloader</string>
     <key>CFBundlePackageType</key>

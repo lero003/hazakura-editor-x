@@ -6,7 +6,7 @@
     <true/>
     <key>com.apple.security.application-groups</key>
     <array>
-        <string>group.dev.hazakura.editor.next.core-ai</string>
+        <string>group.dev.hazakura.editor-x.core-ai</string>
     </array>
 </dict>
 </plist>

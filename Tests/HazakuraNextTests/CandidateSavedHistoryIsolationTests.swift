@@ -6,20 +6,20 @@ import Testing
 
 @MainActor
 struct CandidateSavedHistoryIsolationTests {
-    private static let storeID = "dev.hazakura.editor"
-    private static let qaID = "dev.hazakura.editor.next.device-qa.dev"
-    private static let recoveryLeaf = "HazakuraSecondGenerationV5Recovery"
-    private static let historyLeaf = "HazakuraSecondGenerationV5SavedVersionHistory"
+    private static let directID = "dev.hazakura.editor-x"
+    private static let qaID = "dev.hazakura.editor-x.device-qa.dev"
+    private static let recoveryLeaf = "HazakuraEditorXRecovery"
+    private static let historyLeaf = "HazakuraEditorXSavedVersionHistory"
     private static let time = Date(timeIntervalSinceReferenceDate: 123_456)
 
-    @Test(arguments: [HazakuraNextApp.CandidateLane.store, .deviceQA, .direct])
+    @Test(arguments: [HazakuraNextApp.CandidateLane.direct, .deviceQA])
     func candidateHistoryRequiresTheMatchingSandboxHome(lane: HazakuraNextApp.CandidateLane) throws {
         let container = "/synthetic/Library/Containers/"
         let expected = container + lane.rawValue + "/Data"
-        let other = container + (lane == .store ? Self.qaID : Self.storeID) + "/Data"
+        let other = container + (lane == .direct ? Self.qaID : Self.directID) + "/Data"
         for (path, sandboxed) in [
             (expected, false), (other, true), ("/synthetic", true),
-            (container + "dev.hazakura.editor.next.dev/Data", true),
+            (container + "dev.hazakura.editor-x.dev/Data", true),
             (String(expected.dropFirst()), true), (expected + "/../Data", true),
         ] {
             #expect(throws: DraftRecoveryStore.StoreError.unsafeLocation) {
@@ -67,7 +67,7 @@ struct CandidateSavedHistoryIsolationTests {
     @Test func eachLaneLazilyCreatesItsOwnHistoryWithoutChangingRecoveryOrOtherArchives() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanUp() }
-        let storeHome = try fixture.makeHome(Self.storeID)
+        let directHome = try fixture.makeHome(Self.directID)
         let qaHome = try fixture.makeHome(Self.qaID)
         let original = fixture.root.appending(path: "synthetic.md")
         let source = "# 合成原本\r\n"
@@ -76,8 +76,8 @@ struct CandidateSavedHistoryIsolationTests {
         let version = try await SelectedTextFile.read(from: original).version
         let key = try SavedVersionHistory.DocumentKey(exactFileURL: original, version: version)
         // Both seeds use the same document key, so using either archive by mistake is detectable.
-        let oldDirectory = storeHome.appending(path: "Library/Application Support/previous-generation-history")
-        let devDirectory = fixture.root.appending(path: "Library/Application Support/dev.hazakura.editor.next.dev.saved-version-history")
+        let oldDirectory = directHome.appending(path: "Library/Application Support/previous-generation-history")
+        let devDirectory = fixture.root.appending(path: "Library/Application Support/dev.hazakura.editor-x.dev.saved-version-history")
         var seededManifests: [(url: URL, bytes: Data)] = []
         for directory in [oldDirectory, devDirectory] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -88,35 +88,35 @@ struct CandidateSavedHistoryIsolationTests {
             seededManifests.append((manifest, try Data(contentsOf: manifest)))
         }
 
-        let store = try fixture.launch(home: storeHome, isStore: true)
-        let qa = try fixture.launch(home: qaHome, isStore: false)
-        defer { withExtendedLifetime((store.lease, qa.lease)) {} }
-        let storeHistory = try #require(store.delegate.savedVersionHistoryStore)
+        let direct = try fixture.launch(home: directHome, isDirect: true)
+        let qa = try fixture.launch(home: qaHome, isDirect: false)
+        defer { withExtendedLifetime((direct.lease, qa.lease)) {} }
+        let directHistory = try #require(direct.delegate.savedVersionHistoryStore)
         let qaHistory = try #require(qa.delegate.savedVersionHistoryStore)
-        let storeDirectory = storeHome.appending(path: Self.historyLeaf, directoryHint: .isDirectory)
+        let directDirectory = directHome.appending(path: Self.historyLeaf, directoryHint: .isDirectory)
         let qaDirectory = qaHome.appending(path: Self.historyLeaf, directoryHint: .isDirectory)
-        for home in [storeHome, qaHome] {
+        for home in [directHome, qaHome] {
             let directory = home.appending(path: Self.recoveryLeaf, directoryHint: .isDirectory)
             let recovery = DraftRecoveryStore(directory: directory)
             try await recovery.checkpoint(RecoveryDraft(id: UUID(), revision: 1, source: "未保存の合成下書き"))
             let manifest = directory.appending(path: "drafts.manifest")
             seededManifests.append((manifest, try Data(contentsOf: manifest)))
         }
-        #expect(FileManager.default.fileExists(atPath: storeDirectory.path) == false)
+        #expect(FileManager.default.fileExists(atPath: directDirectory.path) == false)
         #expect(FileManager.default.fileExists(atPath: qaDirectory.path) == false)
         let seededDirectories = try seededManifests.map { manifest in
             let directory = manifest.url.deletingLastPathComponent()
             return (directory, try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)))
         }
 
-        #expect(try await storeHistory.versions(for: key) == [])
-        let recorded = try await storeHistory.record(source, for: key, at: Self.time)
-        #expect(try await SavedVersionHistoryStore(directory: storeDirectory).versions(for: key) == [recorded])
+        #expect(try await directHistory.versions(for: key) == [])
+        let recorded = try await directHistory.record(source, for: key, at: Self.time)
+        #expect(try await SavedVersionHistoryStore(directory: directDirectory).versions(for: key) == [recorded])
         #expect(FileManager.default.fileExists(atPath: qaDirectory.path) == false)
         #expect(try await qaHistory.versions(for: key) == [])
         let qaRecorded = try await qaHistory.record("別IDの合成保存版", for: key, at: Self.time)
         #expect(try await SavedVersionHistoryStore(directory: qaDirectory).versions(for: key) == [qaRecorded])
-        #expect(try await storeHistory.versions(for: key) == [recorded])
+        #expect(try await directHistory.versions(for: key) == [recorded])
         for (manifest, bytes) in seededManifests {
             #expect(try Data(contentsOf: manifest) == bytes)
         }
@@ -135,7 +135,7 @@ struct CandidateSavedHistoryIsolationTests {
                                                 attributes: [.posixPermissions: 0o700])
         let link = home.appending(path: Self.historyLeaf)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        let launch = try fixture.launch(home: home, isStore: false)
+        let launch = try fixture.launch(home: home, isDirect: false)
         defer { withExtendedLifetime(launch.lease) {} }
         let history = try #require(launch.delegate.savedVersionHistoryStore)
         let original = fixture.root.appending(path: "synthetic.md")
@@ -174,10 +174,10 @@ struct CandidateSavedHistoryIsolationTests {
             return home
         }
 
-        func launch(home: URL, isStore: Bool) throws
+        func launch(home: URL, isDirect: Bool) throws
             -> (delegate: ScratchApplicationDelegate, lease: DraftRecoveryStore.ApplicationSession) {
             try HazakuraNextApp.makeCandidate(home: home.path, hasSandboxEntitlement: true,
-                                              lane: isStore ? .store : .deviceQA, title: "Synthetic candidate")
+                                              lane: isDirect ? .direct : .deviceQA, title: "Synthetic candidate")
         }
 
         func cleanUp() {

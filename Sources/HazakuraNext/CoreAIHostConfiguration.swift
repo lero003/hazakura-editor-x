@@ -16,12 +16,6 @@ enum CoreAIHostConfiguration {
         let management: CoreAIModelManagement.Access
     }
 
-    /// Initialize the SDK only after checking the signed, provisioned Store assembly.
-    @MainActor static func storeIntegration() -> Integration? {
-        if #available(macOS 27.2, *) { return integrationForRunningHost { .shared } }
-        return nil
-    }
-
     @MainActor static func integrationForRunningHost(
         configuredManager: () -> AssetPackManager? = { nil }
     ) -> Integration? {

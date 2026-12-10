@@ -7,11 +7,11 @@ const [output] = await build({
   publicDir: false,
   build: {
     target: "safari18", write: false, minify: true,
-    lib: { entry: "next/scripts/okf-entry.ts", name: "HazakuraOKF", formats: ["iife"] },
+    lib: { entry: "scripts/okf-entry.ts", name: "HazakuraOKF", formats: ["iife"] },
   },
 });
 const code = output.output[0].code;
-const target = "next/Resources/OKF.js";
+const target = "Resources/OKF.js";
 if (process.argv.includes("--check")) {
   if (await readFile(target, "utf8") !== code) throw new Error("Regenerate " + target);
 } else {

@@ -24,7 +24,7 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "direct-v5.1.0-rc.1",
             "name": "5.1.0 RC 1",
             "body": "Preview candidate",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.1.0-rc.1",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.1.0-rc.1",
             "draft": false,
             "prerelease": true
           },
@@ -32,15 +32,15 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "direct-v5.2.0",
             "name": "Draft release",
             "body": "Should be ignored",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.2.0",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.2.0",
             "draft": true,
             "prerelease": false
           },
           {
             "tag_name": "direct-v5.0.1",
-            "name": "Hazakura Editor 5.0.1",
+            "name": "Hazakura Editor X.0.1",
             "body": "Bug fixes and typography polish.",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.0.1",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.0.1",
             "draft": false,
             "prerelease": false
           }
@@ -72,7 +72,7 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "v8.8.8",
             "name": "Insecure scheme",
             "body": "",
-            "html_url": "http://github.com/lero003/hazakura-editor/releases/tag/v8.8.8",
+            "html_url": "http://github.com/lero003/hazakura-editor-x/releases/tag/v8.8.8",
             "draft": false,
             "prerelease": false
           },
@@ -80,7 +80,7 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "direct-v5.0.0-rc.7",
             "name": "RC 7",
             "body": "",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.0.0-rc.7",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.0.0-rc.7",
             "draft": false,
             "prerelease": true
           },
@@ -88,7 +88,7 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "direct-v5.0.0",
             "name": "5.0.0",
             "body": "Stable",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.0.0",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.0.0",
             "draft": false,
             "prerelease": false
           }
@@ -110,13 +110,15 @@ struct ReleaseUpdateCheckTests {
     }
 
     @Test func redirectAndReleaseURLAllowlistsEnforceStrictOrigins() throws {
-        #expect(ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "https://api.github.com/repos/lero003/hazakura-editor/releases"))))
-        #expect(!ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "http://api.github.com/repos/lero003/hazakura-editor/releases"))))
+        #expect(!ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "https://api.github.com/repos/lero003/hazakura-editor/releases"))))
+        #expect(!ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/lero003/hazakura-editor/releases/tag/v9.0.0"))))
+        #expect(ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "https://api.github.com/repos/lero003/hazakura-editor-x/releases"))))
+        #expect(!ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "http://api.github.com/repos/lero003/hazakura-editor-x/releases"))))
         #expect(!ReleaseUpdateCheck.isAllowedRedirectURL(try #require(URL(string: "https://example.com/releases"))))
 
-        #expect(ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/lero003/hazakura-editor/releases/tag/v5.0.1"))))
+        #expect(ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/lero003/hazakura-editor-x/releases/tag/v5.0.1"))))
         #expect(!ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/other/repo/releases/tag/v5.0.1"))))
-        #expect(!ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/lero003/hazakura-editor/releases/../../other/repo"))))
+        #expect(!ReleaseUpdateCheck.isAllowedReleaseURL(try #require(URL(string: "https://github.com/lero003/hazakura-editor-x/releases/../../other/repo"))))
     }
 
     @Test func resolvesDirectReleaseRCVersionFromBundleMetadataAndDetectsNewerRCAndStable() throws {
@@ -150,7 +152,7 @@ struct ReleaseUpdateCheckTests {
             "tag_name": "direct-v5.0.0-rc.9",
             "name": "5.0.0 RC 9",
             "body": "RC 9 notes",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.0.0-rc.9",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.0.0-rc.9",
             "draft": false,
             "prerelease": true
           }
@@ -176,9 +178,9 @@ struct ReleaseUpdateCheckTests {
         [
           {
             "tag_name": "direct-v5.0.0",
-            "name": "Hazakura Editor 5.0.0",
+            "name": "Hazakura Editor X.0.0",
             "body": "Final release",
-            "html_url": "https://github.com/lero003/hazakura-editor/releases/tag/direct-v5.0.0",
+            "html_url": "https://github.com/lero003/hazakura-editor-x/releases/tag/direct-v5.0.0",
             "draft": false,
             "prerelease": false
           }

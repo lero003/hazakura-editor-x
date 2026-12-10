@@ -100,7 +100,7 @@ FILES
         [[ -f "$contents/Resources/$resource" && -s "$contents/Resources/$resource" &&
            ! -x "$contents/Resources/$resource" ]] || fail "unexpected resource type or mode: $resource"
     done
-    /usr/bin/cmp -s "$project/../LICENSE" "$contents/Resources/LICENSE" || fail 'license differs from source'
+    /usr/bin/cmp -s "$project/LICENSE" "$contents/Resources/LICENSE" || fail 'license differs from source'
     for resource in OKF.js PrivacyInfo.xcprivacy THIRD_PARTY_NOTICES.md en.lproj/{InfoPlist,Localizable}.strings ja.lproj/{InfoPlist,Kana}.strings; do
         /usr/bin/cmp -s "$project/Resources/$resource" "$contents/Resources/$resource" || fail "resource differs from source: $resource"
     done

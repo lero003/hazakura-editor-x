@@ -11,12 +11,12 @@ extension AssistCoreAIManagedPayload {
 
     /// Call only after the signed service bootstrap is verified.
     package static func prepareServiceStageParent() throws -> URL {
-        try prepareStageParent(leaf: "dev.hazakura.editor.next.core-ai.service.dev.stage")
+        try prepareStageParent(leaf: "dev.hazakura.editor-x.core-ai.service.dev.stage")
     }
 
     /// The configured host stages into its own leaf on an explicit generation request.
     package static func prepareHostStageParent() throws -> URL {
-        try prepareStageParent(leaf: "dev.hazakura.editor.next.dev.core-ai.host.stage")
+        try prepareStageParent(leaf: "dev.hazakura.editor-x.dev.core-ai.host.stage")
     }
 
     /// Foundation supplies the current process's user caches location, not proof of sandboxing.

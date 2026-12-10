@@ -80,7 +80,7 @@ final class AssistReviewDemoDelegate: NSObject, NSApplicationDelegate, NSWindowD
         if let window { return window }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 450),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-        window.title = "Hazakura Editor Next — 合成候補のレビューデモ"
+        window.title = "Hazakura Editor X — 合成候補のレビューデモ"
         window.contentMinSize = NSSize(width: 580, height: 350)
         window.isRestorable = false
         window.isReleasedWhenClosed = false

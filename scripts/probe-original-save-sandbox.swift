@@ -4,7 +4,7 @@ import Foundation
 
 @main
 struct OriginalSaveSandboxProbe {
-    private static let bundleID = "dev.hazakura.editor.next.original-save-probe.dev"
+    private static let bundleID = "dev.hazakura.editor-x.original-save-probe.dev"
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
     private static let fileFlags = O_NOFOLLOW_ANY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC
     private typealias Version = SelectedTextFile.Version

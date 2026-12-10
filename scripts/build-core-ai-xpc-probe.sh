@@ -9,8 +9,8 @@ fi
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 host_product=HazakuraNextCoreAIProbeHost
 service_product=HazakuraNextCoreAIProbeService
-host_id=dev.hazakura.editor.next.core-ai-probe.dev
-service_id=dev.hazakura.editor.next.core-ai-probe.service.dev
+host_id=dev.hazakura.editor-x.core-ai-probe.dev
+service_id=dev.hazakura.editor-x.core-ai-probe.service.dev
 entitlements="$project/Resources/CoreAIProbe.entitlements"
 
 {

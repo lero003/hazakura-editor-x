@@ -53,7 +53,7 @@ public actor DraftRecoveryStore {
 
     /// Resolves the second-generation development location without creating it or its parent.
     public static func defaultDirectory() throws -> URL {
-        try PrivateManifestFiles.defaultDirectory(named: "dev.hazakura.editor.next.dev.draft-recovery")
+        try PrivateManifestFiles.defaultDirectory(named: "dev.hazakura.editor-x.dev.draft-recovery")
     }
 
     /// Claims the cooperating app's session for this recovery directory without touching the manifest.
@@ -177,7 +177,7 @@ package actor SavedVersionHistoryStore {
 
     /// Resolves the development-only leaf without creating it or its parent.
     package static func defaultDirectory() throws -> URL {
-        try PrivateManifestFiles.defaultDirectory(named: "dev.hazakura.editor.next.dev.saved-version-history")
+        try PrivateManifestFiles.defaultDirectory(named: "dev.hazakura.editor-x.dev.saved-version-history")
     }
 
     package func versions(for key: SavedVersionHistory.DocumentKey) async throws -> [SavedVersionHistory.Entry] {

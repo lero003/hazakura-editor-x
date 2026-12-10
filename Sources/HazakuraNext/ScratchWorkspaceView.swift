@@ -1573,7 +1573,7 @@ struct ScratchWorkspaceView: View {
     private var workspaceIdentity: some View {
         let language = session.savedMenuLanguage
         let folderName = session.sidebarFolderCatalog?.catalog.folderName
-        let title = folderName ?? "Hazakura Editor"
+        let title = folderName ?? "Hazakura Editor X"
         let isDirty = session.tabs.selectedTabIsDirty
         return HStack(spacing: 5) {
             Text(verbatim: title)

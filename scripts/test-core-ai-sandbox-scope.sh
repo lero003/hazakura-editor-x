@@ -8,7 +8,7 @@ fi
 
 project="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 product=HazakuraNextCoreAISandboxProbe
-host_id=dev.hazakura.editor.next.core-ai.sandbox-probe.dev
+host_id=dev.hazakura.editor-x.core-ai.sandbox-probe.dev
 worker_id="$host_id.worker"
 root="$project/.build"
 [[ ! -L "$root" ]]

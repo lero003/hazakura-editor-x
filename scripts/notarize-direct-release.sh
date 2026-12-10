@@ -8,14 +8,20 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/direct-release-common.sh"
 channel="$1" app="$2" version="$3" build="$4" revision="$5"
 validate_version "$version" "$build"
 case "$channel" in
-    rc) asset="HazakuraEditor-$version-rc-build$build-macos-arm64.dmg" ;;
-    stable) asset="HazakuraEditor-$version-build$build-macos-arm64.dmg" ;;
+    rc) asset="HazakuraEditorX-$version-rc-build$build-macos-arm64.dmg" ;;
+    stable) asset="HazakuraEditorX-$version-build$build-macos-arm64.dmg" ;;
     *) fail 'select rc or stable' ;;
 esac
 identity="${HAZAKURA_DIRECT_SIGNING_IDENTITY:-}"
 profile="${HAZAKURA_DIRECT_NOTARY_PROFILE:-}"
 validate_identity "$identity" "${HAZAKURA_DIRECT_TEAM_ID:-}"
-[[ -n "$profile" ]] || fail 'set HAZAKURA_DIRECT_NOTARY_PROFILE to a configured Keychain profile'
+if [[ -n "$profile" ]]; then
+    notary_auth=(--keychain-profile "$profile")
+else
+    [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" ]] ||
+        fail 'configure a Keychain profile or existing App Store Connect API key for notarytool'
+    notary_auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+fi
 verify="$project/scripts/verify-direct-release.sh"
 /bin/bash "$verify" --channel "$channel" --signed-app "$app" "$version" "$build" "$revision"
 output="$(cd -- "$6" && pwd -P)" || fail 'OUTPUT_DIR must already exist'
@@ -36,11 +42,11 @@ printf 'Private notarization records: %s\n' "$records" >&2
 notarize() {
     local artifact="$1" label="$2" result_json="$records/$2-submission.json" submission
     local status=0
-    /usr/bin/xcrun notarytool submit "$artifact" --keychain-profile "$profile" --wait \
+    /usr/bin/xcrun notarytool submit "$artifact" "${notary_auth[@]}" --wait \
         --output-format json > "$result_json" || status=$?
     submission="$(plist_value id string "$result_json")" || fail "no $label submission ID; inspect the private submission record"
     [[ "$submission" =~ ^[A-Fa-f0-9-]{36}$ ]] || fail "invalid $label submission ID"
-    /usr/bin/xcrun notarytool log "$submission" --keychain-profile "$profile" "$records/$label-log.json"
+    /usr/bin/xcrun notarytool log "$submission" "${notary_auth[@]}" "$records/$label-log.json"
     [[ "$status" == 0 ]] || fail "$label submission failed; see the private log"
     require_value status string "$result_json" Accepted
     require_value status string "$records/$label-log.json" Accepted
@@ -55,7 +61,7 @@ notarize "$work/application.zip" app
 /usr/bin/xcrun stapler validate "$stapled"
 /usr/bin/syspolicy_check distribution "$stapled"
 dmg="$work/$asset"
-create_direct_dmg "$stapled" "$work/image" "$dmg" 'Hazakura Editor (GitHub)'
+create_direct_dmg "$stapled" "$work/image" "$dmg" 'Hazakura Editor X'
 /usr/bin/codesign --sign "$identity" --timestamp --identifier "$bundle_id.dmg" "$dmg"
 notarize "$dmg" dmg
 /usr/bin/xcrun stapler staple "$dmg"

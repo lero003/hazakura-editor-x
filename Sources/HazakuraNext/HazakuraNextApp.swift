@@ -4,31 +4,30 @@ import Security
 
 @main
 struct HazakuraNextApp {
-    private static let sandboxSavePreviewBundleID = "dev.hazakura.editor.next.sandbox-save-preview.dev"
+    private static let sandboxSavePreviewBundleID = "dev.hazakura.editor-x.sandbox-save-preview.dev"
     enum CandidateLane: String {
-        case store = "dev.hazakura.editor"
-        case deviceQA = "dev.hazakura.editor.next.device-qa.dev"
-        case direct = "dev.hazakura.editor.direct"
+        case deviceQA = "dev.hazakura.editor-x.device-qa.dev"
+        case direct = "dev.hazakura.editor-x"
     }
 
     enum LaunchMode: Equatable {
         case development(longSample: Bool), assistDemo, sandboxPreview, sandboxSavePreview
-        case storeCandidate, deviceQA, directRelease
+        case deviceQA, directRelease
         case rejectAssistArgument, rejectPreviewArgument, rejectCandidateArgument
 
         static func resolve(bundleID: String?, arguments: [String]) -> Self {
+            if bundleID == "dev.hazakura.editor" || bundleID == "dev.hazakura.editor.direct" { return .rejectCandidateArgument }
             // Do not allow a distribution identity to take any of the dev/probe routes.
             if let bundleID, let lane = CandidateLane(rawValue: bundleID) {
                 if arguments.contains(where: { $0.hasPrefix("--") }) { return .rejectCandidateArgument }
                 switch lane {
-                case .store: return .storeCandidate
                 case .deviceQA: return .deviceQA
                 case .direct: return .directRelease
                 }
             }
             switch bundleID {
-            case "dev.hazakura.editor.next.assist-demo.dev": return .assistDemo
-            case "dev.hazakura.editor.next.sandbox-preview.dev": return .sandboxPreview
+            case "dev.hazakura.editor-x.assist-demo.dev": return .assistDemo
+            case "dev.hazakura.editor-x.sandbox-preview.dev": return .sandboxPreview
             case sandboxSavePreviewBundleID: return .sandboxSavePreview
             default: break
             }
@@ -60,11 +59,6 @@ struct HazakuraNextApp {
             rejectLaunch("採用デモは専用バンドルか開発用起動スクリプトで開いてください。")
         case .rejectPreviewArgument:
             rejectLaunch("権限検証は専用バンドルで行ってください。")
-        case .storeCandidate:
-            guard isAppleSignedStoreCandidate() else {
-                rejectCandidateLaunch("アプリの配布署名を確認できません。入手元からHazakura Editorを再インストールしてください。")
-            }
-            runCandidate(.store)
         case .deviceQA:
             runCandidate(.deviceQA)
         case .directRelease:
@@ -88,7 +82,7 @@ struct HazakuraNextApp {
         application.finishLaunching()
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Hazakura Editorを起動できません"
+        alert.messageText = "Hazakura Editor Xを起動できません"
         alert.informativeText = message
         alert.addButton(withTitle: "終了")
         application.activate()
@@ -99,10 +93,10 @@ struct HazakuraNextApp {
     @MainActor static func makeSandboxPreviewDelegate() -> ScratchApplicationDelegate {
         // Picker experiments do not need a recovery store. Never resolve the normal store's URL here.
         ScratchApplicationDelegate(source: sample, recoveryUnavailable: true,
-                                   windowTitle: "Hazakura Editor Next — 権限検証用")
+                                   windowTitle: "Hazakura Editor X — 権限検証用")
     }
 
-    private static let sandboxSaveTitle = "Hazakura Editor Next — 保存権限検証用"
+    private static let sandboxSaveTitle = "Hazakura Editor X — 保存権限検証用"
 
     static func sandboxSaveRecoveryHome(home: String, hasSandboxEntitlement: Bool) throws -> URL {
         try sandboxHome(home, hasSandboxEntitlement, bundleID: sandboxSavePreviewBundleID)
@@ -144,10 +138,6 @@ struct HazakuraNextApp {
         return CFGetTypeID(value) == CFBooleanGetTypeID() && (value as? Bool) == true
     }
 
-    private static func isAppleSignedStoreCandidate() -> Bool {
-        hasRunningSignature(matching: "anchor apple generic and identifier \"\(CandidateLane.store.rawValue)\"")
-    }
-
     private static func isExpectedDeveloperIDSigned() -> Bool {
         guard let team = Bundle.main.object(forInfoDictionaryKey: "HazakuraDirectTeamIdentifier") as? String,
               team.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil,
@@ -183,13 +173,13 @@ struct HazakuraNextApp {
     }
 
     @MainActor private static func runCandidate(_ lane: CandidateLane) {
-        let title = lane == .deviceQA ? "Hazakura Editor — 実機確認用" : "Hazakura Editor"
+        let title = lane == .deviceQA ? "Hazakura Editor X — 実機確認用" : "Hazakura Editor X"
         do {
             let launch = try makeCandidate(home: NSHomeDirectory(), hasSandboxEntitlement: hasSandboxEntitlement(),
                                            lane: lane, title: title)
             withExtendedLifetime(launch.lease) { run(delegate: launch.delegate) }
         } catch DraftRecoveryStore.StoreError.lockContended {
-            rejectCandidateLaunch("復旧領域を使用中です。すでに開いているHazakura Editorを確認してから、もう一度起動してください。")
+            rejectCandidateLaunch("復旧領域を使用中です。すでに開いているHazakura Editor Xを確認してから、もう一度起動してください。")
         } catch {
             rejectCandidateLaunch("第二世代の復旧領域を利用できません。アプリを開き直してください。解決しない場合は、このメッセージを添えてサポートへご連絡ください。")
         }
@@ -197,24 +187,21 @@ struct HazakuraNextApp {
 
     @MainActor static func makeCandidate(home runtimeHome: String, hasSandboxEntitlement: Bool, lane: CandidateLane, title: String)
         throws -> (delegate: ScratchApplicationDelegate, lease: DraftRecoveryStore.ApplicationSession) {
-        // The Store identity is shared with v4. Keep editor preferences and recovery separate.
-        // Only Background Assets uses the registered model-delivery group.
         let home = try candidateSandboxHome(runtimeHome, hasSandboxEntitlement, lane)
-        let directory = home.appending(path: "HazakuraSecondGenerationV5Recovery", directoryHint: .isDirectory)
+        let directory = home.appending(path: "HazakuraEditorXRecovery", directoryHint: .isDirectory)
         let lease = try DraftRecoveryStore.claimApplicationSession(in: directory)
         let recovery = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: directory))
         // A separate sibling in this lane's validated home. Initialization does not touch the archive.
         let history = SavedVersionHistoryStore(directory: home.appending(
-            path: "HazakuraSecondGenerationV5SavedVersionHistory", directoryHint: .isDirectory))
-        let domain = lane.rawValue + ".second-generation.v5"
+            path: "HazakuraEditorXSavedVersionHistory", directoryHint: .isDirectory))
+        let domain = lane.rawValue + ".workspace"
         #if HAZAKURA_DIRECT_RELEASE
         let assist: AssistGenerationCoordinator? = nil
         let management: CoreAIModelManagement.Access? = nil
         #else
-        let coreAI = lane == .store ? CoreAIHostConfiguration.storeIntegration() : nil
         let assist = lane == .direct ? nil : AssistGenerationCoordinator(
-            backends: .init(system: { await AssistSystemBackend.generate($0) }, coreAI: coreAI?.generate))
-        let management = coreAI?.management
+            backends: .init(system: { await AssistSystemBackend.generate($0) }, coreAI: nil))
+        let management: CoreAIModelManagement.Access? = nil
         #endif
         let delegate = ScratchApplicationDelegate(
             source: lane == .deviceQA ? sample : "", recovery: recovery,
@@ -224,7 +211,7 @@ struct HazakuraNextApp {
                 ? RecentWorkspaceStore(suiteName: domain + ".recent-workspace", scope: .appScoped) : nil,
             savedVersionHistoryStore: history,
             assistSystemCoordinator: assist, coreAIManagementAccess: management,
-            windowTitle: title, applicationName: "Hazakura Editor", showsDevelopmentMenu: false,
+            windowTitle: title, applicationName: "Hazakura Editor X", showsDevelopmentMenu: false,
             isDirectRelease: lane == .direct
         )
         return (delegate, lease)
@@ -245,7 +232,7 @@ struct HazakuraNextApp {
             let bookStore = isNormalBundle ? BookCompositionStore.development() : nil
             let appearanceStore = isNormalBundle ? AppearancePreferenceStore.development() : nil
             let recentWorkspaceStore = isNormalBundle && !hasSandboxEntitlement()
-                ? RecentWorkspaceStore(suiteName: "dev.hazakura.editor.next.dev.recent-workspace", scope: .local) : nil
+                ? RecentWorkspaceStore(suiteName: "dev.hazakura.editor-x.dev.recent-workspace", scope: .local) : nil
             let coreAI = CoreAIHostConfiguration.integrationForRunningHost()
             let assistCoordinator = makeDevelopmentAssistCoordinator(bundleID: Bundle.main.bundleIdentifier) { coreAI?.generate }
             withExtendedLifetime(lease) {

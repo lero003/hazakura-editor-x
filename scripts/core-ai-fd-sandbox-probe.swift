@@ -7,8 +7,8 @@ import XPC
 
 @main
 struct CoreAIFDSandboxProbe {
-    private static let hostID = "dev.hazakura.editor.next.fd-sandbox-probe.dev"
-    private static let serviceID = "dev.hazakura.editor.next.fd-sandbox-probe.service.dev"
+    private static let hostID = "dev.hazakura.editor-x.fd-sandbox-probe.dev"
+    private static let serviceID = "dev.hazakura.editor-x.fd-sandbox-probe.service.dev"
     private static let marker = "asset.marker"
     private static let control = "control.marker"
     private static let bytes = Array("synthetic model asset\n".utf8)

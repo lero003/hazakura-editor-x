@@ -8,7 +8,7 @@ import Testing
 struct WorkspaceHTMLPreviewTests {
     @Test func readmeCrestUsesItsLocalImageAndLayout() async throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
         let manuscript = root.appending(path: "README.md")
         let source = try String(contentsOf: manuscript, encoding: .utf8)
         guard case .rendered(let blocks) = try await MarkdownPreview.renderForWorkspacePreview(source) else {
@@ -107,8 +107,8 @@ struct WorkspaceHTMLPreviewTests {
     @Test func webKitDisplaysTheCrestAndExpandsDetails() async throws {
         _ = NSApplication.shared
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let svg = try await StaticSVGPreview.read(from: root.appending(path: "next/Resources/HazakuraEditor.icon/Assets/hazakura-mark-color.svg"))
+            .deletingLastPathComponent()
+        let svg = try await StaticSVGPreview.read(from: root.appending(path: "Resources/HazakuraEditor.icon/Assets/hazakura-mark-color.svg"))
         let readme = try String(contentsOf: root.appending(path: "README.md"), encoding: .utf8)
         let prefix = try #require(readme.components(separatedBy: "\n\n").first)
         let fragment = try #require(HTMLPreviewFragment(prefix + """
