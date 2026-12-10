@@ -33,6 +33,20 @@ package enum MarkdownWritingAssist {
               caret == source.endIndex || source.indices.contains(caret) else { return nil }
         let bytes = source.utf8
         guard caret == bytes.endIndex || bytes[caret] == 0x0A || bytes[caret] == 0x0D else { return nil }
+        // At EOF an opening fence cannot already have a closer farther down the draft.
+        if caret == source.endIndex, let line = boundedLinePrefix(in: source, endingAt: caret) {
+            let prefix = source[line]
+            var scanner = LineScanner(prefix.utf8)
+            if let fence = scanner.parseFenceDelimiter(),
+               !isInsideFencedCodeBlock(in: source, at: line.lowerBound, beforeTargetLine: true) {
+                let newline = resolvedLineEnding(in: source, lineStart: line.lowerBound, caret: caret)
+                let indent = String(prefix.prefix { $0 == " " })
+                let lead = newline + indent
+                let close = String(repeating: fence.char == 96 ? "`" : "~", count: fence.count)
+                return Edit(range: NSRange(caret..<caret, in: source), replacement: lead + lead + close,
+                            selectionInReplacement: NSRange(location: lead.utf16.count, length: 0))
+            }
+        }
         guard !isInsideFencedCodeBlock(in: source, at: caret) else { return nil }
 
         if let insertion = MarkdownListContinuation.insertion(in: source, at: caret) {
@@ -400,7 +414,7 @@ package enum MarkdownWritingAssist {
         }
     }
 
-    private static func isInsideFencedCodeBlock(in source: String, at index: String.Index) -> Bool {
+    static func isInsideFencedCodeBlock(in source: String, at index: String.Index, beforeTargetLine: Bool = false) -> Bool {
         let bytes = source.utf8
         let limit = min(index, bytes.endIndex)
         var cursor = bytes.startIndex
@@ -414,6 +428,7 @@ package enum MarkdownWritingAssist {
                 lineEnd = bytes.index(after: lineEnd)
             }
             let isTargetLine = limit <= lineEnd
+            if isTargetLine && beforeTargetLine { return openFence != nil }
             let line = bytes[lineStart..<lineEnd]
             let inFence = advanceBlockState(for: line, containers: &containers, openFence: &openFence, isTargetLine: isTargetLine)
             if isTargetLine {

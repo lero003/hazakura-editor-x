@@ -505,6 +505,17 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         edit.addItem(withTitle: language.title("ペースト", "Paste", "はりつける"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: language.title("すべてを選択", "Select All", "すべてえらぶ"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
+        let manuscript = addMenu(language.title("原稿の編集", "Manuscript Editing", "げんこうのへんしゅう"), to: edit)
+        for command in ManuscriptCommand.allCases {
+            let key: String = switch command {
+            case .up: String(UnicodeScalar(NSUpArrowFunctionKey)!)
+            case .down: String(UnicodeScalar(NSDownArrowFunctionKey)!)
+            case .duplicate: "d"
+            default: ""
+            }
+            addCommand(command.title(language), #selector(editManuscript(_:)), key, to: manuscript, modifiers: [.command, .option])
+            manuscript.items.last?.representedObject = command.rawValue
+        }
         addCommand(language.title("選択範囲を太字にする（Markdown）", "Bold Selection (Markdown)", "えらんだぶんをふとじにする（Markdown）"),
                    #selector(boldSelectedMarkdown(_:)), "b", to: edit)
         addCommand(language.title("選択範囲を斜体にする（Markdown）", "Italicize Selection (Markdown)", "えらんだぶんをしゃたいにする（Markdown）"),
@@ -738,6 +749,11 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     @objc private func editEUCJP(_ sender: Any?) { menuSession?.requestOpenForEditing(legacyEncoding: .eucJP) }
     @objc private func openFile(_ sender: Any?) { menuSession?.requestOpen() }
     @objc private func openImagePreview(_ sender: Any?) { menuSession?.requestImagePreview() }
+    @objc private func editManuscript(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int, let command = ManuscriptCommand(rawValue: raw) else { return }
+        menuSession?.runManuscriptCommand(command)
+    }
+
     @objc private func boldSelectedMarkdown(_ sender: Any?) { menuSession?.decorateSelectedMarkdown(.bold) }
     @objc private func italicizeSelectedMarkdown(_ sender: Any?) { menuSession?.decorateSelectedMarkdown(.italic) }
     @objc private func makeSelectedMarkdownInlineCode(_ sender: Any?) { menuSession?.decorateSelectedMarkdown(.inlineCode) }
@@ -833,6 +849,11 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(editManuscript(_:)), let raw = item.representedObject as? Int,
+           let command = ManuscriptCommand(rawValue: raw) {
+            if command == .typewriter { item.state = session?.typewriterScroll == true ? .on : .off }
+            return menuSession?.canRunManuscriptCommand(command) == true
+        }
         if item.action == #selector(openOKF(_:)) { return menuSession?.canRequestOKF == true }
         if item.action == #selector(toggleSidePane(_:)) {
             guard let pane = WorkspaceSession.SidePane(rawValue: item.tag), let session else {

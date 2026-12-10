@@ -987,6 +987,7 @@ final class WorkspaceSession {
     }
 
     private(set) var writingOptions: WritingOptions
+    var typewriterScroll = false
     private(set) var isPreviewOnly = false
     private var hiddenSidePanes: Set<SidePane>
     private var preferredSidePaneWidths: [SidePane: CGFloat] = [:]

@@ -2675,6 +2675,8 @@ struct ScratchWorkspaceView: View {
                     tabWidth: session.writingOptions.tabWidth,
                     syntaxHighlighting: session.writingOptions.syntaxHighlighting && isMarkdown,
                     smartEditing: session.writingOptions.smartEditing && isMarkdown,
+                    automaticPairs: session.writingOptions.automaticPairs == true,
+                    typewriterScroll: session.typewriterScroll,
                     ink: NSColor(theme.text),
                     accentInk: NSColor(theme.accent),
                     mutedInk: NSColor(theme.mutedText),

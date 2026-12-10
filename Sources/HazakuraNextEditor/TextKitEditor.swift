@@ -30,8 +30,28 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         didSet { if oldValue != showsWhitespace { needsDisplay = true } }
     }
 
+    private var caretRect: NSRect? {
+        guard isActive, isEditable, !hasMarkedText(), let window, window.firstResponder === self,
+              selectedRanges.count == 1, selectedRange().length == 0 else { return nil }
+        let rect = convert(window.convertFromScreen(firstRect(forCharacterRange: selectedRange(), actualRange: nil)), from: nil)
+        return rect.height > 0 && rect.midY.isFinite ? rect : nil
+    }
+
+    private func drawCurrentLine(in rect: NSRect) {
+        guard (enclosingScrollView as? EditorScrollView)?.preferences?.typewriterScroll == true,
+              let caret = caretRect else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.07).setFill()
+        rect.intersection(NSRect(x: bounds.minX, y: caret.minY, width: bounds.width, height: caret.height)).fill()
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if (enclosingScrollView as? EditorScrollView)?.preferences?.typewriterScroll == true { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawCurrentLine(in: dirtyRect)
         guard showsWhitespace, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return }
         let origin = textContainerOrigin
@@ -526,8 +546,32 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         }
     }
 
+    private static let pairs = ["(": ")", "[": "]", "{": "}", "「": "」", "『": "』", "（": "）", "\"": "\""]
+    private var usesPairs: Bool {
+        smartEditingEnabled && (enclosingScrollView as? EditorScrollView)?.preferences?.automaticPairs == true
+            && canMutate && !isProcessingEdit && !hasMarkedText() && selectedRanges.count == 1 && selectedRange().length == 0
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if usesPairs, let caret = TextKitEditor.characterRange(selectedRange(), in: string)?.lowerBound,
+           let left = string[..<caret].last, let right = string[caret...].first, Self.pairs[String(left)] == String(right) {
+            let range = string.index(before: caret)..<string.index(after: caret)
+            if applySmartEdit(.init(range: NSRange(range, in: string), replacement: "", selectionInReplacement: NSRange(location: 0, length: 0))) { return }
+        }
+        super.deleteBackward(sender)
+    }
+
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard reviewedEditValidation == nil, canContinueTextInput else { return }
+        if usesPairs, replacementRange.location == NSNotFound, let typed = string as? String,
+           let caret = TextKitEditor.characterRange(selectedRange(), in: self.string)?.lowerBound {
+            if Self.pairs.values.contains(typed), let next = self.string[caret...].first, String(next) == typed {
+                setSelectedRange(NSRange(location: selectedRange().location + typed.utf16.count, length: 0))
+                return
+            }
+            if let closing = Self.pairs[typed], applySmartEdit(.init(range: selectedRange(), replacement: typed + closing,
+                    selectionInReplacement: NSRange(location: typed.utf16.count, length: 0))) { return }
+        }
         if hasMarkedText() {
             guard unmarkingDepth > 0 || admitsCompositionEdit(string, replacementRange: replacementRange) else { return }
         } else if smartEditingEnabled, textInputDepth == 0,
@@ -561,7 +605,16 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         // sees the final buffer and marked state, even when unmark edits no characters.
         guard !isProcessingEdit else { return }
         editorCoordinator?.didFinishTextInput()
-        (enclosingScrollView as? EditorScrollView)?.applyEditorLayout()
+        guard let scroll = enclosingScrollView as? EditorScrollView else { return }
+        scroll.applyEditorLayout()
+        if scroll.preferences?.typewriterScroll == true, let caret = caretRect {
+            let clip = scroll.contentView
+            var bounds = clip.bounds
+            bounds.origin.y = caret.midY - bounds.height / 2
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+            needsDisplay = true
+        }
     }
 }
 
@@ -708,6 +761,8 @@ package struct EditorDisplayPreferences: Equatable {
     package let tabWidth: Int
     package let syntaxHighlighting: Bool
     package let smartEditing: Bool
+    package let automaticPairs: Bool
+    package let typewriterScroll: Bool
     package let ink: NSColor?
     package let accentInk: NSColor?
     package let mutedInk: NSColor?
@@ -720,6 +775,8 @@ package struct EditorDisplayPreferences: Equatable {
         tabWidth: Int,
         syntaxHighlighting: Bool = true,
         smartEditing: Bool = true,
+        automaticPairs: Bool = false,
+        typewriterScroll: Bool = false,
         ink: NSColor? = nil,
         accentInk: NSColor? = nil,
         mutedInk: NSColor? = nil,
@@ -731,6 +788,8 @@ package struct EditorDisplayPreferences: Equatable {
         self.tabWidth = tabWidth
         self.syntaxHighlighting = syntaxHighlighting
         self.smartEditing = smartEditing
+        self.automaticPairs = automaticPairs
+        self.typewriterScroll = typewriterScroll
         self.ink = ink
         self.accentInk = accentInk
         self.mutedInk = mutedInk
@@ -1113,6 +1172,7 @@ public struct TextKitEditor: NSViewRepresentable {
 
     static func setDisplayPreferences(_ options: EditorDisplayPreferences?, in view: NSScrollView) {
         guard let scroll = view as? EditorScrollView, scroll.preferences != options else { return }
+        scroll.documentView?.needsDisplay = true
         scroll.preferences = options
         scroll.applyEditorLayout()
     }

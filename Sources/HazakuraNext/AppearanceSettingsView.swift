@@ -218,6 +218,9 @@ struct AppearanceSettingsView: View {
                 toggleRow(ui("スペルをチェック"), isOn: $writing.spelling)
                 toggleRow(ui("Markdown構文をハイライト"), isOn: $writing.syntaxHighlighting)
                 toggleRow(ui("リスト・括弧の入力補助"), isOn: $writing.smartEditing)
+                toggleRow(menuLanguage.title("ペア記号を自動で閉じる", "Automatically close paired delimiters", "ぺあきごうをじどうでとじる"),
+                          isOn: Binding(get: { writing.automaticPairs == true }, set: { writing.automaticPairs = $0 }))
+                    .disabled(!writing.smartEditing)
                 settingsNote(ui("改行時のリスト・引用の自動継続や、選択テキストの装飾囲みを有効にします。"))
                 pickerRow(ui("タブ幅"), selection: $writing.tabWidth) {
                     ForEach([2, 4, 8], id: \.self) {
