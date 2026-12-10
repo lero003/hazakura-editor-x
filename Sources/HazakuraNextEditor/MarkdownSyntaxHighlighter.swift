@@ -258,6 +258,7 @@ final class MarkdownSyntaxHighlighter {
         var offset = 0
         var openFenceChar: unichar = 0
         var openFenceLength = 0
+        var highlightCodeTokens = false
         var lineCount = 0
 
         while offset < totalLength {
@@ -275,13 +276,29 @@ final class MarkdownSyntaxHighlighter {
             let lineText = ns.substring(with: lineRange)
             if openFenceChar != 0 {
                 excludedForInlineScan.append(lineRange)
-                collected.append(HighlightSpec(offsets: lineRange, role: .code))
                 if let close = fenceDelimiter(in: lineText),
                    close.char == openFenceChar,
                    close.count >= openFenceLength,
                    close.isClosingCandidate {
+                    collected.append(HighlightSpec(offsets: lineRange, role: .code))
                     openFenceChar = 0
                     openFenceLength = 0
+                } else if !highlightCodeTokens {
+                    collected.append(HighlightSpec(offsets: lineRange, role: .code))
+                } else {
+                    var cursor = lineStart
+                    for token in codeTokens.matches(in: lineText, range: NSRange(location: 0, length: lineRange.length)) {
+                        let tokenRange = NSRange(location: lineStart + token.range.location, length: token.range.length)
+                        if cursor < tokenRange.location {
+                            collected.append(HighlightSpec(offsets: NSRange(location: cursor, length: tokenRange.location - cursor), role: .code))
+                        }
+                        let role: HighlightRole = token.range(at: 1).location != NSNotFound ? .muted : .accent
+                        collected.append(HighlightSpec(offsets: tokenRange, role: role))
+                        cursor = tokenRange.upperBound
+                    }
+                    if cursor < lineRange.upperBound {
+                        collected.append(HighlightSpec(offsets: NSRange(location: cursor, length: lineRange.upperBound - cursor), role: .code))
+                    }
                 }
                 continue
             }
@@ -289,6 +306,8 @@ final class MarkdownSyntaxHighlighter {
             if let open = fenceDelimiter(in: lineText) {
                 openFenceChar = open.char
                 openFenceLength = open.count
+                let info = lineText.drop(while: { $0 == " " }).dropFirst(open.count).trimmingCharacters(in: .whitespaces).lowercased()
+                highlightCodeTokens = ["swift", "js", "javascript", "ts", "typescript", "py", "python", "json", "sh", "bash"].contains(info)
                 excludedForInlineScan.append(lineRange)
                 collected.append(HighlightSpec(offsets: lineRange, role: .code))
                 continue
@@ -305,6 +324,10 @@ final class MarkdownSyntaxHighlighter {
 
         return normalizeNonOverlapping(collected)
     }
+
+    nonisolated private static let codeTokens = try! NSRegularExpression(
+        pattern: #"(//.*$|^\s*#.*$)|"(?:\\.|[^"\\])*"|\b(?:let|var|func|def|return|if|else|for|while|class|struct|import|const|function|true|false|null|nil)\b"#
+    )
 
     private struct FenceDelimiter {
         let char: unichar

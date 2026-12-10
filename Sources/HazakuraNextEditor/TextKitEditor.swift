@@ -37,6 +37,37 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         return rect.height > 0 && rect.midY.isFinite ? rect : nil
     }
 
+    private var bracketCache: (generation: UInt64, location: Int, ranges: [NSRange])?
+
+    private func drawMarks(_ ranges: [NSRange], color: NSColor, in dirtyRect: NSRect) {
+        guard !ranges.isEmpty, let manager = textLayoutManager,
+              let viewport = manager.textViewportLayoutController.viewportRange else { return }
+        let start = manager.documentRange.location
+        let visibleStart = manager.offset(from: start, to: viewport.location)
+        let visibleEnd = manager.offset(from: start, to: viewport.endLocation)
+        let origin = textContainerOrigin
+        color.setFill()
+        for range in ranges where range.location < visibleEnd && range.upperBound > visibleStart {
+            guard let lower = manager.location(start, offsetBy: max(range.location, visibleStart)),
+                  let upper = manager.location(start, offsetBy: min(range.upperBound, visibleEnd)),
+                  let segment = NSTextRange(location: lower, end: upper) else { continue }
+            manager.enumerateTextSegments(in: segment, type: .highlight, options: [.rangeNotRequired]) { _, frame, _, _ in
+                dirtyRect.intersection(frame.offsetBy(dx: origin.x, dy: origin.y)).fill()
+                return true
+            }
+        }
+    }
+
+    private func drawBracketMatch(in rect: NSRect) {
+        guard isActive, !hasMarkedText(), selectedRange().length == 0,
+              window?.firstResponder === self, (enclosingScrollView as? EditorScrollView)?.preferences?.smartEditing == true else { return }
+        let location = selectedRange().location
+        if bracketCache?.generation != characterEditGeneration || bracketCache?.location != location {
+            bracketCache = (characterEditGeneration, location, ManuscriptSelection.matchingBrackets(in: string, at: location))
+        }
+        drawMarks(bracketCache?.ranges ?? [], color: .controlAccentColor.withAlphaComponent(0.23), in: rect)
+    }
+
     private func drawCurrentLine(in rect: NSRect) {
         guard (enclosingScrollView as? EditorScrollView)?.preferences?.typewriterScroll == true,
               let caret = caretRect else { return }
@@ -46,12 +77,13 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        if (enclosingScrollView as? EditorScrollView)?.preferences?.typewriterScroll == true { needsDisplay = true }
+        if let prefs = (enclosingScrollView as? EditorScrollView)?.preferences, prefs.typewriterScroll || prefs.smartEditing { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         drawCurrentLine(in: dirtyRect)
+        drawBracketMatch(in: dirtyRect)
         guard showsWhitespace, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return }
         let origin = textContainerOrigin
@@ -524,7 +556,21 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         }
     }
 
+    private func navigateTable(backward: Bool) -> Bool {
+        guard canMutate, !isProcessingEdit, !hasMarkedText(), smartEditingEnabled, selectedRanges.count == 1,
+              let table = MarkdownTableEditing(source: string, selection: selectedRange()),
+              let step = table.tab(backward: backward) else { return false }
+        switch step {
+        case .select(let cell):
+            setSelectedRange(cell)
+            scrollRangeToVisible(cell)
+            return true
+        case .insert(let edit): return applySmartEdit(edit)
+        }
+    }
+
     override func insertTab(_ sender: Any?) {
+        if navigateTable(backward: false) { return }
         guard canMutate, !hasMarkedText(), smartEditingEnabled, selectedRanges.count == 1,
               case let selection = selectedRange(), selection.length == 0,
               let caret = TextKitEditor.characterRange(selection, in: string)?.lowerBound,
@@ -538,6 +584,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     override func insertBacktab(_ sender: Any?) {
+        if navigateTable(backward: true) { return }
         guard canMutate, !hasMarkedText(), smartEditingEnabled, selectedRanges.count == 1,
               case let selection = selectedRange(), selection.length == 0,
               let caret = TextKitEditor.characterRange(selection, in: string)?.lowerBound,

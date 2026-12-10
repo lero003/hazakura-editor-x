@@ -112,3 +112,40 @@ package struct ManuscriptOutline {
         return .init(range: range, replacement: output, selectionInReplacement: NSRange(location: 0, length: output.utf16.count))
     }
 }
+
+extension ManuscriptOutline {
+    package enum Format { case ruby, indent, promote, demote }
+
+    /// Applies to complete physical lines intersecting the selection, or the draft at a caret.
+    package func format(_ kind: Format, selection: NSRange) -> MarkdownWritingAssist.Edit? {
+        let chosen = rows.filter {
+            selection.length == 0 || ($0.line.end > selection.location && $0.line.start < selection.upperBound)
+        }
+        guard let first = chosen.first, let last = chosen.last else { return nil }
+        var result = ""
+        for row in chosen {
+            var body = row.body
+            if !row.protected && !body.isEmpty {
+                switch kind {
+                case .ruby:
+                    if !body.contains("`") {
+                        body = body.replacingOccurrences(of: #"[｜|]([^｜|《》<>\s&]+)《([^《》<>\s&]+)》"#,
+                            with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
+                    }
+                case .indent:
+                    if let c = body.first, !c.isWhitespace, !("#>-*+|[`~<!".contains(c) || c.isNumber || c == "「" || c == "『") {
+                        body = "　" + body
+                    }
+                case .promote, .demote:
+                    if (kind == .promote && row.level > 1) || (kind == .demote && (1...5).contains(row.level)),
+                       let hash = body.firstIndex(of: "#") {
+                        if kind == .promote { body.remove(at: hash) } else { body.insert("#", at: hash) }
+                    }
+                }
+            }
+            result += body + row.ending
+        }
+        let range = NSRange(location: first.line.start, length: last.line.end - first.line.start)
+        return .init(range: range, replacement: result, selectionInReplacement: NSRange(location: 0, length: result.utf16.count))
+    }
+}

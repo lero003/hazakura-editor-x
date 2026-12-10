@@ -6,10 +6,18 @@ enum ManuscriptCommand: Int, CaseIterable {
     case up, down, duplicate, delete, blankAbove, blankBelow, typewriter
 
     case tidy, pasteTidy, sectionUp, sectionDown
+    case alignTable, expand, ruby, indent, promote, demote, regexReplace
 
     func title(_ language: WorkspaceMenuLanguage) -> String {
         switch self {
         case .pasteTidy: language.title("Markdownを整形して貼り付け", "Paste Tidied Markdown", "Markdownをととのえてはりつけ")
+        case .alignTable: language.title("表の列を整形", "Align Table Columns", "ひょうのれつをととのえる")
+        case .expand: language.title("選択範囲を拡大", "Expand Selection", "せんたくはんいをひろげる")
+        case .ruby: language.title("青空形式のルビをHTMLに変換", "Convert Aozora Ruby to HTML", "るびをHTMLにかえる")
+        case .indent: language.title("本文の行頭を一字下げ", "Indent Prose Lines", "ほんぶんのぎょうとうをいちじさげ")
+        case .promote: language.title("見出しレベルを上げる", "Promote Headings", "みだしれべるをあげる")
+        case .demote: language.title("見出しレベルを下げる", "Demote Headings", "みだしれべるをさげる")
+        case .regexReplace: language.title("正規表現で置換…", "Replace with Regular Expression…", "せいきひょうげんでおきかえ…")
         case .tidy: language.title("Markdownメモを整形", "Tidy Markdown Note", "Markdownめもをととのえる")
         case .sectionUp: language.title("セクションを上に移動", "Move Section Up", "せくしょんをうえにいどう")
         case .sectionDown: language.title("セクションを下に移動", "Move Section Down", "せくしょんをしたにいどう")
@@ -47,6 +55,34 @@ extension WorkspaceSession {
         case .delete: operation = .delete
         case .blankAbove: operation = .blankAbove
         case .blankBelow: operation = .blankBelow
+        case .regexReplace:
+            if let edit = ManuscriptReplacementPanel.review(target: target, regex: true, language: savedMenuLanguage) {
+                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            }
+            return
+        case .expand:
+            let word = target.editor.selectionRange(forProposedRange: target.range, granularity: .selectByWord)
+            if let next = ManuscriptSelection.expand(in: target.source, selection: target.range, word: word) {
+                target.editor.setSelectedRange(next)
+                target.editor.scrollRangeToVisible(next)
+            }
+            return
+        case .alignTable:
+            if let edit = MarkdownTableEditing(source: target.source, selection: target.range)?.align() {
+                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            }
+            return
+        case .ruby, .indent, .promote, .demote:
+            let format: ManuscriptOutline.Format = switch command {
+            case .ruby: .ruby
+            case .indent: .indent
+            case .promote: .promote
+            default: .demote
+            }
+            if let edit = ManuscriptOutline(target.source)?.format(format, selection: target.range) {
+                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            }
+            return
         case .pasteTidy:
             guard let value = NSPasteboard.general.string(forType: .string), !value.isEmpty,
                   let outline = ManuscriptOutline(value), let clean = outline.tidy(selection: NSRange(location: 0, length: 0)) else { return }
