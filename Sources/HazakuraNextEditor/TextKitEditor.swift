@@ -37,6 +37,15 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         return rect.height > 0 && rect.midY.isFinite ? rect : nil
     }
 
+    fileprivate var reviewMarks: [NSRange] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !reviewMarks.isEmpty && !hasMarkedText() { reviewMarks = []; return }
+        super.cancelOperation(sender)
+    }
+
     private var bracketCache: (generation: UInt64, location: Int, ranges: [NSRange])?
 
     private func drawMarks(_ ranges: [NSRange], color: NSColor, in dirtyRect: NSRect) {
@@ -69,7 +78,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     private func drawCurrentLine(in rect: NSRect) {
-        guard (enclosingScrollView as? EditorScrollView)?.preferences?.typewriterScroll == true,
+        guard let prefs = (enclosingScrollView as? EditorScrollView)?.preferences, prefs.smartEditing || prefs.typewriterScroll,
               let caret = caretRect else { return }
         NSColor.controlAccentColor.withAlphaComponent(0.07).setFill()
         rect.intersection(NSRect(x: bounds.minX, y: caret.minY, width: bounds.width, height: caret.height)).fill()
@@ -84,6 +93,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         super.draw(dirtyRect)
         drawCurrentLine(in: dirtyRect)
         drawBracketMatch(in: dirtyRect)
+        if !hasMarkedText() { drawMarks(reviewMarks, color: .systemOrange.withAlphaComponent(0.23), in: dirtyRect) }
         guard showsWhitespace, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return }
         let origin = textContainerOrigin
@@ -419,6 +429,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                      range editedRange: NSRange, changeInLength delta: Int) {
         if editedMask.contains(.editedCharacters) {
             characterEditGeneration &+= 1
+            if !reviewMarks.isEmpty { reviewMarks = [] }
             if unmarkingDepth > 0 || editorUndoManager.isUndoing || editorUndoManager.isRedoing {
                 sourceIsAdmitted = false
             }
@@ -614,7 +625,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard reviewedEditValidation == nil, canContinueTextInput else { return }
-        if usesPairs, replacementRange.location == NSNotFound, let typed = string as? String,
+        if usesPairs, replacementRange.location == NSNotFound || replacementRange == selectedRange(), let typed = string as? String,
            let caret = TextKitEditor.characterRange(selectedRange(), in: self.string)?.lowerBound {
             if Self.pairs.values.contains(typed), let next = self.string[caret...].first, String(next) == typed {
                 setSelectedRange(NSRange(location: selectedRange().location + typed.utf16.count, length: 0))
@@ -1082,6 +1093,16 @@ public struct TextKitEditor: NSViewRepresentable {
         let source = view.string
         guard characterRange(range, in: source) != nil else { return nil }
         return ExplicitEditTarget(source: source, range: range, editor: view, window: window)
+    }
+
+    @discardableResult
+    package static func showReviewMarks(_ ranges: [NSRange], target: ExplicitEditTarget, window: NSWindow, documentID: UUID) -> Bool {
+        guard let view = window.firstResponder as? MarkdownTextView, view === target.editor,
+              view.reviewedEditUndoManager(in: window, for: documentID) != nil, view.selectedRange() == target.range,
+              SourceEquality.matches(view.string, target.source) else { return false }
+        view.reviewMarks = ranges
+        if let first = ranges.first { view.scrollRangeToVisible(first) }
+        return true
     }
 
     /// Replace the captured range by default, or a character-aligned range containing it.

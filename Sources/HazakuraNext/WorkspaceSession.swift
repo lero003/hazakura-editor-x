@@ -988,6 +988,41 @@ final class WorkspaceSession {
 
     private(set) var writingOptions: WritingOptions
     var typewriterScroll = false
+    @ObservationIgnored var manuscriptCheckID: UUID?
+    func manuscriptNotice(_ text: String) { fileNotice = text }
+
+    func checkManuscriptLinks(target: ExplicitEditTarget, tab: ScratchTabs.Tab, window: NSWindow) {
+        let language = savedMenuLanguage
+        guard let root = sidebarRootAccess, let catalog = sidebarFolderTrail.first?.catalog,
+              let url = mediaBase(for: tab.id), let outline = ManuscriptOutline(target.source) else {
+            manuscriptNotice(language.title("原稿を含むワークスペースを開いてください（原稿は2 MiBまで）。", "Open the enclosing workspace (draft limit 2 MiB).", "げんこうのわーくすぺーすをひらいてください。"))
+            return
+        }
+        let base = root.url.pathComponents
+        let parent = url.deletingLastPathComponent().pathComponents
+        guard parent.count >= base.count, zip(parent, base).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else {
+            manuscriptNotice(language.title("原稿を含むワークスペースを選んでください。", "Choose the workspace containing this draft.", "げんこうがあるわーくすぺーすをえらんでください。"))
+            return
+        }
+        let id = UUID()
+        manuscriptCheckID = id
+        Task { @MainActor in
+            let snapshot = try? await WorkspaceQuickOpen.scan(root: catalog, at: root.url)
+            guard manuscriptCheckID == id, sidebarRootAccess === root, self.window === window, window.isKeyWindow,
+                  tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision,
+                  canRunManuscriptCommand(.checkLinks) else { return }
+            guard let snapshot, !snapshot.isPartial else {
+                manuscriptNotice(language.title("フォルダ全体を確認できません。対象を絞ってください。", "The folder scan was incomplete. Choose a smaller workspace.", "ふぉるだぜんたいをかくにんできません。"))
+                return
+            }
+            let paths = Set(snapshot.bookHits.map { Data(($0.parentPath.isEmpty ? $0.name : $0.parentPath + "/" + $0.name).utf8) })
+            let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: Array(parent.dropFirst(base.count)), files: paths)
+            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id) {
+                manuscriptNotice(language.title("一覧で確認できないリンク先：\(ranges.count)件（最大256件）", "Unlisted local destinations: \(ranges.count) (up to 256)", "りんくさきのこうほ：\(ranges.count)けん"))
+            }
+        }
+    }
+
     private(set) var isPreviewOnly = false
     private var hiddenSidePanes: Set<SidePane>
     private var preferredSidePaneWidths: [SidePane: CGFloat] = [:]
@@ -2572,6 +2607,24 @@ final class WorkspaceSession {
             return current.id
         }
         return sourceHeadings.first?.id
+    }
+
+    func moveHeadingSection(_ id: UUID, headingID: Int, up: Bool) -> Bool {
+        guard let request = headingJumpRequest, request.id == id, matchesSourceNavigation(request),
+              !sourceSearchHasMarkedText, !hasUnconfirmedAssistEdit, pendingSourceReplacement == nil,
+              let tab = tabs.selectedTab, !tab.isReadOnly,
+              sourceHeadings.contains(where: { $0.id == headingID }) else { return false }
+        let source = tab.document.source
+        guard let outline = ManuscriptOutline(source),
+              let section = outline.section(at: headingID), outline.rows[section.lowerBound].line.start == headingID,
+              let edit = outline.moveSection(up: up, selection: NSRange(location: headingID, length: 0)),
+              let range = Range(edit.range, in: source) else { return false }
+        let result = source.replacingCharacters(in: range, with: edit.replacement)
+        guard !SourceEquality.matches(result, source), EditorSourceAdmission.rejection(for: result) == nil else { return false }
+        pendingSourceReplacement = SourceReplacement(request: request, source: source, range: edit.range,
+                                                     text: edit.replacement, result: result)
+        dismissHeadingJump(id)
+        return true
     }
 
     func confirmHeadingJump(_ id: UUID, headingID: Int) -> Bool {

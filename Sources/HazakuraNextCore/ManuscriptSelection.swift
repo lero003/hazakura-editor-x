@@ -3,6 +3,7 @@ import Foundation
 package enum ManuscriptSelection {
     private static let pairs: [Character: Character] = ["(": ")", "[": "]", "{": "}", "「": "」", "『": "』", "（": "）", "【": "】", "《": "》"]
     private static let closers = Set(pairs.values)
+    private static let bracketUnits = Set("()[]{}「」『』（）【】《》".utf16)
 
     /// Match nested pairs on the caret's physical line. Ignore incomplete and crossed pairs.
     private static func pairsOnLine(_ source: String, selection: NSRange) -> [(NSRange, NSRange)] {
@@ -28,9 +29,8 @@ package enum ManuscriptSelection {
     package static func matchingBrackets(in source: String, at caret: Int) -> [NSRange] {
         let text = source as NSString
         guard caret >= 0 && caret <= text.length else { return [] }
-        let asciiOrJapaneseBracket = "()[]{}「」『』（ ）【】《》".replacingOccurrences(of: " ", with: "").utf16
-        guard (caret > 0 && asciiOrJapaneseBracket.contains(text.character(at: caret - 1))) ||
-              (caret < text.length && asciiOrJapaneseBracket.contains(text.character(at: caret))) else { return [] }
+        guard (caret > 0 && bracketUnits.contains(text.character(at: caret - 1))) ||
+              (caret < text.length && bracketUnits.contains(text.character(at: caret))) else { return [] }
         for (left, right) in pairsOnLine(source, selection: NSRange(location: caret, length: 0))
             where [left.location, left.upperBound, right.location, right.upperBound].contains(caret) {
             return [left, right]
@@ -62,7 +62,24 @@ package enum ManuscriptSelection {
             if larger(sentence), Range(sentence, in: source) != nil { return sentence }
             if larger(range) { return range }
         }
-        if let outline = ManuscriptOutline(source), let section = outline.section(at: selection.location) {
+        let outline = ManuscriptOutline(source)
+        if let outline {
+            if let index = outline.rows.firstIndex(where: { $0.line.start == line.start }) {
+                let rows = outline.rows
+                func isProse(_ i: Int) -> Bool {
+                    rows.indices.contains(i) && rows[i].level == 0 && !rows[i].protected &&
+                        !rows[i].body.allSatisfy { $0.isWhitespace }
+                }
+                if isProse(index) {
+                    var lo = index, hi = index
+                    while isProse(lo - 1) { lo -= 1 }
+                    while isProse(hi + 1) { hi += 1 }
+                    let paragraph = NSRange(location: rows[lo].line.start, length: rows[hi].line.contentEnd - rows[lo].line.start)
+                    if larger(paragraph) { return paragraph }
+                }
+            }
+        }
+        if let outline, let section = outline.section(at: selection.location) {
             let start = outline.rows[section.lowerBound].line.start
             let range = NSRange(location: start, length: outline.rows[section.upperBound - 1].line.end - start)
             if larger(range) { return range }

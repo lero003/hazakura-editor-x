@@ -33,12 +33,13 @@ package enum MarkdownWritingAssist {
               caret == source.endIndex || source.indices.contains(caret) else { return nil }
         let bytes = source.utf8
         guard caret == bytes.endIndex || bytes[caret] == 0x0A || bytes[caret] == 0x0D else { return nil }
-        // At EOF an opening fence cannot already have a closer farther down the draft.
-        if caret == source.endIndex, let line = boundedLinePrefix(in: source, endingAt: caret) {
+        if let line = boundedLinePrefix(in: source, endingAt: caret) {
             let prefix = source[line]
             var scanner = LineScanner(prefix.utf8)
             if let fence = scanner.parseFenceDelimiter(),
-               !isInsideFencedCodeBlock(in: source, at: line.lowerBound, beforeTargetLine: true) {
+               !isInsideFencedCodeBlock(in: source, at: line.lowerBound, beforeTargetLine: true),
+               (caret == source.endIndex || source.utf8.count <= ManuscriptOutline.byteLimit),
+               !hasClosingFence(after: caret, in: source, char: fence.char, count: fence.count) {
                 let newline = resolvedLineEnding(in: source, lineStart: line.lowerBound, caret: caret)
                 let indent = String(prefix.prefix { $0 == " " })
                 let lead = newline + indent
@@ -113,6 +114,20 @@ package enum MarkdownWritingAssist {
             replacement: replacement,
             selectionInReplacement: NSRange(location: pair.open.utf16.count, length: selected.utf16.count)
         )
+    }
+
+    private static func hasClosingFence(after caret: String.Index, in source: String, char: UInt8, count: Int) -> Bool {
+        var start = caret
+        while start < source.endIndex {
+            if source[start].isNewline { start = source.index(after: start); continue }
+            let end = source[start...].firstIndex(where: { $0.isNewline }) ?? source.endIndex
+            var scanner = LineScanner(source[start..<end].utf8)
+            start = end
+            if let fence = scanner.parseFenceDelimiter(), fence.char == char, fence.count >= count, fence.isClosingCandidate {
+                return true
+            }
+        }
+        return false
     }
 
     struct FenceState {

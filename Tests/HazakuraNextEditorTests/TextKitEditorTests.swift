@@ -1850,6 +1850,58 @@ struct TextKitEditorTests {
         case source(String)
     }
 
+    @Test func pairedTypingOvertypeDeletionAndMarkedInputUseNativeEditingBoundaries() throws {
+        let scroll = TextKitEditor.makeScrollView(initialText: "", coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
+                                                 automaticPairs: true), in: scroll)
+        view.insertText("(", replacementRange: implicitRange)
+        #expect(view.string == "()" && view.selectedRange().location == 1)
+        view.insertText(")", replacementRange: implicitRange)
+        #expect(view.string == "()" && view.selectedRange().location == 2)
+        view.setSelectedRange(NSRange(location: 1, length: 0))
+        view.deleteBackward(nil)
+        #expect(view.string.isEmpty)
+        view.undoManager?.undo()
+        #expect(view.string == "()")
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        setMarkedText("かな", in: view)
+        view.insertText("「", replacementRange: implicitRange)
+        #expect(view.string == "()「")
+    }
+
+    @Test func pastingURLOverSelectedTextIsOneUndo() throws {
+        let scroll = TextKitEditor.makeScrollView(initialText: "参考資料", coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("https://example.org/", forType: .string)
+        view.setSelectedRange(NSRange(location: 2, length: 2))
+        #expect(view.readSelection(from: pasteboard, type: .string))
+        #expect(view.string == "参考[資料](https://example.org/)")
+        view.undoManager?.undo()
+        #expect(view.string == "参考資料" && view.undoManager?.canUndo == false)
+    }
+
+    @Test func typewriterCentersCommittedCaretWithinTheViewport() throws {
+        let source = (0..<90).map { "第\($0)行の本文" }.joined(separator: "\n")
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
+                                                 typewriterScroll: true), in: scroll)
+        try #require(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: (source as NSString).range(of: "第45行").location, length: 0))
+        view.insertText("追記", replacementRange: implicitRange)
+        let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)), from: nil)
+        #expect(abs(scroll.documentVisibleRect.midY - caret.midY) <= 2)
+    }
+
     private var implicitRange: NSRange { NSRange(location: NSNotFound, length: 0) }
 
     private func setMarkedText(_ text: String, in textView: NSTextView) {

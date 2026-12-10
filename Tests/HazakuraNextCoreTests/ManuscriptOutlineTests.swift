@@ -10,6 +10,13 @@ struct ManuscriptOutlineTests {
         #expect(edit.replacement == "# A\r\n\r\n## B\r\n一 二  \r\n```\r\n###   code\r\n```")
     }
 
+    @Test func protectsOnlyDelimitedFrontMatter() throws {
+        let yaml = try #require(ManuscriptOutline("---\r\n# comment\r\n...\r\n# 章"))
+        #expect(yaml.rows.map(\.level) == [0, 0, 0, 1])
+        let rule = try #require(ManuscriptOutline("---\n# 第一章"))
+        #expect(rule.rows.map(\.level) == [0, 1])
+    }
+
     @Test func movesSiblingSectionsWithTheirChildrenAndPreservesEOF() throws {
         let source = "# A\r\n## sub\r\n本文\r\n# B\r\n終"
         let outline = try #require(ManuscriptOutline(source))

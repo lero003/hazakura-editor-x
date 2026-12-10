@@ -117,7 +117,11 @@ struct AppearancePreferenceStore {
 }
 
 struct WritingOptions: Codable, Equatable {
-    var automaticPairs: Bool?
+    private var enabledPairs: Bool?
+    var automaticPairs: Bool {
+        get { enabledPairs == true }
+        set { enabledPairs = newValue ? true : nil }
+    }
     var livePreview = true
     var wraps = true
     var invisibleCharacters = false

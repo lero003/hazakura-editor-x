@@ -507,13 +507,15 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         edit.addItem(.separator())
         let manuscript = addMenu(language.title("原稿の編集", "Manuscript Editing", "げんこうのへんしゅう"), to: edit)
         for command in ManuscriptCommand.allCases {
+            if [.tidy, .alignTable, .checkLinks].contains(command) { manuscript.addItem(.separator()) }
             let key: String = switch command {
             case .up: String(UnicodeScalar(NSUpArrowFunctionKey)!)
             case .down: String(UnicodeScalar(NSDownArrowFunctionKey)!)
             case .duplicate: "d"
+            case .expand: "e"
             default: ""
             }
-            addCommand(command.title(language), #selector(editManuscript(_:)), key, to: manuscript, modifiers: [.command, .option])
+            addCommand(command.title(language), #selector(editManuscript(_:)), key, to: manuscript, modifiers: command == .duplicate ? [.command, .shift] : [.command, .option])
             manuscript.items.last?.representedObject = command.rawValue
         }
         addCommand(language.title("選択範囲を太字にする（Markdown）", "Bold Selection (Markdown)", "えらんだぶんをふとじにする（Markdown）"),

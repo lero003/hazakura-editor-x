@@ -257,6 +257,18 @@ struct SourceNavigationNativeBoundaryTests {
         #expect(session.canRequestLineJump && session.readySourceRevealID == nil)
     }
 
+    @Test func longNotesListATXHeadingsOutsideFences() async throws {
+        let source = "# 冒頭\n" + String(repeating: "本文\n", count: 24_000) + "```\n# code\n```\n## 結び"
+        let session = WorkspaceSession(source: source)
+        session.requestHeadingJump()
+        let id = try #require(session.headingJumpRequest?.id)
+        guard case let .available(headings) = await session.loadSourceHeadings(id) else {
+            Issue.record("Expected the long-note outline"); return
+        }
+        #expect(headings.map(\.title) == ["冒頭", "結び"])
+        #expect(headings.last?.id == (source as NSString).range(of: "## 結び").location)
+    }
+
     enum Reader: CaseIterable, Sendable { case single, bookCurrentTab, bookOtherTab }
 
     @Test(arguments: Reader.allCases)

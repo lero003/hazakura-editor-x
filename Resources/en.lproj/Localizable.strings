@@ -95,8 +95,8 @@
 "新規ウィンドウのペイン" = "Panes in New Windows";
 "プレビューで単発改行を折り返す" = "Preserve single line breaks in preview";
 "Markdown構文をハイライト" = "Highlight Markdown syntax";
-"リスト・括弧の入力補助" = "List & formatting assist";
-"改行時のリスト・引用の自動継続や、選択テキストの装飾囲みを有効にします。" = "Continues lists and quotes on newline and wraps selected text with Markdown delimiters.";
+"Markdownのスマート編集" = "Markdown smart editing";
+"リスト・引用・フェンスの補完、表のセル移動、選択文字列へのリンク貼り付けを有効にします。" = "Continue lists, quotes and fences, navigate table cells, and paste links onto selected text.";
 "Markdownの単発改行をプレビュー上で改行として表示します。原文は変更しません。" = "Displays single newlines as line breaks in Preview and Reader without changing the source text.";
 "読書モードを開いたときの初期サイズ（標準 15 pt／大きめ 20 pt）です。読書画面の「Aa」ボタンからも切り替えられます。" = "Sets the initial text size when opening Reader Mode (Standard 15 pt / Large 20 pt). You can also switch it from the Aa button inside Reader Mode.";
 "テーマの静かなアニメーション" = "Calm theme animation";

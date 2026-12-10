@@ -84,14 +84,26 @@ package struct MarkdownTableEditing {
                              selectionInReplacement: NSRange(location: newline.utf16.count + 2, length: 0)))
     }
 
+    private static let wideCharacter = try! NSRegularExpression(pattern: #"[\p{ea=W}\p{ea=F}\p{Emoji_Presentation}]"#)
+
+    private static func columnWidth(_ value: String) -> Int {
+        value.reduce(0) { width, character in
+            if character.isASCII { return width + 1 }
+            let grapheme = String(character)
+            let range = NSRange(grapheme.startIndex..., in: grapheme)
+            return width + (wideCharacter.firstMatch(in: grapheme, range: range) == nil ? 1 : 2)
+        }
+    }
+
     package func align() -> MarkdownWritingAssist.Edit? {
-        let widths = rows[0].cells.indices.map { c in rows.reduce(3) { max($0, $1.values[c].count) } }
+        let cellWidths = rows.map { $0.values.map(Self.columnWidth) }
+        let widths = rows[0].cells.indices.map { c in cellWidths.reduce(3) { max($0, $1[c]) } }
         guard (widths.reduce(1, +) + widths.count * 3 + 2) * rows.count <= ManuscriptOutline.byteLimit else { return nil }
         var result = ""
         for (r, row) in rows.enumerated() {
             result += "|"
             for (c, value) in row.values.enumerated() {
-                let padding = widths[c] - value.count
+                let padding = widths[c] - cellWidths[r][c]
                 let cell: String
                 if r == 1 {
                     cell = (value.hasPrefix(":") ? ":" : "") + String(repeating: "-", count: value.filter { $0 == "-" }.count + padding) + (value.hasSuffix(":") ? ":" : "")

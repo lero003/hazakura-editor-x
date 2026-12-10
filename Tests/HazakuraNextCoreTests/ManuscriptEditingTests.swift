@@ -14,6 +14,13 @@ struct ManuscriptEditingTests {
         #expect(text.substring(with: next) == " 甲 ")
     }
 
+    @Test func alignsMixedWidthJapaneseAndASCIICells() throws {
+        let source = "| 名前 | note |\n| --- | --- |\n| A | 桜 |"
+        let table = try #require(MarkdownTableEditing(source: source, selection: NSRange(location: 2, length: 0)))
+        let edit = try #require(table.align())
+        #expect(edit.replacement == "| 名前 | note |\n| ---- | ---- |\n| A    | 桜   |")
+    }
+
     @Test func regexPreviewIsRestrictedToTheSelectionAndExpandsCaptures() throws {
         let source = "章1\r\n章2\r\n章3"
         let scope = (source as NSString).range(of: "章2\r\n章3")

@@ -45,6 +45,9 @@ package enum LineOperation: CaseIterable, Sendable {
                   selectionInReplacement: NSRange(location: offset, length: min(length, replacement.utf16.count - offset)))
         }
         let offset = selection.location - first.start
+        func movedLength(ending newEnding: String) -> Int {
+            selection.upperBound > last.contentEnd ? last.contentEnd - selection.location + newEnding.utf16.count : selection.length
+        }
         switch self {
         case .blankAbove:
             return edit(first.start, last.end, newline + body + ending, offset: 0)
@@ -60,12 +63,12 @@ package enum LineOperation: CaseIterable, Sendable {
             guard first.start > 0 else { return nil }
             let previous = ManuscriptLine(text, at: first.start - 1)
             let swapped = body + previous.ending(in: text) + slice(previous.start, previous.contentEnd) + ending
-            return edit(previous.start, last.end, swapped, offset: offset, length: min(selection.length, body.utf16.count - offset + previous.end - previous.contentEnd))
+            return edit(previous.start, last.end, swapped, offset: offset, length: movedLength(ending: previous.ending(in: text)))
         case .down:
             guard !ending.isEmpty else { return nil }
             let next = ManuscriptLine(text, at: last.end)
             let prefix = slice(next.start, next.contentEnd) + ending
-            return edit(first.start, next.end, prefix + body + next.ending(in: text), offset: prefix.utf16.count + offset, length: selection.length)
+            return edit(first.start, next.end, prefix + body + next.ending(in: text), offset: prefix.utf16.count + offset, length: movedLength(ending: next.ending(in: text)))
         }
     }
 }

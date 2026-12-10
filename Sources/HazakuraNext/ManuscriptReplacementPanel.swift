@@ -17,10 +17,12 @@ enum ManuscriptReplacementPanel {
         scope.state = regex && target.range.length > 0 ? .on : .off
         scope.isEnabled = regex && target.range.length > 0
         pattern.isEditable = regex
-        let fields = NSStackView(views: [pattern, replacement, scope])
+        let useRegex = NSButton(checkboxWithTitle: language.title("正規表現を使う", "Use regular expression", "せいきひょうげんをつかう"), target: nil, action: nil)
+        useRegex.state = regex ? .on : .off
+        let fields = NSStackView(views: regex ? [pattern, replacement, useRegex, scope] : [pattern, replacement])
         fields.orientation = .vertical
         fields.alignment = .leading
-        fields.frame.size = NSSize(width: 380, height: 86)
+        fields.frame.size = NSSize(width: 380, height: regex ? 115 : 64)
         pattern.widthAnchor.constraint(equalToConstant: 380).isActive = true
         replacement.widthAnchor.constraint(equalTo: pattern.widthAnchor).isActive = true
         alert.accessoryView = fields
@@ -32,7 +34,7 @@ enum ManuscriptReplacementPanel {
         let preview = NSAlert()
         do {
             let plan = try ManuscriptReplacement.plan(source: target.source, scope: range, query: pattern.stringValue,
-                                                      replacement: replacement.stringValue, regex: regex)
+                                                      replacement: replacement.stringValue, regex: useRegex.state == .on)
             preview.messageText = language.title("\(plan.count)件を置換しますか？", "Replace \(plan.count) matches?", "\(plan.count)けんをおきかえしますか？")
             let text = NSTextView()
             text.isEditable = false

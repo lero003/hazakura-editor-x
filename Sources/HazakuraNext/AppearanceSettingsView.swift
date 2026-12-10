@@ -217,11 +217,11 @@ struct AppearanceSettingsView: View {
                 toggleRow(ui("空白・タブ・改行を表示"), isOn: $writing.invisibleCharacters)
                 toggleRow(ui("スペルをチェック"), isOn: $writing.spelling)
                 toggleRow(ui("Markdown構文をハイライト"), isOn: $writing.syntaxHighlighting)
-                toggleRow(ui("リスト・括弧の入力補助"), isOn: $writing.smartEditing)
+                toggleRow(ui("Markdownのスマート編集"), isOn: $writing.smartEditing)
                 toggleRow(menuLanguage.title("ペア記号を自動で閉じる", "Automatically close paired delimiters", "ぺあきごうをじどうでとじる"),
-                          isOn: Binding(get: { writing.automaticPairs == true }, set: { writing.automaticPairs = $0 }))
+                          isOn: $writing.automaticPairs)
                     .disabled(!writing.smartEditing)
-                settingsNote(ui("改行時のリスト・引用の自動継続や、選択テキストの装飾囲みを有効にします。"))
+                settingsNote(ui("リスト・引用・フェンスの補完、表のセル移動、選択文字列へのリンク貼り付けを有効にします。"))
                 pickerRow(ui("タブ幅"), selection: $writing.tabWidth) {
                     ForEach([2, 4, 8], id: \.self) {
                         Text(verbatim: menuLanguage.title("\($0) 文字", "\($0) characters", "\($0) もじ")).tag($0)

@@ -8,9 +8,16 @@ enum ManuscriptCommand: Int, CaseIterable {
     case tidy, pasteTidy, sectionUp, sectionDown
     case alignTable, expand, ruby, indent, promote, demote, regexReplace
 
+    case checkLinks, sameText, replaceSame, checkJapanese, clearMarks
+
     func title(_ language: WorkspaceMenuLanguage) -> String {
         switch self {
         case .pasteTidy: language.title("Markdownを整形して貼り付け", "Paste Tidied Markdown", "Markdownをととのえてはりつけ")
+        case .checkLinks: language.title("リンク・画像の相対パスを点検", "Check Local Links and Images", "りんくとがぞうのぱすをてんけん")
+        case .checkJapanese: language.title("表記ゆれ・文末を点検", "Check Japanese Wording and Endings", "ひょうきゆれとぶんまつをてんけん")
+        case .sameText: language.title("選択した文字列を強調", "Highlight Selected Text Occurrences", "えらんだもじれつをきょうちょう")
+        case .replaceSame: language.title("選択した文字列を一括置換…", "Replace Selected Text Everywhere…", "えらんだもじれつをいっかつおきかえ…")
+        case .clearMarks: language.title("点検の強調を消す", "Clear Review Highlights", "てんけんのきょうちょうをけす")
         case .alignTable: language.title("表の列を整形", "Align Table Columns", "ひょうのれつをととのえる")
         case .expand: language.title("選択範囲を拡大", "Expand Selection", "せんたくはんいをひろげる")
         case .ruby: language.title("青空形式のルビをHTMLに変換", "Convert Aozora Ruby to HTML", "るびをHTMLにかえる")
@@ -34,15 +41,19 @@ enum ManuscriptCommand: Int, CaseIterable {
 
 extension WorkspaceSession {
     func canRunManuscriptCommand(_ command: ManuscriptCommand) -> Bool {
-        if command == .typewriter { return canStartPresentationAction }
+        if command == .typewriter { return canStartPresentationAction && tabs.selectedID != nil }
         guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit, let window, window.isKeyWindow, window.isVisible,
               let tab = tabs.selectedTab, !tab.isReadOnly else { return false }
+        if command == .sameText || command == .replaceSame {
+            return TextKitEditor.hasReviewedSelection(in: window, documentID: tab.id)
+        }
         return TextKitEditor.hasExplicitEditCaret(in: window, documentID: tab.id)
             || TextKitEditor.hasReviewedSelection(in: window, documentID: tab.id)
     }
 
     func runManuscriptCommand(_ command: ManuscriptCommand) {
         guard canRunManuscriptCommand(command) else { return }
+        manuscriptCheckID = nil
         if command == .typewriter { typewriterScroll.toggle(); return }
         guard let window, let tab = tabs.selectedTab,
               let target = TextKitEditor.captureExplicitEdit(in: window, documentID: tab.id),
@@ -55,8 +66,34 @@ extension WorkspaceSession {
         case .delete: operation = .delete
         case .blankAbove: operation = .blankAbove
         case .blankBelow: operation = .blankBelow
-        case .regexReplace:
-            if let edit = ManuscriptReplacementPanel.review(target: target, regex: true, language: savedMenuLanguage) {
+        case .checkLinks:
+            checkManuscriptLinks(target: target, tab: tab, window: window)
+            return
+        case .sameText, .clearMarks, .checkJapanese:
+            var ranges: [NSRange] = []
+            if command == .sameText {
+                let selection = (target.source as NSString).substring(with: target.range)
+                guard let result = SourceSearch.search(selection, in: target.source) else {
+                    manuscriptNotice(savedMenuLanguage.title("短い1行の文字列を選んでください。", "Select a short single-line string.", "みじかいもじれつをえらんでください。"))
+                    return
+                }
+                ranges = result.matches.map(\.range)
+            } else if command == .checkJapanese {
+                guard let outline = ManuscriptOutline(target.source) else {
+                    manuscriptNotice(savedMenuLanguage.title("点検できる原稿は2 MiBまでです。", "Check drafts up to 2 MiB.", "2 MiBまでてんけんできます。"))
+                    return
+                }
+                ranges = ManuscriptChecks.japanese(in: outline)
+            }
+            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id), command != .clearMarks {
+                manuscriptNotice(savedMenuLanguage.title("強調した箇所：\(ranges.count)件", "Highlighted ranges: \(ranges.count)", "きょうちょう：\(ranges.count)けん"))
+            }
+            return
+        case .regexReplace, .replaceSame:
+            if let edit = ManuscriptReplacementPanel.review(target: target, regex: command == .regexReplace, language: savedMenuLanguage),
+               self.window === window, window.isVisible, window.attachedSheet == nil,
+               tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision {
+                window.makeKeyAndOrderFront(nil)
                 applyManuscriptEdit(edit, to: target, in: window, tab: tab)
             }
             return
@@ -68,9 +105,11 @@ extension WorkspaceSession {
             }
             return
         case .alignTable:
-            if let edit = MarkdownTableEditing(source: target.source, selection: target.range)?.align() {
-                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            guard let edit = MarkdownTableEditing(source: target.source, selection: target.range)?.align() else {
+                manuscriptNotice(savedMenuLanguage.title("ヘッダーと区切り行のあるパイプ表にカーソルを置いてください。", "Place the caret in a pipe table with a header and delimiter row.", "ぱいぷひょうにかーそるをおいてください。"))
+                return
             }
+            applyManuscriptEdit(edit, to: target, in: window, tab: tab)
             return
         case .ruby, .indent, .promote, .demote:
             let format: ManuscriptOutline.Format = switch command {
@@ -95,6 +134,9 @@ extension WorkspaceSession {
             let edit = command == .tidy ? outline.tidy(selection: target.range)
                 : outline.moveSection(up: command == .sectionUp, selection: target.range)
             if let edit { applyManuscriptEdit(edit, to: target, in: window, tab: tab) }
+            else if command != .tidy {
+                manuscriptNotice(savedMenuLanguage.title("移動先に同じレベルの見出しがありません。", "No sibling heading in that direction.", "いどうさきにおなじれべるのみだしがありません。"))
+            }
             return
         case .typewriter: return
         }

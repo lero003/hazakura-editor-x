@@ -68,6 +68,51 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(try await store.drafts().isEmpty)
     }
 
+    @Test func manuscriptCommandsKeepUndoAndReviewMarksSeparateFromSource() throws {
+        let session = WorkspaceSession(source: "甲\r\n乙")
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        editor.view.setSelectedRange(NSRange(location: 0, length: 1))
+        session.runManuscriptCommand(.down)
+        #expect(editor.view.string == "乙\r\n甲")
+        #expect(session.tabs.selectedTab?.document.source == editor.view.string)
+        session.runManuscriptCommand(.sameText)
+        #expect(session.tabs.selectedTab?.document.source == "乙\r\n甲")
+        editor.undo.undo()
+        #expect(editor.view.string == tab.document.source)
+        #expect(!editor.undo.canUndo)
+        editor.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0),
+                                  replacementRange: NSRange(location: NSNotFound, length: 0))
+        let marked = editor.view.string
+        session.runManuscriptCommand(.duplicate)
+        #expect(editor.view.hasMarkedText() && editor.view.string == marked)
+    }
+
+    @Test func outlineReordersTheChosenSectionAfterReturningToTheNativeEditor() async throws {
+        let source = "# A\r\n本文\r\n# B\r\n章末"
+        let session = WorkspaceSession(source: source)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        session.requestHeadingJump()
+        let request = try #require(session.headingJumpRequest)
+        guard case let .available(headings) = await session.loadSourceHeadings(request.id) else {
+            Issue.record("Expected headings"); return
+        }
+        let last = try #require(headings.last)
+        try #require(session.moveHeadingSection(request.id, headingID: last.id, up: true))
+        #expect(editor.view.string == source)
+        session.performSourceReplacement(request.id, documentID: tab.id, in: editor.view)
+        #expect(editor.view.string == "# B\r\n章末\r\n# A\r\n本文")
+        editor.undo.undo()
+        #expect(editor.view.string == source && !editor.undo.canUndo)
+    }
+
     enum Disallowed: CaseIterable, Sendable { case empty, spaces, multiline, existingMarker, composing, noFocus }
 
     @Test(arguments: Disallowed.allCases)

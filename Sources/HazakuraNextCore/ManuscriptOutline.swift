@@ -19,11 +19,27 @@ package struct ManuscriptOutline {
         let text = source as NSString
         var fences = MarkdownWritingAssist.FenceState()
         var rows: [Row] = []
+        let metadataEnd: Int = {
+            guard source.hasPrefix("---") else { return 0 }
+            let first = ManuscriptLine(text, at: 0)
+            guard first.contentEnd == 3 else { return 0 }
+            var offset = first.end
+            while offset < text.length {
+                let line = ManuscriptLine(text, at: offset)
+                if line.contentEnd - offset == 3 {
+                    let marker = text.substring(with: NSRange(location: offset, length: 3))
+                    if marker == "---" || marker == "..." { return line.end }
+                }
+                offset = line.end
+            }
+            return 0
+        }()
         var start = 0
         repeat {
+            guard rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
             let line = ManuscriptLine(text, at: start)
             let body = text.substring(with: NSRange(location: start, length: line.contentEnd - start))
-            let protected = fences.consume(body) || body.hasPrefix("    ") || body.hasPrefix("\t")
+            let protected = start < metadataEnd || fences.consume(body) || body.hasPrefix("    ") || body.hasPrefix("\t")
             let trimmed = body.drop(while: { $0 == " " })
             let hashes = trimmed.prefix(while: { $0 == "#" }).count
             let rest = trimmed.dropFirst(hashes)

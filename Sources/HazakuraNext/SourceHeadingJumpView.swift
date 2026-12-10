@@ -53,10 +53,22 @@ struct SourceHeadingJumpView: View {
                 }
             }
             if rejected {
-                note(language.title("原稿の状態を確認できず、移動していません。", "Couldn’t verify the draft. The cursor was not moved.",
+                note(language.title("移動できません。原稿の状態と、移動先に同じレベルの見出しがあるかを確認してください。", "Move unavailable. Check the draft and whether there is a sibling heading.",
                                     "げんこうのじょうたいをかくにんできず、いどうしていません。"))
             }
             HStack {
+                if let selectedID, session.tabs.selectedTab?.isReadOnly == false {
+                    ForEach([true, false], id: \.self) { up in
+                        Button {
+                            rejected = !session.moveHeadingSection(request.id, headingID: selectedID, up: up)
+                        } label: {
+                            let title = (up ? ManuscriptCommand.sectionUp : .sectionDown).title(language)
+                            Label(title, systemImage: up ? "arrow.up" : "arrow.down")
+                                .labelStyle(.iconOnly)
+                                .help(title)
+                        }
+                    }
+                }
                 Spacer()
                 Button(language.title("キャンセル", "Cancel", "きゃんせる")) { session.dismissHeadingJump(request.id) }
                     .keyboardShortcut(.cancelAction)
