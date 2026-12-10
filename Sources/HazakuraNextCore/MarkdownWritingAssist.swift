@@ -115,6 +115,30 @@ package enum MarkdownWritingAssist {
         )
     }
 
+    struct FenceState {
+        private var containers: [BlockContainer] = []
+        private var open: OpenFence?
+
+        mutating func consume(_ line: String) -> Bool {
+            advanceBlockState(for: line[...].utf8, containers: &containers, openFence: &open, isTargetLine: false)
+        }
+    }
+
+    package static func linkPaste(url: String, in source: String, selection: NSRange) -> Edit? {
+        guard !url.isEmpty, url.utf8.count <= 8192, !url.contains(where: { $0.isWhitespace }),
+              !url.contains("<"), !url.contains(">"), !url.contains("\\"),
+              let components = URLComponents(string: url), let scheme = components.scheme?.lowercased(),
+              ["https", "http"].contains(scheme), components.host?.isEmpty == false,
+              let range = strictCharacterRange(selection, in: source), !range.isEmpty else { return nil }
+        let text = source[range]
+        guard !text.contains(where: { $0.isNewline }), !isInsideFencedCodeBlock(in: source, at: range.lowerBound) else { return nil }
+        let label = text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+        let destination = url.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+        let replacement = "[" + label + "](" + destination + ")"
+        return Edit(range: selection, replacement: replacement, selectionInReplacement: NSRange(location: 1, length: label.utf16.count))
+    }
+
     private static func strictCharacterRange(_ range: NSRange, in source: String) -> Range<String.Index>? {
         let utf16 = source.utf16
         let count = utf16.count

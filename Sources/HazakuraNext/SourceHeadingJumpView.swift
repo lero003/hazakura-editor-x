@@ -38,9 +38,9 @@ struct SourceHeadingJumpView: View {
             case .available:
                 note(language.title("移動できる見出しがありません。", "No headings to navigate to.", "いどうできるみだしがありません。"))
             case .unavailable(.inputTooLarge):
-                note(language.title("128 KiBを超える原稿では「原文の行へ移動…」を使ってください。",
-                                    "For drafts larger than 128 KiB, use Go to Source Line….",
-                                    "128 KiBをこえるげんこうでは「げんぶんのぎょうへいどう…」をつかってください。"))
+                note(language.title("2 MiBを超える原稿では「原文の行へ移動…」を使ってください。",
+                                    "For drafts larger than 2 MiB, use Go to Source Line….",
+                                    "2 MiBをこえるげんこうでは「げんぶんのぎょうへいどう…」をつかってください。"))
             case .unavailable:
                 note(language.title("見出しを一覧にできません。「原文の行へ移動…」を使えます。",
                                     "Headings couldn’t be listed. You can still use Go to Source Line….",

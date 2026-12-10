@@ -424,6 +424,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         guard type == .string, canStartPaste else { return false }
+        if smartEditingEnabled, selectedRange().length > 0, let value = pboard.string(forType: .string),
+           let link = MarkdownWritingAssist.linkPaste(url: value, in: string, selection: selectedRange()) {
+            return applySmartEdit(link)
+        }
         pastePreflight = .pending
         let accepted = super.readSelection(from: pboard, type: type)
         let outcome = pastePreflight

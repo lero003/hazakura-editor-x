@@ -5,8 +5,14 @@ import HazakuraNextEditor
 enum ManuscriptCommand: Int, CaseIterable {
     case up, down, duplicate, delete, blankAbove, blankBelow, typewriter
 
+    case tidy, pasteTidy, sectionUp, sectionDown
+
     func title(_ language: WorkspaceMenuLanguage) -> String {
         switch self {
+        case .pasteTidy: language.title("Markdownを整形して貼り付け", "Paste Tidied Markdown", "Markdownをととのえてはりつけ")
+        case .tidy: language.title("Markdownメモを整形", "Tidy Markdown Note", "Markdownめもをととのえる")
+        case .sectionUp: language.title("セクションを上に移動", "Move Section Up", "せくしょんをうえにいどう")
+        case .sectionDown: language.title("セクションを下に移動", "Move Section Down", "せくしょんをしたにいどう")
         case .up: language.title("行を上に移動", "Move Lines Up", "ぎょうをうえにいどう")
         case .down: language.title("行を下に移動", "Move Lines Down", "ぎょうをしたにいどう")
         case .duplicate: language.title("行を複製", "Duplicate Lines", "ぎょうをふくせい")
@@ -41,6 +47,19 @@ extension WorkspaceSession {
         case .delete: operation = .delete
         case .blankAbove: operation = .blankAbove
         case .blankBelow: operation = .blankBelow
+        case .pasteTidy:
+            guard let value = NSPasteboard.general.string(forType: .string), !value.isEmpty,
+                  let outline = ManuscriptOutline(value), let clean = outline.tidy(selection: NSRange(location: 0, length: 0)) else { return }
+            applyManuscriptEdit(.init(range: target.range, replacement: clean.replacement,
+                                     selectionInReplacement: NSRange(location: clean.replacement.utf16.count, length: 0)),
+                                to: target, in: window, tab: tab)
+            return
+        case .tidy, .sectionUp, .sectionDown:
+            guard let outline = ManuscriptOutline(target.source) else { return }
+            let edit = command == .tidy ? outline.tidy(selection: target.range)
+                : outline.moveSection(up: command == .sectionUp, selection: target.range)
+            if let edit { applyManuscriptEdit(edit, to: target, in: window, tab: tab) }
+            return
         case .typewriter: return
         }
         guard let edit = operation.plan(target.source, selection: target.range) else { return }

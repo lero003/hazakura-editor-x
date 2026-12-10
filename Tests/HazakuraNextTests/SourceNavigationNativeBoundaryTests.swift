@@ -244,7 +244,7 @@ struct SourceNavigationNativeBoundaryTests {
     }
 
     @Test func headingJumpLeavesLineNavigationAvailableForLargeDrafts() async throws {
-        let source = "# 合成原稿\n" + String(repeating: "paragraph\n\n", count: 12_000)
+        let source = "# 合成原稿\n" + String(repeating: "paragraph\n\n", count: 200_000)
         let session = WorkspaceSession(source: source)
         session.requestHeadingJump()
         let id = try #require(session.headingJumpRequest?.id)

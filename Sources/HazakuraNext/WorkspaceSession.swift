@@ -2548,6 +2548,13 @@ final class WorkspaceSession {
 
     @concurrent private nonisolated static func projectSourceHeadings(_ source: String) async throws -> SourceHeadings {
         switch try await MarkdownPreview.render(source) {
+        case .unavailable(.inputTooLarge):
+            guard let outline = ManuscriptOutline(source) else { return .unavailable(.inputTooLarge) }
+            return .available(outline.rows.enumerated().compactMap { index, row in
+                guard row.level > 0 else { return nil }
+                let title = row.body.drop(while: { $0 == " " }).dropFirst(row.level).trimmingCharacters(in: .whitespaces)
+                return SourceHeading(id: row.line.start, line: index + 1, level: row.level, title: title)
+            })
         case .unavailable(let limit): return .unavailable(limit)
         case .rendered(let blocks):
             return .available(blocks.compactMap { block in
