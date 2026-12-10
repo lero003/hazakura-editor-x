@@ -15,12 +15,12 @@ package enum ManuscriptChecks {
         var repeated: [NSRange] = []
         var previous = "", consecutive = 0
         for row in outline.rows {
-            if row.protected || row.level > 0 || row.body.isEmpty || row.body.contains("`") {
+            if row.protected || row.level > 0 || row.body.isEmpty {
                 previous = ""
                 consecutive = 0
                 continue
             }
-            let text = row.body as NSString
+            let text = ManuscriptInlineCode(row.body).masked(row.body) as NSString
             for (i, spelling) in spellings.enumerated() {
                 for (j, word) in [spelling.0, spelling.1].enumerated() {
                     let slot = 2 * i + j
@@ -58,13 +58,18 @@ package enum ManuscriptChecks {
         return Array(repeated.sorted { $0.location < $1.location }.prefix(displayLimit))
     }
 
+    package static func pathKey(_ path: String, caseSensitive: Bool) -> String {
+        caseSensitive ? path : path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
     /// Resolve only simple Markdown destinations against names in the explicit folder snapshot.
     /// No URL produced by the manuscript is opened or used for filesystem access.
-    package static func unlistedLinks(in outline: ManuscriptOutline, relativeParent: [String], files: Set<Data>) -> [NSRange] {
+    package static func unlistedLinks(in outline: ManuscriptOutline, relativeParent: [String], files: Set<String>, caseSensitive: Bool = true) -> [NSRange] {
         var result: [NSRange] = []
-        for row in outline.rows where !row.protected && !row.body.contains("`") && row.body.contains("](") {
+        for row in outline.rows where !row.protected && row.body.contains("](") {
             let text = row.body as NSString
-            for match in destinations.matches(in: row.body, range: NSRange(location: 0, length: text.length)) {
+            let masked = ManuscriptInlineCode(row.body).masked(row.body)
+            for match in destinations.matches(in: masked, range: NSRange(location: 0, length: text.length)) {
                 let range = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
                 let raw = text.substring(with: range)
                 guard let url = URLComponents(string: raw), url.scheme == nil, url.host == nil,
@@ -82,7 +87,7 @@ package enum ManuscriptChecks {
                     else { parts.append(part) }
                 }
                 guard eligible, let leaf = parts.last, leaf.contains("."),
-                      !files.contains(Data(parts.joined(separator: "/").utf8)) else { continue }
+                      !files.contains(pathKey(parts.joined(separator: "/"), caseSensitive: caseSensitive)) else { continue }
                 result.append(NSRange(location: row.line.start + range.location, length: range.length))
                 if result.count == displayLimit { return result }
             }

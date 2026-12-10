@@ -6,7 +6,7 @@ struct ManuscriptCheckTests {
     @Test func checksWorkspaceRelativeLinksWithoutOpeningDestinations() throws {
         let source = "[章](../a.md) ![図](fig.png) [外](https://example.org)\n```\n[x](bad.md)\n```"
         let outline = try #require(ManuscriptOutline(source))
-        let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: ["chapters"], files: [Data("a.md".utf8)])
+        let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: ["chapters"], files: ["a.md"])
         #expect(ranges == [(source as NSString).range(of: "fig.png")])
     }
 

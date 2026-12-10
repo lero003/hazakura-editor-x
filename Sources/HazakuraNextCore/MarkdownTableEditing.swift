@@ -10,6 +10,9 @@ package struct MarkdownTableEditing {
         let line: ManuscriptLine
         let cells: [NSRange]
         let values: [String]
+        let selections: [NSRange]
+        let indent: String
+        let trailing: String
         let ending: String
     }
 
@@ -23,26 +26,41 @@ package struct MarkdownTableEditing {
         guard selection.location >= 0, selection.upperBound <= text.length else { return nil }
         func parse(_ line: ManuscriptLine) -> Row? {
             let length = line.contentEnd - line.start
-            guard length >= 3, length < 16384, text.character(at: line.start) == 124,
-                  text.character(at: line.contentEnd - 1) == 124 else { return nil }
+            guard length >= 3, length < 16384 else { return nil }
+            var left = line.start, right = line.contentEnd
+            func padding(_ i: Int) -> Bool { text.character(at: i) == 32 || text.character(at: i) == 9 }
+            while left < right && padding(left) { left += 1 }
+            while right > left && padding(right - 1) { right -= 1 }
+            guard right - left >= 3, text.character(at: left) == 124, text.character(at: right - 1) == 124 else { return nil }
+            let body = text.substring(with: NSRange(location: left, length: right - left))
+            let spans = ManuscriptInlineCode(body).ranges
+            var span = 0
             var cells: [NSRange] = []
-            var start = line.start + 1
+            var start = left + 1
             var escaped = false
-            for i in start..<line.contentEnd {
+            for i in start..<right {
                 let c = text.character(at: i)
+                while span < spans.count && spans[span].upperBound <= i - left { span += 1 }
                 if escaped { escaped = false; continue }
                 if c == 92 { escaped = true; continue }
-                // A pipe inside an inline code span has dialect-specific behavior.
-                if c == 96 { return nil }
+                if span < spans.count && NSLocationInRange(i - left, spans[span]) { continue }
                 if c == 124 {
                     guard cells.count < 64 else { return nil }
                     cells.append(NSRange(location: start, length: i - start))
                     start = i + 1
                 }
             }
-            guard start == line.contentEnd, !cells.isEmpty else { return nil }
-            return Row(line: line, cells: cells, values: cells.map { text.substring(with: $0).trimmingCharacters(in: .whitespaces) },
-                       ending: line.ending(in: text))
+            guard start == right, !cells.isEmpty else { return nil }
+            let selections = cells.map { cell in
+                var lo = cell.location, hi = cell.upperBound
+                while lo < hi && padding(lo) { lo += 1 }
+                while hi > lo && padding(hi - 1) { hi -= 1 }
+                if lo == cell.upperBound { lo = cell.location + cell.length / 2; hi = lo }
+                return NSRange(location: lo, length: hi - lo)
+            }
+            return Row(line: line, cells: cells, values: selections.map(text.substring(with:)), selections: selections,
+                       indent: text.substring(with: NSRange(location: line.start, length: left - line.start)),
+                       trailing: text.substring(with: NSRange(location: right, length: line.contentEnd - right)), ending: line.ending(in: text))
         }
         let line = ManuscriptLine(text, at: selection.location)
         guard let active = parse(line), selection.upperBound <= line.contentEnd,
@@ -77,11 +95,11 @@ package struct MarkdownTableEditing {
         var row = index / cols
         var col = index % cols
         if row == 1 { row = backward ? 0 : 2; col = backward ? cols - 1 : 0 }
-        if row < rows.count { return .select(rows[row].cells[col]) }
+        if row < rows.count { return .select(rows[row].selections[col]) }
         guard let last = rows.last else { return nil }
-        let blank = "|" + String(repeating: "   |", count: cols)
+        let blank = last.indent + "|" + String(repeating: "   |", count: cols)
         return .insert(.init(range: NSRange(location: last.line.contentEnd, length: 0), replacement: newline + blank,
-                             selectionInReplacement: NSRange(location: newline.utf16.count + 2, length: 0)))
+                             selectionInReplacement: NSRange(location: newline.utf16.count + last.indent.utf16.count + 2, length: 0)))
     }
 
     private static let wideCharacter = try! NSRegularExpression(pattern: #"[\p{ea=W}\p{ea=F}\p{Emoji_Presentation}]"#)
@@ -101,7 +119,7 @@ package struct MarkdownTableEditing {
         guard (widths.reduce(1, +) + widths.count * 3 + 2) * rows.count <= ManuscriptOutline.byteLimit else { return nil }
         var result = ""
         for (r, row) in rows.enumerated() {
-            result += "|"
+            result += row.indent + "|"
             for (c, value) in row.values.enumerated() {
                 let padding = widths[c] - cellWidths[r][c]
                 let cell: String
@@ -110,7 +128,7 @@ package struct MarkdownTableEditing {
                 } else { cell = value + String(repeating: " ", count: padding) }
                 result += " " + cell + " |"
             }
-            result += row.ending
+            result += row.trailing + row.ending
         }
         let start = rows[0].line.start
         return .init(range: NSRange(location: start, length: rows[rows.count - 1].line.end - start),

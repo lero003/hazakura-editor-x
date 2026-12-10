@@ -117,17 +117,27 @@ package enum MarkdownWritingAssist {
     }
 
     private static func hasClosingFence(after caret: String.Index, in source: String, char: UInt8, count: Int) -> Bool {
+        // Pair bare fences in the suffix independently. A complete later block already
+        // owns its closing line. An unpaired compatible delimiter can close this opener.
+        var pending: (char: UInt8, count: Int)?
         var start = caret
         while start < source.endIndex {
             if source[start].isNewline { start = source.index(after: start); continue }
             let end = source[start...].firstIndex(where: { $0.isNewline }) ?? source.endIndex
             var scanner = LineScanner(source[start..<end].utf8)
             start = end
-            if let fence = scanner.parseFenceDelimiter(), fence.char == char, fence.count >= count, fence.isClosingCandidate {
-                return true
+            guard let fence = scanner.parseFenceDelimiter() else { continue }
+            if let open = pending {
+                if fence.char == open.char && fence.count >= open.count {
+                    if !fence.isClosingCandidate && open.char == char && open.count >= count { return true }
+                    if fence.isClosingCandidate { pending = nil }
+                }
+            } else {
+                if fence.char == char && !fence.isClosingCandidate { return false }
+                pending = (fence.char, fence.count)
             }
         }
-        return false
+        return pending.map { $0.char == char && $0.count >= count } ?? false
     }
 
     struct FenceState {
@@ -147,6 +157,8 @@ package enum MarkdownWritingAssist {
               let range = strictCharacterRange(selection, in: source), !range.isEmpty else { return nil }
         let text = source[range]
         guard !text.contains(where: { $0.isNewline }), !isInsideFencedCodeBlock(in: source, at: range.lowerBound) else { return nil }
+        if !text.contains(where: { $0.isWhitespace }), let selected = URLComponents(string: String(text)),
+           ["http", "https"].contains(selected.scheme?.lowercased() ?? ""), selected.host?.isEmpty == false { return nil }
         let label = text.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
         let destination = url.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
@@ -557,5 +569,20 @@ package enum MarkdownWritingAssist {
         case 0x0A, 0x0D, 0x0085, 0x2028, 0x2029: true
         default: false
         }
+    }
+}
+
+extension MarkdownWritingAssist.Edit {
+    static func formatted(range: NSRange, replacement: String, originalSelection: NSRange) -> Self {
+        let text = replacement as NSString
+        let selection: NSRange
+        if originalSelection.length == 0 {
+            var position = min(max(0, originalSelection.location - range.location), text.length)
+            if position < text.length { position = text.rangeOfComposedCharacterSequence(at: position).location }
+            selection = NSRange(location: position, length: 0)
+        } else {
+            selection = NSRange(location: 0, length: text.length)
+        }
+        return .init(range: range, replacement: replacement, selectionInReplacement: selection)
     }
 }

@@ -1857,7 +1857,7 @@ struct TextKitEditorTests {
         let view = try #require(scroll.documentView as? NSTextView)
         TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
                                                  automaticPairs: true), in: scroll)
-        view.insertText("(", replacementRange: implicitRange)
+        view.insertText(NSAttributedString(string: "("), replacementRange: implicitRange)
         #expect(view.string == "()" && view.selectedRange().location == 1)
         view.insertText(")", replacementRange: implicitRange)
         #expect(view.string == "()" && view.selectedRange().location == 2)
@@ -1905,6 +1905,27 @@ struct TextKitEditorTests {
         view.insertText("追記", replacementRange: implicitRange)
         let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)), from: nil)
         #expect(abs(scroll.documentVisibleRect.midY - caret.midY) <= 2)
+    }
+
+    @Test func typewriterCentersAnEndOfDraftCaretOnToggleAndMovement() throws {
+        let source = Array(repeating: "小説", count: 36).joined(separator: "\n")
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
+                                                  markdown: false, automaticPairs: true, typewriterScroll: true), in: scroll)
+        func centered() -> Bool {
+            let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)), from: nil)
+            return abs(caret.midY - scroll.documentVisibleRect.midY) <= 2
+        }
+        #expect(centered())
+        view.moveUp(nil)
+        #expect(centered())
+        view.insertText(NSAttributedString(string: "「"), replacementRange: implicitRange)
+        #expect(view.string.contains("「」"))
     }
 
     private var implicitRange: NSRange { NSRange(location: NSNotFound, length: 0) }

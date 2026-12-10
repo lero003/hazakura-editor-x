@@ -351,6 +351,8 @@ final class WorkspaceSession {
         let line: Int
         let level: Int
         let title: String
+        var canMoveUp = false
+        var canMoveDown = false
     }
 
     enum SourceHeadings: Sendable {
@@ -379,6 +381,7 @@ final class WorkspaceSession {
         let range: NSRange
         let text: String
         let result: String
+        var movedHeading: Int?
     }
 
     private struct SourceReveal {
@@ -497,7 +500,7 @@ final class WorkspaceSession {
                 initialEditorPositions.removeAll()
                 originalSaveConflicts.removeAll()
                 switch currentFileNotice {
-                case .reopenedDiskChange, .originalSaveFollowUp: currentFileNotice = nil
+                case .manuscript, .reopenedDiskChange, .originalSaveFollowUp: currentFileNotice = nil
                 default: break
                 }
                 if let request = comparisonRequest, request.diskSource.dependsOnOriginalContext {
@@ -584,6 +587,10 @@ final class WorkspaceSession {
 
     var tabs: ScratchTabs {
         didSet {
+            if oldValue.selectedID != tabs.selectedID {
+                manuscriptCheckID = nil
+                dismissManuscriptNotice()
+            }
             if !deferredEditorIDs.isEmpty {
                 if let selected = tabs.selectedID, deferredEditorIDs.contains(selected) { deferredEditorIDs.remove(selected) }
                 let removed = deferredEditorIDs.filter { id in !tabs.tabs.contains { $0.id == id } }
@@ -989,7 +996,16 @@ final class WorkspaceSession {
     private(set) var writingOptions: WritingOptions
     var typewriterScroll = false
     @ObservationIgnored var manuscriptCheckID: UUID?
-    func manuscriptNotice(_ text: String) { fileNotice = text }
+    func manuscriptNotice(_ text: String) { currentFileNotice = .manuscript(text) }
+
+    var hasManuscriptNotice: Bool {
+        if case .manuscript = currentFileNotice { return true }
+        return false
+    }
+
+    func dismissManuscriptNotice() {
+        if hasManuscriptNotice { currentFileNotice = nil }
+    }
 
     func checkManuscriptLinks(target: ExplicitEditTarget, tab: ScratchTabs.Tab, window: NSWindow) {
         let language = savedMenuLanguage
@@ -998,9 +1014,10 @@ final class WorkspaceSession {
             manuscriptNotice(language.title("原稿を含むワークスペースを開いてください（原稿は2 MiBまで）。", "Open the enclosing workspace (draft limit 2 MiB).", "げんこうのわーくすぺーすをひらいてください。"))
             return
         }
+        let sensitive = (try? root.url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
         let base = root.url.pathComponents
         let parent = url.deletingLastPathComponent().pathComponents
-        guard parent.count >= base.count, zip(parent, base).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else {
+        guard parent.count >= base.count, zip(parent, base).allSatisfy({ ManuscriptChecks.pathKey($0, caseSensitive: sensitive) == ManuscriptChecks.pathKey($1, caseSensitive: sensitive) }) else {
             manuscriptNotice(language.title("原稿を含むワークスペースを選んでください。", "Choose the workspace containing this draft.", "げんこうがあるわーくすぺーすをえらんでください。"))
             return
         }
@@ -1015,9 +1032,11 @@ final class WorkspaceSession {
                 manuscriptNotice(language.title("フォルダ全体を確認できません。対象を絞ってください。", "The folder scan was incomplete. Choose a smaller workspace.", "ふぉるだぜんたいをかくにんできません。"))
                 return
             }
-            let paths = Set(snapshot.bookHits.map { Data(($0.parentPath.isEmpty ? $0.name : $0.parentPath + "/" + $0.name).utf8) })
-            let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: Array(parent.dropFirst(base.count)), files: paths)
-            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id) {
+            let paths = Set(snapshot.bookHits.map {
+                ManuscriptChecks.pathKey($0.parentPath.isEmpty ? $0.name : $0.parentPath + "/" + $0.name, caseSensitive: sensitive)
+            })
+            let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: Array(parent.dropFirst(base.count)), files: paths, caseSensitive: sensitive)
+            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id, onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) {
                 manuscriptNotice(language.title("一覧で確認できないリンク先：\(ranges.count)件（最大256件）", "Unlisted local destinations: \(ranges.count) (up to 256)", "りんくさきのこうほ：\(ranges.count)けん"))
             }
         }
@@ -1075,6 +1094,7 @@ final class WorkspaceSession {
     }
 
     private enum FileNotice {
+        case manuscript(String)
         case ordinary(String)
         case originalSaveFollowUp(OriginalSaveFollowUpNotice)
         case recoveryCopy(ExitSaveTarget, String)
@@ -1092,7 +1112,7 @@ final class WorkspaceSession {
         get {
             switch currentFileNotice {
             case .recoveryCopy(_, let message): return recoveryCopyTarget == nil ? nil : message
-            case .ordinary(let message), .blockedByComposition(let message): return message
+            case .ordinary(let message), .manuscript(let message), .blockedByComposition(let message): return message
             case .originalSaveFollowUp(let notice):
                 return matchingOriginalSaveAccess(for: notice) != nil ? notice.message : nil
             case .completedExport(let export): return export.message
@@ -2582,22 +2602,40 @@ final class WorkspaceSession {
     }
 
     @concurrent private nonisolated static func projectSourceHeadings(_ source: String) async throws -> SourceHeadings {
+        let outline = ManuscriptOutline(source)
+        var headings: [SourceHeading]
         switch try await MarkdownPreview.render(source) {
         case .unavailable(.inputTooLarge):
-            guard let outline = ManuscriptOutline(source) else { return .unavailable(.inputTooLarge) }
-            return .available(outline.rows.enumerated().compactMap { index, row in
+            guard let outline else { return .unavailable(.inputTooLarge) }
+            headings = outline.rows.enumerated().compactMap { index, row in
                 guard row.level > 0 else { return nil }
                 let title = row.body.drop(while: { $0 == " " }).dropFirst(row.level).trimmingCharacters(in: .whitespaces)
                 return SourceHeading(id: row.line.start, line: index + 1, level: row.level, title: title)
-            })
+            }
         case .unavailable(let limit): return .unavailable(limit)
         case .rendered(let blocks):
-            return .available(blocks.compactMap { block in
+            headings = blocks.compactMap { block in
                 guard case .heading(let level) = block.kind, let location = block.headingLocation else { return nil }
                 return SourceHeading(id: location.utf16Offset, line: location.line, level: level,
                                      title: block.runs.map(\.text).joined())
-            })
+            }
         }
+        guard let outline else { return .available(headings) }
+        let movable = Set(outline.rows.lazy.filter { $0.level > 0 }.map { $0.line.start })
+        var ancestors: [Int] = []
+        for i in headings.indices {
+            let level = headings[i].level
+            while let last = ancestors.last, headings[last].level > level { ancestors.removeLast() }
+            if let sibling = ancestors.last, headings[sibling].level == level {
+                ancestors.removeLast()
+                if movable.contains(headings[sibling].id), movable.contains(headings[i].id) {
+                    headings[sibling].canMoveDown = true
+                    headings[i].canMoveUp = true
+                }
+            }
+            ancestors.append(i)
+        }
+        return .available(headings)
     }
 
     func initialSourceHeadingID(_ id: UUID) -> Int? {
@@ -2613,7 +2651,7 @@ final class WorkspaceSession {
         guard let request = headingJumpRequest, request.id == id, matchesSourceNavigation(request),
               !sourceSearchHasMarkedText, !hasUnconfirmedAssistEdit, pendingSourceReplacement == nil,
               let tab = tabs.selectedTab, !tab.isReadOnly,
-              sourceHeadings.contains(where: { $0.id == headingID }) else { return false }
+              sourceHeadings.contains(where: { $0.id == headingID && (up ? $0.canMoveUp : $0.canMoveDown) }) else { return false }
         let source = tab.document.source
         guard let outline = ManuscriptOutline(source),
               let section = outline.section(at: headingID), outline.rows[section.lowerBound].line.start == headingID,
@@ -2622,7 +2660,8 @@ final class WorkspaceSession {
         let result = source.replacingCharacters(in: range, with: edit.replacement)
         guard !SourceEquality.matches(result, source), EditorSourceAdmission.rejection(for: result) == nil else { return false }
         pendingSourceReplacement = SourceReplacement(request: request, source: source, range: edit.range,
-                                                     text: edit.replacement, result: result)
+                                                     text: edit.replacement, result: result,
+                                                     movedHeading: edit.range.location + edit.selectionInReplacement.location)
         dismissHeadingJump(id)
         return true
     }
@@ -2912,6 +2951,14 @@ final class WorkspaceSession {
                                              stillCurrent: { targetIsCurrent() && !self.isBusy }) else {
             currentFileNotice = .sourceReplacementRejected(pending.request.language)
             return
+        }
+        if let offset = pending.movedHeading, let tab = tabs.selectedTab, tab.id == documentID,
+           SourceEquality.matches(editor.string, pending.result), SourceEquality.matches(tab.document.source, pending.result) {
+            let caret = NSRange(location: offset, length: 0)
+            editor.setSelectedRange(caret)
+            editor.scrollRangeToVisible(caret)
+            headingJumpRequest = SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision,
+                                                         title: Self.title(for: tab), initialHeadingOffset: offset)
         }
     }
 

@@ -96,9 +96,17 @@ struct WorkspaceMarkdownFormattingTests {
         session.startManuscriptDictation(in: menuBar)
         #expect(target.invocations == 1 && editor.view.hasMarkedText())
         editor.view.unmarkText()
+        item.identifier = .init("localizedItem")
+        item.action = #selector(DictationReceiver.startDictation(_:))
+        session.startManuscriptDictation(in: menuBar)
+        #expect(target.invocations == 2)
+        edit.autoenablesItems = false
+        item.isEnabled = false
+        session.startManuscriptDictation(in: menuBar)
+        #expect(target.invocations == 2 && session.fileNotice?.contains("Esc") == true)
         edit.removeItem(item)
         session.startManuscriptDictation(in: menuBar)
-        #expect(session.fileNotice != nil && target.invocations == 1)
+        #expect(session.fileNotice != nil && target.invocations == 2)
         session.setWorkspaceDisplayMode(.previewOnly)
         #expect(!session.canOfferDictation)
     }
@@ -106,6 +114,7 @@ struct WorkspaceMarkdownFormattingTests {
     private final class DictationReceiver: NSObject {
         var invocations = 0
         @objc func start(_ sender: NSMenuItem) { invocations += 1 }
+        @objc func startDictation(_ sender: NSMenuItem) { invocations += 1 }
     }
 
     @Test func manuscriptCommandsKeepUndoAndReviewMarksSeparateFromSource() throws {
@@ -149,6 +158,14 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(editor.view.string == source)
         session.performSourceReplacement(request.id, documentID: tab.id, in: editor.view)
         #expect(editor.view.string == "# B\r\n章末\r\n# A\r\n本文")
+        #expect(editor.view.selectedRange() == NSRange(location: 0, length: 0))
+        let reopened = try #require(session.headingJumpRequest)
+        guard case let .available(ordered) = await session.loadSourceHeadings(reopened.id) else {
+            Issue.record("Expected the moved outline"); return
+        }
+        #expect(ordered.first?.canMoveUp == false && ordered.first?.canMoveDown == true)
+        #expect(session.initialSourceHeadingID(reopened.id) == ordered.first?.id)
+        session.dismissHeadingJump(reopened.id)
         editor.undo.undo()
         #expect(editor.view.string == source && !editor.undo.canUndo)
     }

@@ -8,10 +8,11 @@ enum ManuscriptCommand: Int, CaseIterable {
     case tidy, pasteTidy, sectionUp, sectionDown
     case alignTable, expand, ruby, indent, promote, demote, regexReplace
 
-    case checkLinks, sameText, replaceSame, checkJapanese, clearMarks
+    case checkLinks, sameText, replaceSame, checkJapanese, clearMarks, dictation
 
     func title(_ language: WorkspaceMenuLanguage) -> String {
         switch self {
+        case .dictation: language.title("本文で音声入力", "Dictate in Draft", "ほんぶんでおんせいにゅうりょく")
         case .pasteTidy: language.title("Markdownを整形して貼り付け", "Paste Tidied Markdown", "Markdownをととのえてはりつけ")
         case .checkLinks: language.title("リンク・画像の相対パスを点検", "Check Local Links and Images", "りんくとがぞうのぱすをてんけん")
         case .checkJapanese: language.title("表記ゆれ・文末を点検", "Check Japanese Wording and Endings", "ひょうきゆれとぶんまつをてんけん")
@@ -55,8 +56,16 @@ extension WorkspaceSession {
             $0.indexOfItem(withTarget: nil, andAction: #selector(NSText.paste(_:))) >= 0
         }
         editMenu?.update()
-        if let item = editMenu?.items.first(where: { $0.identifier?.rawValue == "startDictation:" && !$0.isHidden && $0.isEnabled }),
-           let action = item.action, NSApp.sendAction(action, to: item.target, from: item) { return }
+        let items = editMenu?.items ?? []
+        let commands = ["stopDictation:", "startDictation:"].flatMap { name in
+            items.filter { $0.identifier?.rawValue == name || $0.action == NSSelectorFromString(name) }
+        }
+        if let item = commands.first(where: { !$0.isHidden && $0.isEnabled }), let action = item.action,
+           NSApp.sendAction(action, to: item.target, from: item) { return }
+        if !commands.isEmpty {
+            manuscriptNotice(savedMenuLanguage.title("音声入力中はEscで終了できます。", "During dictation, press Esc to finish.", "おんせいにゅうりょくちゅうはEscでおわります。"))
+            return
+        }
         manuscriptNotice(savedMenuLanguage.title(
             "macOSの音声入力を呼び出せません。「システム設定」→「キーボード」で音声入力を確認してください。",
             "Dictation is unavailable. Check Dictation in System Settings → Keyboard.",
@@ -64,6 +73,7 @@ extension WorkspaceSession {
     }
 
     func canRunManuscriptCommand(_ command: ManuscriptCommand) -> Bool {
+        if command == .dictation { return canOfferDictation && canChangeTab }
         if command == .typewriter { return canStartPresentationAction && tabs.selectedID != nil }
         guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit, let window, window.isKeyWindow, window.isVisible,
               let tab = tabs.selectedTab, !tab.isReadOnly else { return false }
@@ -76,6 +86,7 @@ extension WorkspaceSession {
 
     func runManuscriptCommand(_ command: ManuscriptCommand) {
         guard canRunManuscriptCommand(command) else { return }
+        if command == .dictation { startManuscriptDictation(); return }
         manuscriptCheckID = nil
         if command == .typewriter { typewriterScroll.toggle(); return }
         guard let window, let tab = tabs.selectedTab,
@@ -108,7 +119,11 @@ extension WorkspaceSession {
                 }
                 ranges = ManuscriptChecks.japanese(in: outline)
             }
-            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id), command != .clearMarks {
+            if command == .clearMarks {
+                _ = TextKitEditor.showReviewMarks([], target: target, window: window, documentID: tab.id)
+                dismissManuscriptNotice()
+            } else if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id,
+                                                    onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) {
                 manuscriptNotice(savedMenuLanguage.title("強調した箇所：\(ranges.count)件", "Highlighted ranges: \(ranges.count)", "きょうちょう：\(ranges.count)けん"))
             }
             return
@@ -141,30 +156,55 @@ extension WorkspaceSession {
             case .promote: .promote
             default: .demote
             }
-            if let edit = ManuscriptOutline(target.source)?.format(format, selection: target.range) {
-                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            guard let outline = admittedManuscript(target.source) else { return }
+            if let edit = outline.format(format, selection: target.range) {
+                applyFormat(edit, to: target, in: window, tab: tab)
             }
             return
         case .pasteTidy:
-            guard let value = NSPasteboard.general.string(forType: .string), !value.isEmpty,
-                  let outline = ManuscriptOutline(value), let clean = outline.tidy(selection: NSRange(location: 0, length: 0)) else { return }
+            guard let value = NSPasteboard.general.string(forType: .string), !value.isEmpty else {
+                manuscriptNotice(savedMenuLanguage.title("貼り付けるテキストがありません。", "No text to paste.", "はりつけるもじがありません。"))
+                return
+            }
+            guard let outline = admittedManuscript(value), let clean = outline.tidy(selection: NSRange(location: 0, length: 0)) else { return }
             applyManuscriptEdit(.init(range: target.range, replacement: clean.replacement,
                                      selectionInReplacement: NSRange(location: clean.replacement.utf16.count, length: 0)),
                                 to: target, in: window, tab: tab)
             return
         case .tidy, .sectionUp, .sectionDown:
-            guard let outline = ManuscriptOutline(target.source) else { return }
+            guard let outline = admittedManuscript(target.source) else { return }
             let edit = command == .tidy ? outline.tidy(selection: target.range)
                 : outline.moveSection(up: command == .sectionUp, selection: target.range)
-            if let edit { applyManuscriptEdit(edit, to: target, in: window, tab: tab) }
+            if let edit {
+                if command == .tidy { applyFormat(edit, to: target, in: window, tab: tab) }
+                else { applyManuscriptEdit(edit, to: target, in: window, tab: tab) }
+            }
             else if command != .tidy {
                 manuscriptNotice(savedMenuLanguage.title("移動先に同じレベルの見出しがありません。", "No sibling heading in that direction.", "いどうさきにおなじれべるのみだしがありません。"))
             }
             return
-        case .typewriter: return
+        case .dictation, .typewriter: return
         }
         guard let edit = operation.plan(target.source, selection: target.range) else { return }
         applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+    }
+
+    private func applyFormat(_ edit: MarkdownWritingAssist.Edit, to target: ExplicitEditTarget, in window: NSWindow, tab: ScratchTabs.Tab) {
+        guard let range = Range(edit.range, in: target.source) else { return }
+        if target.source[range].utf8.elementsEqual(edit.replacement.utf8) {
+            manuscriptNotice(savedMenuLanguage.title("整形する箇所はありません。", "No formatting changes.", "ととのえるところはありません。"))
+            return
+        }
+        applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+    }
+
+    private func admittedManuscript(_ source: String) -> ManuscriptOutline? {
+        let outline = ManuscriptOutline(source)
+        if outline == nil {
+            manuscriptNotice(savedMenuLanguage.title("原稿の処理上限に達しました。2 MiBまでの短い原稿で試してください。",
+                "Draft limit reached. Try a shorter draft (up to 2 MiB).", "げんこうがながすぎます。2 MiBまでのげんこうでためしてください。"))
+        }
+        return outline
     }
 
     func applyManuscriptEdit(_ edit: MarkdownWritingAssist.Edit, to target: ExplicitEditTarget, in window: NSWindow, tab: ScratchTabs.Tab) {

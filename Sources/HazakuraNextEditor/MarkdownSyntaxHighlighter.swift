@@ -258,7 +258,7 @@ final class MarkdownSyntaxHighlighter {
         var offset = 0
         var openFenceChar: unichar = 0
         var openFenceLength = 0
-        var highlightCodeTokens = false
+        var codeTokens: NSRegularExpression?
         var lineCount = 0
 
         while offset < totalLength {
@@ -283,9 +283,7 @@ final class MarkdownSyntaxHighlighter {
                     collected.append(HighlightSpec(offsets: lineRange, role: .code))
                     openFenceChar = 0
                     openFenceLength = 0
-                } else if !highlightCodeTokens {
-                    collected.append(HighlightSpec(offsets: lineRange, role: .code))
-                } else {
+                } else if let codeTokens {
                     var cursor = lineStart
                     for token in codeTokens.matches(in: lineText, range: NSRange(location: 0, length: lineRange.length)) {
                         let tokenRange = NSRange(location: lineStart + token.range.location, length: token.range.length)
@@ -299,6 +297,8 @@ final class MarkdownSyntaxHighlighter {
                     if cursor < lineRange.upperBound {
                         collected.append(HighlightSpec(offsets: NSRange(location: cursor, length: lineRange.upperBound - cursor), role: .code))
                     }
+                } else {
+                    collected.append(HighlightSpec(offsets: lineRange, role: .code))
                 }
                 continue
             }
@@ -307,7 +307,11 @@ final class MarkdownSyntaxHighlighter {
                 openFenceChar = open.char
                 openFenceLength = open.count
                 let info = lineText.drop(while: { $0 == " " }).dropFirst(open.count).trimmingCharacters(in: .whitespaces).lowercased()
-                highlightCodeTokens = ["swift", "js", "javascript", "ts", "typescript", "py", "python", "json", "sh", "bash"].contains(info)
+                switch info {
+                case "swift", "js", "javascript", "ts", "typescript", "json": codeTokens = slashTokens
+                case "py", "python", "sh", "bash": codeTokens = hashTokens
+                default: codeTokens = nil
+                }
                 excludedForInlineScan.append(lineRange)
                 collected.append(HighlightSpec(offsets: lineRange, role: .code))
                 continue
@@ -325,9 +329,9 @@ final class MarkdownSyntaxHighlighter {
         return normalizeNonOverlapping(collected)
     }
 
-    nonisolated private static let codeTokens = try! NSRegularExpression(
-        pattern: #"(//.*$|^\s*#.*$)|"(?:\\.|[^"\\])*"|\b(?:let|var|func|def|return|if|else|for|while|class|struct|import|const|function|true|false|null|nil)\b"#
-    )
+    nonisolated private static let tokenPattern = #""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:let|var|func|def|return|if|else|for|while|class|struct|import|const|function|true|false|null|nil)\b"#
+    nonisolated private static let slashTokens = try! NSRegularExpression(pattern: "(//.*$)|" + tokenPattern)
+    nonisolated private static let hashTokens = try! NSRegularExpression(pattern: "(#.*$)|" + tokenPattern)
 
     private struct FenceDelimiter {
         let char: unichar

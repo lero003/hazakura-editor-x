@@ -1840,6 +1840,11 @@ struct ScratchWorkspaceView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         bannerActions
+                        if session.hasManuscriptNotice && session.fileNotice == message {
+                            Button { session.dismissManuscriptNotice() } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(session.savedMenuLanguage.title("閉じる", "Dismiss", "とじる"))
+                        }
                     }
                 }
                 if let imagePreviewNotice {
@@ -2678,7 +2683,8 @@ struct ScratchWorkspaceView: View {
                     spelling: session.writingOptions.spelling,
                     tabWidth: session.writingOptions.tabWidth,
                     syntaxHighlighting: session.writingOptions.syntaxHighlighting && isMarkdown,
-                    smartEditing: session.writingOptions.smartEditing && isMarkdown,
+                    smartEditing: session.writingOptions.smartEditing,
+                    markdown: isMarkdown,
                     automaticPairs: session.writingOptions.automaticPairs,
                     typewriterScroll: session.typewriterScroll,
                     ink: NSColor(theme.text),

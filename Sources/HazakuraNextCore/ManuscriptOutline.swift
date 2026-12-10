@@ -34,12 +34,19 @@ package struct ManuscriptOutline {
             }
             return 0
         }()
+        var inList = false
         var start = 0
         repeat {
             guard rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
             let line = ManuscriptLine(text, at: start)
             let body = text.substring(with: NSRange(location: start, length: line.contentEnd - start))
-            let protected = start < metadataEnd || fences.consume(body) || body.hasPrefix("    ") || body.hasPrefix("\t")
+            let indented = body.hasPrefix("    ") || body.hasPrefix("\t")
+            let content = body.drop(while: { $0.isWhitespace })
+            let list = content.range(of: #"^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil
+            let block = start < metadataEnd || fences.consume(body)
+            let protected = block || (indented && !(inList && list) && !content.isEmpty)
+            if block { inList = false }
+            else if !indented && !content.isEmpty { inList = list || (inList && body.first == " ") }
             let trimmed = body.drop(while: { $0 == " " })
             let hashes = trimmed.prefix(while: { $0 == "#" }).count
             let rest = trimmed.dropFirst(hashes)
@@ -83,24 +90,23 @@ package struct ManuscriptOutline {
                      replacement: replacement, selectionInReplacement: NSRange(location: offset, length: min(selection.length, replacement.utf16.count - offset)))
     }
 
-    package func tidy(selection: NSRange) -> MarkdownWritingAssist.Edit? {
-        let text = source as NSString
-        let range = selection.length == 0 ? NSRange(location: 0, length: text.length) : selection
-        guard Range(range, in: source) != nil else { return nil }
-        var previousLevel = 0
-        var previousBlank = false
-        var output = ""
-        for row in rows {
-            let overlap = NSIntersectionRange(range, NSRange(location: row.line.start, length: row.line.end - row.line.start))
-            guard overlap.length > 0 else { continue }
-            if overlap.location > row.line.start || overlap.upperBound < row.line.contentEnd {
-                output += text.substring(with: overlap)
-                previousBlank = false
-                continue
-            }
-            let ending = overlap.upperBound == row.line.end ? row.ending : ""
+    private func selectedRows(_ selection: NSRange) -> Range<Int>? {
+        if selection.length == 0 { return rows.indices }
+        guard let first = rows.firstIndex(where: { $0.line.end > selection.location }),
+              let last = rows.lastIndex(where: { $0.line.start < selection.upperBound }), first <= last else { return nil }
+        return first..<(last + 1)
+    }
 
-            if row.protected || row.body.contains("`") {
+    package func tidy(selection: NSRange) -> MarkdownWritingAssist.Edit? {
+        guard Range(selection, in: source) != nil, let chosen = selectedRows(selection) else { return nil }
+        let first = rows[chosen.lowerBound], last = rows[chosen.upperBound - 1]
+        let range = NSRange(location: first.line.start, length: last.line.end - first.line.start)
+        var previousLevel = rows[..<chosen.lowerBound].last(where: { $0.level > 0 })?.level ?? 0
+        var previousBlank = chosen.lowerBound > 0 && rows[chosen.lowerBound - 1].body.allSatisfy { $0.isWhitespace }
+        var output = ""
+        for row in rows[chosen] {
+            let ending = row.ending
+            if row.protected {
                 output += row.body + ending
                 previousBlank = false
                 continue
@@ -118,14 +124,17 @@ package struct ManuscriptOutline {
                 let indent = body.prefix { $0.isWhitespace }
                 let rest = body.dropFirst(indent.count)
                 let trailing = rest.reversed().prefix { $0 == " " }.count
-                body = indent + rest.dropLast(trailing).replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
+                let prose = String(rest.dropLast(trailing))
+                body = indent + ManuscriptInlineCode(prose).transform(prose) {
+                    $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
+                }
                 output += body + (trailing >= 2 ? "  " : "") + ending
             } else if !previousBlank {
                 output += ending
             }
             previousBlank = blank
         }
-        return .init(range: range, replacement: output, selectionInReplacement: NSRange(location: 0, length: output.utf16.count))
+        return .formatted(range: range, replacement: output, originalSelection: selection)
     }
 }
 
@@ -134,9 +143,8 @@ extension ManuscriptOutline {
 
     /// Applies to complete physical lines intersecting the selection, or the draft at a caret.
     package func format(_ kind: Format, selection: NSRange) -> MarkdownWritingAssist.Edit? {
-        let chosen = rows.filter {
-            selection.length == 0 || ($0.line.end > selection.location && $0.line.start < selection.upperBound)
-        }
+        guard let indices = selectedRows(selection) else { return nil }
+        let chosen = rows[indices]
         guard let first = chosen.first, let last = chosen.last else { return nil }
         var result = ""
         for row in chosen {
@@ -144,12 +152,13 @@ extension ManuscriptOutline {
             if !row.protected && !body.isEmpty {
                 switch kind {
                 case .ruby:
-                    if !body.contains("`") {
-                        body = body.replacingOccurrences(of: #"[｜|]([^｜|《》<>\s&]+)《([^《》<>\s&]+)》"#,
+                    body = ManuscriptInlineCode(body).transform(body) {
+                        $0.replacingOccurrences(of: #"[｜|]([^｜|《》<>\s&]+)《([^《》<>\s&]+)》"#,
                             with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
                     }
                 case .indent:
-                    if let c = body.first, !c.isWhitespace, !("#>-*+|[`~<!".contains(c) || c.isNumber || c == "「" || c == "『") {
+                    let marker = body.range(of: #"^(?:[0-9]{1,9}[.)](?:[ \t]|$)|_(?:[ \t]*_){2,}[ \t]*$)"#, options: .regularExpression)
+                    if let c = body.first, !c.isWhitespace, !"#>-*+|[`~<!「『".contains(c), marker == nil {
                         body = "　" + body
                     }
                 case .promote, .demote:
@@ -162,6 +171,6 @@ extension ManuscriptOutline {
             result += body + row.ending
         }
         let range = NSRange(location: first.line.start, length: last.line.end - first.line.start)
-        return .init(range: range, replacement: result, selectionInReplacement: NSRange(location: 0, length: result.utf16.count))
+        return .formatted(range: range, replacement: result, originalSelection: selection)
     }
 }

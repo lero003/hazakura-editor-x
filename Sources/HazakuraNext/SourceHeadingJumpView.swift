@@ -57,7 +57,8 @@ struct SourceHeadingJumpView: View {
                                     "げんこうのじょうたいをかくにんできず、いどうしていません。"))
             }
             HStack {
-                if let selectedID, session.tabs.selectedTab?.isReadOnly == false {
+                if let selectedID, case .available(let headings) = result,
+                   let selected = headings.first(where: { $0.id == selectedID }), session.tabs.selectedTab?.isReadOnly == false {
                     ForEach([true, false], id: \.self) { up in
                         Button {
                             rejected = !session.moveHeadingSection(request.id, headingID: selectedID, up: up)
@@ -67,6 +68,7 @@ struct SourceHeadingJumpView: View {
                                 .labelStyle(.iconOnly)
                                 .help(title)
                         }
+                        .disabled(up ? !selected.canMoveUp : !selected.canMoveDown)
                     }
                 }
                 Spacer()
@@ -84,6 +86,7 @@ struct SourceHeadingJumpView: View {
         }
         .padding(20)
         .frame(width: 460)
+        .onChange(of: selectedID) { rejected = false }
         .task(id: request.id) {
             let headings = await session.loadSourceHeadings(request.id)
             guard !Task.isCancelled, session.headingJumpRequest?.id == request.id else { return }

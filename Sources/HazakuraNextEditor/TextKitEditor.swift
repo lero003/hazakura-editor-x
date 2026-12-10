@@ -41,8 +41,27 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         didSet { needsDisplay = true }
     }
 
+    fileprivate var reviewDismissal: (() -> Void)?
+
+    private func clearReview() {
+        reviewMarks = []
+        let dismiss = reviewDismissal
+        reviewDismissal = nil
+        dismiss?()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { needsDisplay = true }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        defer { needsDisplay = true }
+        return super.resignFirstResponder()
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        if !reviewMarks.isEmpty && !hasMarkedText() { reviewMarks = []; return }
+        if (reviewDismissal != nil || !reviewMarks.isEmpty) && !hasMarkedText() { clearReview(); return }
         super.cancelOperation(sender)
     }
 
@@ -86,6 +105,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !stillSelecting && !isProcessingEdit { centerTypewriterCaret() }
         if let prefs = (enclosingScrollView as? EditorScrollView)?.preferences, prefs.typewriterScroll || prefs.smartEditing { needsDisplay = true }
     }
 
@@ -429,7 +449,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                      range editedRange: NSRange, changeInLength delta: Int) {
         if editedMask.contains(.editedCharacters) {
             characterEditGeneration &+= 1
-            if !reviewMarks.isEmpty { reviewMarks = [] }
+            if reviewDismissal != nil || !reviewMarks.isEmpty { clearReview() }
             if unmarkingDepth > 0 || editorUndoManager.isUndoing || editorUndoManager.isRedoing {
                 sourceIsAdmitted = false
             }
@@ -519,7 +539,8 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     private var smartEditingEnabled: Bool {
-        (enclosingScrollView as? EditorScrollView)?.preferences?.smartEditing ?? true
+        guard let prefs = (enclosingScrollView as? EditorScrollView)?.preferences else { return true }
+        return prefs.smartEditing && prefs.markdown
     }
 
     @discardableResult
@@ -530,10 +551,22 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         guard edit.range.location >= 0,
               edit.range.upperBound <= utf16Count else { return false }
         guard admitsEdit(ranges: [edit.range], replacements: [edit.replacement]) else { return false }
-        let finishUndoGroup = undoManager.flatMap { beginReviewedUndoGroup($0) }
+        guard let undo = undoManager, undo.isUndoRegistrationEnabled else { return false }
+        let selection = selectedRange()
+        let generation = characterEditGeneration
+        var finishUndoGroup: (() -> Void)?
+        reviewedEditValidation = { ranges, replacements in
+            guard finishUndoGroup == nil, ranges.map(\.rangeValue) == [edit.range],
+                  let replacement = replacements?.first, replacements?.count == 1,
+                  replacement.utf8.elementsEqual(edit.replacement.utf8), self.policyAllowsEdits,
+                  self.isEditable, !self.hasMarkedText(), self.selectedRange() == selection,
+                  self.characterEditGeneration == generation else { return false }
+            finishUndoGroup = self.beginReviewedUndoGroup(undo)
+            return finishUndoGroup != nil
+        }
         textInputDepth += 1
         defer { finishTextInput() }
-        defer { finishUndoGroup?() }
+        defer { finishUndoGroup?(); reviewedEditValidation = nil }
         guard performValidatedReplacement(in: edit.range, with: NSAttributedString(string: edit.replacement)) else {
             return false
         }
@@ -614,7 +647,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     private static let pairs = ["(": ")", "[": "]", "{": "}", "「": "」", "『": "』", "（": "）", "\"": "\""]
     private var usesPairs: Bool {
-        smartEditingEnabled && (enclosingScrollView as? EditorScrollView)?.preferences?.automaticPairs == true
+        (enclosingScrollView as? EditorScrollView)?.preferences?.smartEditing == true && (enclosingScrollView as? EditorScrollView)?.preferences?.automaticPairs == true
             && canMutate && !isProcessingEdit && !hasMarkedText() && selectedRanges.count == 1 && selectedRange().length == 0
     }
 
@@ -629,7 +662,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard reviewedEditValidation == nil, canContinueTextInput else { return }
-        if usesPairs, replacementRange.location == NSNotFound || replacementRange == selectedRange(), let typed = string as? String,
+        if usesPairs, replacementRange.location == NSNotFound || replacementRange == selectedRange(), let typed = (string as? String) ?? (string as? NSAttributedString)?.string,
            let caret = TextKitEditor.characterRange(selectedRange(), in: self.string)?.lowerBound {
             if Self.pairs.values.contains(typed), let next = self.string[caret...].first, String(next) == typed {
                 setSelectedRange(NSRange(location: selectedRange().location + typed.utf16.count, length: 0))
@@ -673,14 +706,24 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         editorCoordinator?.didFinishTextInput()
         guard let scroll = enclosingScrollView as? EditorScrollView else { return }
         scroll.applyEditorLayout()
-        if scroll.preferences?.typewriterScroll == true, let caret = caretRect {
-            let clip = scroll.contentView
-            var bounds = clip.bounds
-            bounds.origin.y = caret.midY - bounds.height / 2
-            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-            scroll.reflectScrolledClipView(clip)
-            needsDisplay = true
+        centerTypewriterCaret()
+    }
+
+    fileprivate func centerTypewriterCaret() {
+        guard let scroll = enclosingScrollView as? EditorScrollView, scroll.preferences?.typewriterScroll == true,
+              scroll.contentView.bounds.height > 0, isActive, isEditable, !hasMarkedText(), selectedRanges.count == 1,
+              selectedRange().length == 0, window?.firstResponder === self else { return }
+        if caretRect == nil {
+            scrollRangeToVisible(selectedRange())
+            textLayoutManager?.textViewportLayoutController.layoutViewport()
         }
+        guard let caret = caretRect else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin.y = caret.midY - bounds.height / 2
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+        needsDisplay = true
     }
 }
 
@@ -731,6 +774,9 @@ private final class EditorScrollView: NSScrollView {
         guard let textView = documentView as? MarkdownTextView,
               !textView.isProcessingEdit, !textView.hasMarkedText(),
               let container = textView.textContainer else { return }
+        var inset = Self.normalInset
+        if preferences?.typewriterScroll == true { inset.height = max(inset.height, contentView.bounds.height / 2) }
+        if textView.textContainerInset != inset { textView.textContainerInset = inset }
         if let preferences {
             let ink = preferences.ink ?? .hazakuraEditorText
             if textView.textColor != ink {
@@ -827,6 +873,7 @@ package struct EditorDisplayPreferences: Equatable {
     package let tabWidth: Int
     package let syntaxHighlighting: Bool
     package let smartEditing: Bool
+    package let markdown: Bool
     package let automaticPairs: Bool
     package let typewriterScroll: Bool
     package let ink: NSColor?
@@ -841,6 +888,7 @@ package struct EditorDisplayPreferences: Equatable {
         tabWidth: Int,
         syntaxHighlighting: Bool = true,
         smartEditing: Bool = true,
+        markdown: Bool = true,
         automaticPairs: Bool = false,
         typewriterScroll: Bool = false,
         ink: NSColor? = nil,
@@ -854,6 +902,7 @@ package struct EditorDisplayPreferences: Equatable {
         self.tabWidth = tabWidth
         self.syntaxHighlighting = syntaxHighlighting
         self.smartEditing = smartEditing
+        self.markdown = markdown
         self.automaticPairs = automaticPairs
         self.typewriterScroll = typewriterScroll
         self.ink = ink
@@ -1111,12 +1160,12 @@ public struct TextKitEditor: NSViewRepresentable {
     }
 
     @discardableResult
-    package static func showReviewMarks(_ ranges: [NSRange], target: ExplicitEditTarget, window: NSWindow, documentID: UUID) -> Bool {
+    package static func showReviewMarks(_ ranges: [NSRange], target: ExplicitEditTarget, window: NSWindow, documentID: UUID, onDismiss: (() -> Void)? = nil) -> Bool {
         guard let view = window.firstResponder as? MarkdownTextView, view === target.editor,
               view.reviewedEditUndoManager(in: window, for: documentID) != nil, view.selectedRange() == target.range,
               SourceEquality.matches(view.string, target.source) else { return false }
         view.reviewMarks = ranges
-        if let first = ranges.first { view.scrollRangeToVisible(first) }
+        view.reviewDismissal = onDismiss
         return true
     }
 
@@ -1260,8 +1309,12 @@ public struct TextKitEditor: NSViewRepresentable {
     static func setDisplayPreferences(_ options: EditorDisplayPreferences?, in view: NSScrollView) {
         guard let scroll = view as? EditorScrollView, scroll.preferences != options else { return }
         scroll.documentView?.needsDisplay = true
+        let wasCentered = scroll.preferences?.typewriterScroll == true
         scroll.preferences = options
         scroll.applyEditorLayout()
+        if !wasCentered && options?.typewriterScroll == true {
+            (scroll.documentView as? MarkdownTextView)?.centerTypewriterCaret()
+        }
     }
 
     static func setTextSize(_ textSize: CGFloat, in scrollView: NSScrollView) {

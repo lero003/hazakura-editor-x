@@ -518,7 +518,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
             case .expand: "e"
             default: ""
             }
-            addCommand(command.title(language), #selector(editManuscript(_:)), key, to: manuscript, modifiers: command == .duplicate ? [.command, .shift] : [.command, .option])
+            addCommand(command.title(language), #selector(editManuscript(_:)), key, to: manuscript, modifiers: key.isEmpty ? nil : (command == .duplicate ? [.command, .shift] : [.command, .option]))
             manuscript.items.last?.representedObject = command.rawValue
         }
         addCommand(language.title("選択範囲を太字にする（Markdown）", "Bold Selection (Markdown)", "えらんだぶんをふとじにする（Markdown）"),
