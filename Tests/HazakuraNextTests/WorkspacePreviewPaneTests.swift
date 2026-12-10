@@ -63,37 +63,31 @@ struct WorkspacePreviewPaneTests {
         #expect(layout.editorWidth >= 360)
     }
 
-    @Test func layoutPrioritizesTheEditorWhenNarrowOrFocused() {
-        let wide = WorkspacePaneLayout(width: 900, isFocused: false)
+    @Test func layoutPrioritizesTheEditorWhenNarrow() {
+        let wide = WorkspacePaneLayout(width: 900)
         #expect(wide.sidebarWidth != nil && wide.previewWidth != nil)
         #expect(900 - (wide.sidebarWidth ?? 0) - (wide.previewWidth ?? 0) > 400)
 
-        let narrow = WorkspacePaneLayout(width: 700, isFocused: false)
+        let narrow = WorkspacePaneLayout(width: 700)
         #expect(narrow.sidebarWidth != nil && narrow.previewWidth == nil)
-        let compact = WorkspacePaneLayout(width: 450, isFocused: false)
+        let compact = WorkspacePaneLayout(width: 450)
         #expect(compact.sidebarWidth == nil && compact.previewWidth == nil)
-        let focused = WorkspacePaneLayout(width: 1_200, isFocused: true)
-        #expect(focused.sidebarWidth == nil && focused.previewWidth == nil)
     }
 
     @Test(arguments: [false, true])
     func previewCapacityDoesNotDependOnTheVisibilityPreference(showsPreview: Bool) {
-        let narrow = WorkspacePaneLayout(width: 750, isFocused: false, showsPreview: showsPreview)
+        let narrow = WorkspacePaneLayout(width: 750, showsPreview: showsPreview)
         #expect(narrow.canShowPreview == false)
         #expect(narrow.previewWidth == nil)
 
-        let wide = WorkspacePaneLayout(width: 900, isFocused: false, showsPreview: showsPreview)
+        let wide = WorkspacePaneLayout(width: 900, showsPreview: showsPreview)
         #expect(wide.canShowPreview)
         #expect((wide.previewWidth != nil) == showsPreview)
 
-        let narrowWithoutDocuments = WorkspacePaneLayout(width: 750, isFocused: false,
+        let narrowWithoutDocuments = WorkspacePaneLayout(width: 750,
                                                          showsDocuments: false, showsPreview: showsPreview)
         #expect(narrowWithoutDocuments.canShowPreview)
         #expect((narrowWithoutDocuments.previewWidth != nil) == showsPreview)
-
-        let focused = WorkspacePaneLayout(width: 1_200, isFocused: true, showsPreview: showsPreview)
-        #expect(focused.canShowPreview == false)
-        #expect(focused.previewWidth == nil)
     }
 
     @Test func thePreviewCanUseAnIntermediateWidthWhenTheDocumentsPaneIsClosed() throws {
@@ -117,10 +111,6 @@ struct WorkspacePreviewPaneTests {
 
         #expect(session.workspacePaneLayout(width: 639).previewWidth == nil)
         #expect(session.workspacePaneLayout(width: 640).previewWidth != nil)
-        #expect(session.workspacePaneLayout(width: width).previewWidth == previewWidth)
-        session.toggleZenMode()
-        #expect(session.workspacePaneLayout(width: width).previewWidth == nil)
-        session.toggleZenMode()
         #expect(session.workspacePaneLayout(width: width).previewWidth == previewWidth)
         session.toggleSidePane(.documents)
         let belowThreePaneMinimum = session.workspacePaneLayout(width: 799)
@@ -196,10 +186,6 @@ struct WorkspacePreviewPaneTests {
         #expect(session.workspacePaneLayout(width: 900).previewWidth == nil)
         #expect(session.workspacePaneLayout(width: 900).sidebarWidth == nil)
 
-        session.toggleZenMode()
-        #expect(session.canToggleSidePane == false)
-        session.toggleSidePane(.preview)
-        session.toggleZenMode()
         #expect(session.showsSidePane(.preview) == false)
         session.toggleSidePane(.preview)
         #expect(session.workspacePaneLayout(width: 450).previewWidth == nil)
@@ -312,7 +298,7 @@ struct WorkspacePreviewPaneTests {
         #expect(session.tabs.recoveryDrafts == drafts)
     }
 
-    enum PaneReaderChange: CaseIterable { case revision, tab, paneHidden, focused, composing }
+    enum PaneReaderChange: CaseIterable { case revision, tab, paneHidden, composing }
 
     @Test(arguments: PaneReaderChange.allCases)
     func paneReaderRejectsAnOutdatedAction(_ change: PaneReaderChange) throws {
@@ -322,19 +308,17 @@ struct WorkspacePreviewPaneTests {
         case .revision: session.applyCommittedSource("次の版", to: expected.documentID)
         case .tab: session.newTab()
         case .paneHidden: session.toggleSidePane(.preview)
-        case .focused: session.toggleZenMode()
         case .composing: session.tabs.setComposing(true, in: expected.documentID)
         }
         session.requestMarkdownPreview(fromPane: expected)
         #expect(session.markdownPreview == nil)
     }
 
-    @Test(arguments: [false, true])
-    func manualRefreshDoesNotCaptureWhenItsPaneWasClosed(_ focused: Bool) throws {
+    @Test func manualRefreshDoesNotCaptureWhenItsPaneWasClosed() throws {
         let session = sessionWithVisiblePreview(source: "# 初版")
         let offered = try #require(session.markdownPreviewRevision)
         var preview = WorkspaceMarkdownPaneState()
-        if focused { session.toggleZenMode() } else { session.toggleSidePane(.preview) }
+        session.toggleSidePane(.preview)
         try #require(session.workspacePaneLayout(width: 900).previewWidth == nil)
         preview.refresh(for: offered, in: session)
         #expect(preview.snapshot == nil)
@@ -631,7 +615,7 @@ struct WorkspacePreviewPaneTests {
         #expect(session.canToggleSidePane)
     }
 
-    @Test func previewOnlyModeHidesEditorWhilePreservingSidebarAndResetsOnZen() throws {
+    @Test func previewOnlyModeHidesEditorWhilePreservingSidebar() throws {
         let session = WorkspaceSession(source: "# タイトル\n本文")
         let id = try #require(session.tabs.selectedID)
         #expect(session.workspaceDisplayMode == .split)
@@ -645,15 +629,11 @@ struct WorkspacePreviewPaneTests {
         #expect(previewOnly.sidebarWidth != nil)
         #expect((previewOnly.previewWidth ?? 0) > 700)
 
-        let narrowPreviewOnly = WorkspacePaneLayout(width: 600, isFocused: false, showsDocuments: false, isPreviewOnly: true)
+        let narrowPreviewOnly = WorkspacePaneLayout(width: 600, showsDocuments: false, isPreviewOnly: true)
         #expect(narrowPreviewOnly.editorWidth == 0)
         #expect(narrowPreviewOnly.sidebarWidth == nil)
         #expect(narrowPreviewOnly.previewWidth == 600)
 
-        session.toggleZenMode()
-        #expect(session.isZenMode)
-        #expect(session.isPreviewOnly == false)
-        session.toggleZenMode()
         #expect(session.tabs.selectedID == id)
         #expect(session.tabs.selectedTab?.document.source == "# タイトル\n本文")
     }

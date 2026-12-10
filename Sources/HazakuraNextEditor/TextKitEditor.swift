@@ -23,7 +23,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         case refused(EditorSourceAdmission.Rejection?)
     }
     private var pastePreflight: PastePreflight?
-    let headingMarkers = FocusHeadingMarkers()
+    let headingMarkers = MarkdownSyntaxHighlighter()
     var presentationFont: NSFont?
 
     fileprivate var showsWhitespace = false {
@@ -372,7 +372,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             }
             headingMarkers.sourceWillProcess(in: self)
         }
-        // AppKit Undo/Redo restores attributed substrings captured in the old mode.
+        // AppKit Undo/Redo restores attributed substrings captured at an earlier text size.
         // Keep those restored characters in the current font without a new undo operation.
         guard editedMask.contains(.editedCharacters), editedRange.length > 0,
               let presentationFont, !isReadOnly, !isProcessingEdit, !hasMarkedText(),
@@ -561,23 +561,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         // sees the final buffer and marked state, even when unmark edits no characters.
         guard !isProcessingEdit else { return }
         editorCoordinator?.didFinishTextInput()
-        guard let scroll = enclosingScrollView as? EditorScrollView else { return }
-        scroll.applyEditorLayout()
-        if scroll.preferences?.typewriter == true, scroll.isFocusLayout, isActive, window?.firstResponder === self,
-           !hasMarkedText(), selectedRange().length == 0, let window {
-            let rect = convert(window.convertFromScreen(firstRect(forCharacterRange: selectedRange(), actualRange: nil)), from: nil)
-            // An insertion caret normally has zero width. Only its vertical extent matters.
-            if rect.height > 0, rect.midY.isFinite {
-                let clip = scroll.contentView
-                var bounds = clip.bounds
-                bounds.origin.y = rect.midY - bounds.height / 2
-                let origin = clip.constrainBoundsRect(bounds).origin
-                if abs(origin.y - clip.bounds.origin.y) >= 0.5 {
-                    clip.scroll(to: origin)
-                    scroll.reflectScrolledClipView(clip)
-                }
-            }
-        }
+        (enclosingScrollView as? EditorScrollView)?.applyEditorLayout()
     }
 }
 
@@ -593,7 +577,6 @@ private final class EditorScrollView: NSScrollView {
     var preferences: EditorDisplayPreferences?
     private var lastTabInterval: CGFloat?
     var normalFont: NSFont { NSFont.monospacedSystemFont(ofSize: editorFontSize, weight: .regular) }
-    var readingFont: NSFont { NSFont.systemFont(ofSize: preferences?.focusSize ?? (editorFontSize + 4), weight: .regular) }
     static let bodyParagraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.34
@@ -601,12 +584,6 @@ private final class EditorScrollView: NSScrollView {
         style.lineBreakMode = .byWordWrapping
         return style
     }()
-
-    var isFocusLayout = false {
-        didSet {
-            if oldValue != isFocusLayout { applyEditorLayout() }
-        }
-    }
 
     fileprivate var takeInitialPosition: (@MainActor () -> EditorResumePosition?)?
     fileprivate var initialSelection: [NSValue] = []
@@ -656,7 +633,7 @@ private final class EditorScrollView: NSScrollView {
                     container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
                 }
             }
-            let interval = (" " as NSString).size(withAttributes: [.font: isFocusLayout ? readingFont : normalFont]).width * CGFloat(preferences.tabWidth)
+            let interval = (" " as NSString).size(withAttributes: [.font: normalFont]).width * CGFloat(preferences.tabWidth)
             if lastTabInterval != interval {
                 lastTabInterval = interval
                 let style = Self.bodyParagraphStyle.mutableCopy() as! NSMutableParagraphStyle
@@ -667,22 +644,12 @@ private final class EditorScrollView: NSScrollView {
                 textView.updateStorageParagraphStyle(style)
             }
         }
-        var inset = Self.normalInset
-        if isFocusLayout {
-            // The clip view excludes any non-overlay scroller; TextKit adds line padding inside the inset.
-            let availableWidth = contentView.bounds.width - 2 * container.lineFragmentPadding
-            let gutter = min(inset.width, max(0, (availableWidth - 160) / 2))
-            // Aim for 720 pt, but cap the margin so its old value still fits a narrow window
-            // if the user resizes before their current composition ends.
-            inset = NSSize(width: max(gutter, min(136, (availableWidth - 720) / 2)), height: 36)
-        }
-        if textView.textContainerInset != inset { textView.textContainerInset = inset }
         // The plain-text editor's font changes native layout, not the Markdown buffer.
-        let font = isFocusLayout ? readingFont : normalFont
+        let font = normalFont
         if textView.presentationFont != font {
             textView.headingMarkers.invalidate(in: textView)
             guard documentView === textView,
-                  font == (isFocusLayout ? readingFont : normalFont) else { return }
+                  font == normalFont else { return }
             textView.presentationFont = font
             textView.font = font
             textView.typingAttributes[.font] = font
@@ -739,8 +706,6 @@ package struct EditorDisplayPreferences: Equatable {
     package let invisibles: Bool
     package let spelling: Bool
     package let tabWidth: Int
-    package let focusSize: CGFloat
-    package let typewriter: Bool
     package let syntaxHighlighting: Bool
     package let smartEditing: Bool
     package let ink: NSColor?
@@ -753,8 +718,6 @@ package struct EditorDisplayPreferences: Equatable {
         invisibles: Bool,
         spelling: Bool,
         tabWidth: Int,
-        focusSize: CGFloat,
-        typewriter: Bool,
         syntaxHighlighting: Bool = true,
         smartEditing: Bool = true,
         ink: NSColor? = nil,
@@ -766,8 +729,6 @@ package struct EditorDisplayPreferences: Equatable {
         self.invisibles = invisibles
         self.spelling = spelling
         self.tabWidth = tabWidth
-        self.focusSize = focusSize
-        self.typewriter = typewriter
         self.syntaxHighlighting = syntaxHighlighting
         self.smartEditing = smartEditing
         self.ink = ink
@@ -784,7 +745,6 @@ public struct TextKitEditor: NSViewRepresentable {
     private let documentID: UUID?
     private let isActive: Bool
     private let isReadOnly: Bool
-    private let isFocusLayout: Bool
     private var preferences: EditorDisplayPreferences?
     private let textSize: CGFloat
     private let canEdit: @MainActor () -> Bool
@@ -802,7 +762,6 @@ public struct TextKitEditor: NSViewRepresentable {
     /// `isActive` enables editing and requests native focus on activation. Inactive editors
     /// retain selection and undo history; the caller controls visibility and hit testing.
     /// `isReadOnly` lets an active tab select and copy its source without editing.
-    /// `isFocusLayout` adjusts the insets and the plain-text font, deferring changes during marked input.
     /// `textSize` is the presentation point size for the native editor; it does not change the source.
     /// `canEdit` is checked synchronously before native edits and Undo/Redo, without
     /// changing the selection or history. Only block edits when no composition is active.
@@ -834,7 +793,6 @@ public struct TextKitEditor: NSViewRepresentable {
         documentID: UUID? = nil,
         isActive: Bool = true,
         isReadOnly: Bool = false,
-        isFocusLayout: Bool = false,
         textSize: CGFloat = 14,
         canEdit: @escaping @MainActor () -> Bool = { true },
         onCompositionChange: @escaping (Bool) -> Void = { _ in },
@@ -849,7 +807,6 @@ public struct TextKitEditor: NSViewRepresentable {
         self.documentID = documentID
         self.isActive = isActive
         self.isReadOnly = isReadOnly
-        self.isFocusLayout = isFocusLayout
         self.textSize = textSize
         self.canEdit = canEdit
         self.onCompositionChange = onCompositionChange
@@ -891,7 +848,7 @@ public struct TextKitEditor: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         Self.makeScrollView(initialText: initialText, documentID: documentID, isActive: isActive,
-                            isReadOnly: isReadOnly, isFocusLayout: isFocusLayout, textSize: textSize,
+                            isReadOnly: isReadOnly, textSize: textSize,
                             preferences: preferences, takeInitialPosition: takeInitialPosition,
                             coordinator: context.coordinator)
     }
@@ -907,7 +864,6 @@ public struct TextKitEditor: NSViewRepresentable {
         context.coordinator.onNativeEditLimitExceeded = nativeEditLimitHandler
         context.coordinator.onChange = onChange
         Self.setActive(isActive, in: nsView, readOnly: isReadOnly)
-        Self.setFocusLayout(isFocusLayout, in: nsView)
         Self.setTextSize(textSize, in: nsView)
         Self.setDisplayPreferences(preferences, in: nsView)
         context.coordinator.scheduleSourceReveal()
@@ -1155,10 +1111,6 @@ public struct TextKitEditor: NSViewRepresentable {
         (scrollView.documentView as? MarkdownTextView)?.setActive(isActive, readOnly: readOnly)
     }
 
-    static func setFocusLayout(_ isFocusLayout: Bool, in scrollView: NSScrollView) {
-        (scrollView as? EditorScrollView)?.isFocusLayout = isFocusLayout
-    }
-
     static func setDisplayPreferences(_ options: EditorDisplayPreferences?, in view: NSScrollView) {
         guard let scroll = view as? EditorScrollView, scroll.preferences != options else { return }
         scroll.preferences = options
@@ -1170,13 +1122,13 @@ public struct TextKitEditor: NSViewRepresentable {
         editor.editorFontSize = min(36, max(10, textSize))
     }
 
-    static func waitForFocusMarkerUpdate(in scrollView: NSScrollView) async {
+    static func waitForHighlightUpdate(in scrollView: NSScrollView) async {
         await (scrollView.documentView as? MarkdownTextView)?.headingMarkers.update?.value
     }
 
     package static func makeScrollView(
         initialText: String, documentID: UUID? = nil, isActive: Bool = true, isReadOnly: Bool = false,
-        isFocusLayout: Bool = false, textSize: CGFloat = 14,
+        textSize: CGFloat = 14,
         preferences: EditorDisplayPreferences? = nil,
         takeInitialPosition: (@MainActor () -> EditorResumePosition?)? = nil, coordinator: Coordinator?
     ) -> NSScrollView {
@@ -1237,7 +1189,6 @@ public struct TextKitEditor: NSViewRepresentable {
         textView.setActive(isActive, readOnly: isReadOnly)
         EditorFileDrop.registerTypes(in: textView)
         scrollView.documentView = textView
-        setFocusLayout(isFocusLayout, in: scrollView)
 
         // Inspect the TextKit 2 properties only; accessing the legacy manager forces compatibility mode.
         guard let manager = textView.textLayoutManager, let storage = textView.textContentStorage?.textStorage else {

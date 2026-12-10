@@ -33,8 +33,7 @@ struct TextKitEditorTests {
         let selection = NSRange(location: 2, length: 1)
         text.setSelectedRange(selection)
         for wraps in [false, true] {
-            TextKitEditor.setDisplayPreferences(.init(wraps: wraps, invisibles: true, spelling: true, tabWidth: 8,
-                                                       focusSize: 26, typewriter: false), in: scroll)
+            TextKitEditor.setDisplayPreferences(.init(wraps: wraps, invisibles: true, spelling: true, tabWidth: 8), in: scroll)
             #expect(text.textContainer?.widthTracksTextView == wraps)
             #expect(scroll.hasHorizontalScroller == !wraps)
             #expect(text.isContinuousSpellCheckingEnabled)
@@ -58,19 +57,10 @@ struct TextKitEditorTests {
         #expect(view.font?.pointSize == 16)
         #expect(view.string.utf8.elementsEqual(source.utf8))
         #expect(view.selectedRange() == selection)
-
-        TextKitEditor.setFocusLayout(true, in: scrollView)
-        #expect(view.font?.pointSize == 20)
-        TextKitEditor.setTextSize(18, in: scrollView)
-        #expect(view.font?.pointSize == 22)
-        TextKitEditor.setFocusLayout(false, in: scrollView)
-        #expect(view.font?.pointSize == 18)
-        #expect(view.string.utf8.elementsEqual(source.utf8))
-        #expect(view.selectedRange() == selection)
     }
 
     @Test
-    func focusLayoutDrawsOnlyVerifiedHeadingMarkersAndClearsThemOnEdit() async throws {
+    func syntaxHighlightingDrawsOnlyVerifiedHeadingMarkersAndClearsThemOnEdit() async throws {
         let heading = String(repeating: "見出し", count: 15)
         let source = "前書き👩‍💻\r\n\r\n## \(heading) ##\r\n\r\n```\r\n# コード\r\n```"
         let marker = NSRange(location: "前書き👩‍💻\r\n\r\n".utf16.count, length: 2)
@@ -78,7 +68,7 @@ struct TextKitEditorTests {
         let expectedMarkers = [marker, closingMarker]
         var changes: [String] = []
         let coordinator = TextKitEditor.Coordinator { changes.append($0) }
-        let scrollView = TextKitEditor.makeScrollView(initialText: source, isFocusLayout: true, coordinator: coordinator)
+        let scrollView = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
         let window = makeWindow(containing: scrollView)
         defer { TextKitEditor.dismantleNSView(scrollView, coordinator: coordinator); window.contentView = nil }
         let view = try #require(scrollView.documentView as? NSTextView)
@@ -100,7 +90,7 @@ struct TextKitEditorTests {
             }
             return ranges
         }
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges() == expectedMarkers)
         #expect(storage.attribute(.foregroundColor, at: marker.location, effectiveRange: nil) as? NSColor != .secondaryLabelColor)
         #expect(view.selectedRange() == selection)
@@ -123,10 +113,10 @@ struct TextKitEditorTests {
 
         view.insertText("a", replacementRange: NSRange(location: marker.location, length: 0))
         #expect(coloredRanges().isEmpty)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges().isEmpty)
         undo.undo()
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges() == expectedMarkers)
         #expect(view.string.utf8.elementsEqual(source.utf8))
 
@@ -134,22 +124,21 @@ struct TextKitEditorTests {
         setMarkedText("未確定", in: view)
         try #require(view.hasMarkedText())
         #expect(coloredRanges().isEmpty)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges().isEmpty)
         setMarkedText("", in: view)
         view.unmarkText()
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges() == expectedMarkers)
 
         // An approved native preflight need not be followed by an edit.
         let preflight = view.shouldChangeText(inRanges: [NSValue(range: selection)], replacementStrings: ["未使用"])
         try #require(preflight)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(coloredRanges() == expectedMarkers)
 
         TextKitEditor.setDisplayPreferences(
-            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
-                  focusSize: 18, typewriter: false, syntaxHighlighting: false),
+            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4, syntaxHighlighting: false),
             in: scrollView
         )
         #expect(coloredRanges().isEmpty)
@@ -159,7 +148,7 @@ struct TextKitEditorTests {
     }
 
     @Test
-    func focusLayoutDimsOnlyTheQuoteMarkerAndRestoresItAfterUndo() async throws {
+    func syntaxHighlightingDimsOnlyTheQuoteMarkerAndRestoresItAfterUndo() async throws {
         let prefix = "前書き👩‍💻 e\u{0301} > 本文中の記号\r\n\r\n"
         let body = "引用の本文 👩‍💻"
         let quote = "> " + body
@@ -190,18 +179,14 @@ struct TextKitEditorTests {
             return ranges
         }
 
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
-        #expect(dimmedRanges() == [marker], "Syntax highlighting dims the quote marker even in normal layout.")
-
-        TextKitEditor.setFocusLayout(true, in: scrollView)
-        let focusFont = try #require(view.font)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
+        let editorFont = try #require(view.font)
         #expect(dimmedRanges() == [marker], "Only the quote prefix, not the body or the other > characters, is dimmed.")
         #expect(view.string.utf8.elementsEqual(source.utf8))
         #expect(changes.isEmpty)
         #expect(storage.attribute(.foregroundColor, at: marker.location, effectiveRange: nil) as? NSColor != .secondaryLabelColor)
         storage.enumerateAttributes(in: bodyRange, options: []) { attributes, _, _ in
-            #expect(attributes[.font] as? NSFont == focusFont)
+            #expect(attributes[.font] as? NSFont == editorFont)
             #expect(attributes[.foregroundColor] as? NSColor != .secondaryLabelColor)
         }
 
@@ -213,42 +198,41 @@ struct TextKitEditorTests {
         undo.endUndoGrouping()
         let edited = prefix + "x" + quote + suffix
         #expect(dimmedRanges().isEmpty)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(dimmedRanges().isEmpty)
         #expect(view.string.utf8.elementsEqual(edited.utf8))
 
         try #require(undo.canUndo)
         undo.undo()
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(dimmedRanges() == [marker])
         #expect(view.string.utf8.elementsEqual(source.utf8))
 
         TextKitEditor.setDisplayPreferences(
-            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
-                  focusSize: 18, typewriter: false, syntaxHighlighting: false),
+            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4, syntaxHighlighting: false),
             in: scrollView
         )
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(dimmedRanges().isEmpty)
         #expect(view.string.utf8.elementsEqual(source.utf8))
         #expect(changes == [Array(edited.utf8), Array(source.utf8)])
     }
 
     @Test
-    func focusLayoutStylesTheSetextTitleAndUnderlineButNotAThematicBreak() async throws {
+    func syntaxHighlightingStylesTheSetextTitleAndUnderlineButNotAThematicBreak() async throws {
         let title = "題名👩‍💻"
         let prefix = title + "\r\n"
         let source = prefix + "====\r\n\r\n----"
         let expected = NSRange(location: prefix.utf16.count, length: 4)
         let coordinator = TextKitEditor.Coordinator { _ in Issue.record("Styling must not commit an edit.") }
-        let scrollView = TextKitEditor.makeScrollView(initialText: source, isFocusLayout: true, coordinator: coordinator)
+        let scrollView = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
         let window = makeWindow(containing: scrollView)
         defer { TextKitEditor.dismantleNSView(scrollView, coordinator: coordinator); window.contentView = nil }
         let view = try #require(scrollView.documentView as? NSTextView)
         let manager = try #require(view.textLayoutManager)
         let storage = try #require(view.textContentStorage?.textStorage)
         let baseFont = try #require(storage.attribute(.font, at: expected.location, effectiveRange: nil) as? NSFont)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
 
         let bodyRange = NSRange(location: 0, length: title.utf16.count)
         for offset in 0..<storage.length {
@@ -274,10 +258,10 @@ struct TextKitEditorTests {
     }
 
     @Test
-    func focusMarkersRetireWhenStorageMovesOrRemovesTheirRanges() async throws {
+    func syntaxMarkersRetireWhenStorageMovesOrRemovesTheirRanges() async throws {
         let source = "本文\n\n# 一\n\n## 二"
         let coordinator = TextKitEditor.Coordinator { _ in }
-        let scrollView = TextKitEditor.makeScrollView(initialText: source, isFocusLayout: true, coordinator: coordinator)
+        let scrollView = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
         let window = makeWindow(containing: scrollView)
         defer { TextKitEditor.dismantleNSView(scrollView, coordinator: coordinator); window.contentView = nil }
         let view = try #require(scrollView.documentView as? NSTextView)
@@ -292,7 +276,7 @@ struct TextKitEditorTests {
             }
             return count
         }
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         try #require(countMarkerRanges() == 2)
         let start = manager.documentRange.location
         let underlineEnd = try #require(manager.location(start, offsetBy: 1))
@@ -301,7 +285,7 @@ struct TextKitEditorTests {
 
         // Bypass the text view's pre-edit hook, as a native storage edit can do.
         storage.replaceCharacters(in: NSRange(location: 2, length: storage.length - 2), with: "")
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(countMarkerRanges() == 0)
         var underlineSurvives = false
         manager.enumerateRenderingAttributes(from: manager.documentRange.location, reverse: false) { _, attributes, _ in
@@ -313,36 +297,12 @@ struct TextKitEditorTests {
     }
 
     @Test
-    func focusLayoutCentersTheTextColumnAndAdaptsToANarrowReadOnlyViewport() throws {
+    func readOnlyEditorAllowsSelectionAndRefusesTyping() throws {
         let source = "# 原文 👩‍💻\r\nか\u{3099}\n"
         let scrollView = TextKitEditor.makeScrollView(
-            initialText: source, isReadOnly: true, isFocusLayout: true, coordinator: nil
+            initialText: source, isReadOnly: true, coordinator: nil
         )
         let textView = try #require(scrollView.documentView as? NSTextView)
-        let container = try #require(textView.textContainer)
-        // Exercise a scroller that takes up horizontal space, not just an overlaid scroller.
-        scrollView.scrollerStyle = .legacy
-        scrollView.autohidesScrollers = false
-
-        for width: CGFloat in [1500, 950, 320, 80] {
-            resizeEditor(scrollView, width: width)
-            let viewport = scrollView.contentView.bounds.width
-            let leftGutter = textView.textContainerOrigin.x + container.lineFragmentPadding
-            let textWidth = container.size.width - 2 * container.lineFragmentPadding
-            let rightGutter = viewport - leftGutter - textWidth
-
-            #expect(abs(leftGutter - rightGutter) <= 1)
-            if width == 1500 {
-                #expect(viewport - textWidth >= 200, "A very wide viewport should still narrow the column.")
-            } else if width == 950 {
-                #expect(viewport < width)
-                #expect(abs(textWidth - 720) <= 1)
-            } else {
-                #expect(textWidth >= viewport * 0.75)
-            }
-            #expect(textView.textContainerInset.height > 12)
-        }
-
         #expect(textView.isSelectable)
         #expect(textView.isEditable == false)
         #expect(textView.undoManager == nil)
@@ -354,48 +314,27 @@ struct TextKitEditorTests {
     }
 
     @Test
-    func focusLayoutWaitsForCompositionBeforeSchedulingAnotherHeadingScan() async throws {
+    func syntaxHighlightingWaitsForCompositionBeforeSchedulingAnotherHeadingScan() async throws {
         let coordinator = TextKitEditor.Coordinator { _ in }
-        let scroll = TextKitEditor.makeScrollView(initialText: "# 見出し\n本文", isFocusLayout: true, coordinator: coordinator)
+        let scroll = TextKitEditor.makeScrollView(initialText: "# 見出し\n本文", coordinator: coordinator)
         let window = makeWindow(containing: scroll)
         defer { TextKitEditor.dismantleNSView(scroll, coordinator: coordinator); window.contentView = nil }
         let editor = try #require(scroll.documentView as? MarkdownTextView)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scroll)
+        await TextKitEditor.waitForHighlightUpdate(in: scroll)
         editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         setMarkedText("へんかん", in: editor)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scroll)
+        await TextKitEditor.waitForHighlightUpdate(in: scroll)
         try #require(editor.hasMarkedText())
         for _ in 0..<3 { editor.updateHeadingMarkers() }
         #expect(editor.headingMarkers.update == nil)
         editor.insertText("変換", replacementRange: implicitRange)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scroll)
+        await TextKitEditor.waitForHighlightUpdate(in: scroll)
         #expect(editor.headingMarkers.hasStyledMarkers)
         #expect(editor.string == "# 見出し\n本文変換")
     }
 
     @Test
-    func typewriterCentersTheCommittedInsertionLineInFocusMode() throws {
-        let source = (0..<90).map { "第\($0)行の本文" }.joined(separator: "\n")
-        let scroll = TextKitEditor.makeScrollView(initialText: source, isFocusLayout: true, coordinator: nil)
-        let window = makeWindow(containing: scroll)
-        defer { window.contentView = nil }
-        let editor = try #require(scroll.documentView as? NSTextView)
-        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false,
-                                                 tabWidth: 4, focusSize: 20, typewriter: true), in: scroll)
-        try #require(window.makeFirstResponder(editor))
-        let location = (source as NSString).range(of: "第45行").location
-        editor.setSelectedRange(NSRange(location: location, length: 0))
-        editor.scrollRangeToVisible(editor.selectedRange())
-        editor.insertText("追加", replacementRange: implicitRange)
-        let caret = editor.convert(window.convertFromScreen(
-            editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)), from: nil)
-        try #require(caret.height > 0)
-        #expect(abs(scroll.documentVisibleRect.midY - caret.midY) <= 2)
-        #expect(editor.string == (source as NSString).replacingCharacters(in: NSRange(location: location, length: 0), with: "追加"))
-    }
-
-    @Test
-    func focusLayoutTogglePreservesSourceSelectionUndoAndTheNativeEditor() throws {
+    func textSizeChangePreservesSourceSelectionUndoAndTheNativeEditor() throws {
         let source = "# 原稿 👩‍💻\r\n- `e\u{0301}`\r" + String(repeating: "本文\n", count: 120)
         let insertion = "冒頭\n"
         var reported: [[UInt8]] = []
@@ -426,9 +365,7 @@ struct TextKitEditorTests {
         }
         let normalLineHeight = try firstLineHeight()
 
-        TextKitEditor.setFocusLayout(true, in: scrollView)
-        #expect(textView.textContainerInset.width > normalInset.width)
-        #expect(textView.textContainerInset.height > normalInset.height)
+        TextKitEditor.setTextSize(20, in: scrollView)
         #expect(scrollView.documentView === textView)
         #expect(textView.textLayoutManager === layoutManager)
         #expect(textView.textContentStorage?.textStorage === storage)
@@ -446,7 +383,7 @@ struct TextKitEditorTests {
         try #require(undoManager.canRedo)
         let undoneSelection = textView.selectedRange()
         window.makeFirstResponder(nil)
-        TextKitEditor.setFocusLayout(false, in: scrollView)
+        TextKitEditor.setTextSize(14, in: scrollView)
         #expect(textView.textContainerInset == normalInset)
         #expect(textView.font == font)
         #expect(textView.selectedRange() == undoneSelection)
@@ -477,8 +414,7 @@ struct TextKitEditorTests {
         let window = makeWindow(containing: scrollView)
         defer { TextKitEditor.dismantleNSView(scrollView, coordinator: coordinator); window.contentView = nil }
         TextKitEditor.setDisplayPreferences(
-            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4, focusSize: 18,
-                  typewriter: false, syntaxHighlighting: true, smartEditing: true,
+            .init(wraps: true, invisibles: false, spelling: false, tabWidth: 4, syntaxHighlighting: true, smartEditing: true,
                   accentInk: accent, mutedInk: muted, codeInk: code),
             in: scrollView
         )
@@ -486,7 +422,7 @@ struct TextKitEditorTests {
         let storage = try #require(view.textContentStorage?.textStorage)
         let manager = try #require(view.textLayoutManager)
         let baseFont = try #require(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(events.isEmpty)
 
         // Storage fonts must remain uniform and untouched by syntax highlighting.
@@ -506,7 +442,7 @@ struct TextKitEditorTests {
         view.setSelectedRange(NSRange(location: insertAt, length: 0))
         setMarkedText("かな", in: view)
         try #require(view.hasMarkedText())
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(events == [.composing(true)])
 
         let committedInput = commits ? "仮名" : ""
@@ -518,7 +454,7 @@ struct TextKitEditorTests {
             view.unmarkText()
         }
         #expect(view.hasMarkedText() == false)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(view.string.utf8.elementsEqual(expected.utf8))
         #expect(events == (commits ? [.composing(true), .source(expected), .composing(false)]
                                   : [.composing(true), .composing(false)]))
@@ -597,8 +533,7 @@ struct TextKitEditorTests {
         let script = "> output.txt\n- item"
         let scriptScroll = TextKitEditor.makeScrollView(
             initialText: script,
-            preferences: .init(wraps: true, invisibles: false, spelling: false, tabWidth: 2,
-                               focusSize: 18, typewriter: false, syntaxHighlighting: false, smartEditing: false),
+            preferences: .init(wraps: true, invisibles: false, spelling: false, tabWidth: 2, syntaxHighlighting: false, smartEditing: false),
             coordinator: nil
         )
         let scriptWindow = makeWindow(containing: scriptScroll)
@@ -625,9 +560,9 @@ struct TextKitEditorTests {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let bracketSpecs = try FocusHeadingMarkers.collectHighlightSpecs(source: unclosedBrackets, blocks: [])
-        let parenSpecs = try FocusHeadingMarkers.collectHighlightSpecs(source: unclosedParens, blocks: [])
-        let backtickSpecs = try FocusHeadingMarkers.collectHighlightSpecs(source: unclosedBackticks, blocks: [])
+        let bracketSpecs = try MarkdownSyntaxHighlighter.collectHighlightSpecs(source: unclosedBrackets, blocks: [])
+        let parenSpecs = try MarkdownSyntaxHighlighter.collectHighlightSpecs(source: unclosedParens, blocks: [])
+        let backtickSpecs = try MarkdownSyntaxHighlighter.collectHighlightSpecs(source: unclosedBackticks, blocks: [])
         let elapsed = start.duration(to: clock.now)
         #expect(bracketSpecs.isEmpty)
         #expect(parenSpecs.isEmpty)
@@ -636,7 +571,7 @@ struct TextKitEditorTests {
 
         // Image link mutes both `![` and `](url)` instead of leaving `!` unstyled.
         let imageSource = "![図版](fig.png) と [参考](https://example.com)"
-        let imageSpecs = try await FocusHeadingMarkers.computeHighlightSpecs(source: imageSource, blocks: [])
+        let imageSpecs = try await MarkdownSyntaxHighlighter.computeHighlightSpecs(source: imageSource, blocks: [])
         let ns = imageSource as NSString
         #expect(imageSpecs.map { ns.substring(with: $0.offsets) } == ["![", "](fig.png)", "[", "](https://example.com)"])
     }
@@ -648,8 +583,7 @@ struct TextKitEditorTests {
         let muted = NSColor.systemGray
         let code = NSColor.systemTeal
         let prefs = EditorDisplayPreferences(
-            wraps: true, invisibles: false, spelling: false, tabWidth: 4, focusSize: 18,
-            typewriter: false, syntaxHighlighting: true, smartEditing: true,
+            wraps: true, invisibles: false, spelling: false, tabWidth: 4, syntaxHighlighting: true, smartEditing: true,
             accentInk: accent, mutedInk: muted, codeInk: code
         )
         let coordinator = TextKitEditor.Coordinator { _ in }
@@ -659,12 +593,12 @@ struct TextKitEditorTests {
         window.display()
 
         let view = try #require(scrollView.documentView as? MarkdownTextView)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(view.headingMarkers.hasStyledMarkers)
 
         // Ensure fragment sublayers are marked dirty when requestRedraw runs.
         window.display()
-        FocusHeadingMarkers.requestRedraw(in: view)
+        MarkdownSyntaxHighlighter.requestRedraw(in: view)
         func allLayerSubtreesDirty(_ layer: CALayer) -> Bool {
             layer.needsDisplay() && (layer.sublayers ?? []).allSatisfy(allLayerSubtreesDirty)
         }
@@ -682,8 +616,7 @@ struct TextKitEditorTests {
         let source = prefix + filler
         try #require(source.utf8.count > MarkdownPreview.standardInputByteLimit)
         let prefs = EditorDisplayPreferences(
-            wraps: true, invisibles: false, spelling: false, tabWidth: 4, focusSize: 18,
-            typewriter: false, syntaxHighlighting: true, smartEditing: true,
+            wraps: true, invisibles: false, spelling: false, tabWidth: 4, syntaxHighlighting: true, smartEditing: true,
             accentInk: .systemPink, mutedInk: .systemGray, codeInk: .systemTeal
         )
         let coordinator = TextKitEditor.Coordinator { _ in }
@@ -691,12 +624,12 @@ struct TextKitEditorTests {
         let window = makeWindow(containing: scrollView)
         defer { TextKitEditor.dismantleNSView(scrollView, coordinator: coordinator); window.contentView = nil }
         let view = try #require(scrollView.documentView as? MarkdownTextView)
-        await TextKitEditor.waitForFocusMarkerUpdate(in: scrollView)
+        await TextKitEditor.waitForHighlightUpdate(in: scrollView)
         #expect(view.headingMarkers.hasStyledMarkers)
     }
 
     @Test
-    func focusLayoutUsesTheCurrentFontForRestoredAndNewTextInTheMiddle() throws {
+    func textSizeChangeUsesTheCurrentFontForRestoredAndNewTextInTheMiddle() throws {
         let source = "最初の行\r\nもと👩‍💻\n次の行"
         let scrollView = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
         let window = makeWindow(containing: scrollView)
@@ -710,14 +643,14 @@ struct TextKitEditorTests {
         textView.insertText(replacement, replacementRange: middle)
         try #require(undo.canUndo)
 
-        TextKitEditor.setFocusLayout(true, in: scrollView)
-        let readingFont = try #require(textView.font)
-        try #require(readingFont != normalFont)
+        TextKitEditor.setTextSize(20, in: scrollView)
+        let largerFont = try #require(textView.font)
+        try #require(largerFont != normalFont)
         undo.undo()
         #expect(textView.string.utf8.elementsEqual(source.utf8))
-        #expect(storage.attribute(.font, at: middle.location, effectiveRange: nil) as? NSFont == readingFont)
+        #expect(storage.attribute(.font, at: middle.location, effectiveRange: nil) as? NSFont == largerFont)
 
-        TextKitEditor.setFocusLayout(false, in: scrollView)
+        TextKitEditor.setTextSize(14, in: scrollView)
         try #require(undo.canRedo)
         undo.redo()
         #expect(textView.string.utf8.elementsEqual("最初の行\r\n別の本文\n次の行".utf8))
@@ -730,12 +663,12 @@ struct TextKitEditorTests {
     }
 
     @Test(arguments: [true, false])
-    func focusLayoutWaitsForMarkedTextToCommitOrCancel(commits: Bool) throws {
+    func textSizeChangeWaitsForMarkedTextToCommitOrCancel(commits: Bool) throws {
         var events: [EditorEvent] = []
         let coordinator = TextKitEditor.Coordinator(onCompositionChange: { events.append(.composing($0)) }) {
             events.append(.source($0))
         }
-        let scrollView = TextKitEditor.makeScrollView(initialText: "# ", isFocusLayout: !commits, coordinator: coordinator)
+        let scrollView = TextKitEditor.makeScrollView(initialText: "# ", coordinator: coordinator)
         let window = makeWindow(containing: scrollView)
         defer { window.contentView = nil }
         resizeEditor(scrollView, width: 1500)
@@ -744,7 +677,6 @@ struct TextKitEditorTests {
         let container = try #require(textView.textContainer)
         let originalInset = textView.textContainerInset
         let originalFont = try #require(textView.font)
-        #expect((originalInset.width > 24) == !commits)
         textView.setSelectedRange(NSRange(location: 2, length: 0))
         setMarkedText("かな", in: textView)
         try #require(textView.hasMarkedText())
@@ -755,9 +687,9 @@ struct TextKitEditorTests {
         #expect(textView.textContainerInset == originalInset, "Resize must not change insets during composition.")
         #expect(container.size.width - 2 * container.lineFragmentPadding >= 120,
                 "The retained wide-window inset must still leave usable text width.")
-        TextKitEditor.setFocusLayout(commits, in: scrollView)
-        #expect(textView.textContainerInset == originalInset, "A mode toggle must not change insets during composition.")
-        #expect(textView.font == originalFont, "A mode toggle must not change the font during composition.")
+        TextKitEditor.setTextSize(20, in: scrollView)
+        #expect(textView.textContainerInset == originalInset, "A text size change must not change insets during composition.")
+        #expect(textView.font == originalFont, "A text size change must not change the font during composition.")
         resizeEditor(scrollView, width: 940)
         #expect(textView.textContainerInset == originalInset)
         #expect(textView.markedRange() == markedRange)
@@ -771,15 +703,13 @@ struct TextKitEditorTests {
             let committedFont = try #require(textView.font)
             #expect(committedFont.pointSize > originalFont.pointSize)
             #expect(textView.textContentStorage?.textStorage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont == committedFont)
-            let actualTextWidth = container.size.width - 2 * container.lineFragmentPadding
-            #expect(abs(actualTextWidth - 720) <= 1)
         } else {
             setMarkedText("", in: textView)
             textView.unmarkText()
             #expect(textView.string.utf8.elementsEqual("# ".utf8))
             #expect(events == [.composing(true), .composing(false)])
             #expect(textView.textContainerInset == NSSize(width: 24, height: 22))
-            #expect((textView.font?.pointSize ?? .infinity) < originalFont.pointSize)
+            #expect(textView.font?.pointSize == 20)
         }
         #expect(textView.hasMarkedText() == false)
         #expect(textView.textLayoutManager === layoutManager)

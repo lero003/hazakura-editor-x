@@ -28,7 +28,7 @@ import Testing
         options.allowHTTPSImages = true
         let json = EditorSupportSnapshot(options: options).json
         let fields = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
-        #expect(Set(fields.keys) == ["version", "build", "lane", "macOS", "wrapsLines", "lMode", "livePreview", "automaticBackups", "allowsHTTPSImages"])
+        #expect(Set(fields.keys) == ["version", "build", "lane", "macOS", "wrapsLines", "livePreview", "automaticBackups", "allowsHTTPSImages"])
         #expect(fields["allowsHTTPSImages"] as? Bool == true)
     }
 

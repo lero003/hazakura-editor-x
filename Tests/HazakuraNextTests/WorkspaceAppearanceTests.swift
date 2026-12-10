@@ -137,11 +137,9 @@ struct WorkspaceAppearanceTests {
         let id = try #require(session.tabs.selectedID)
         session.applyCommittedSource("# 確定原稿\r\n", to: id)
         let drafts = session.tabs.recoveryDrafts
-        if startsEnabled {
-            session.toggleLMode()
-            session.toggleZenMode()
-        }
-        try #require(session.isLMode == startsEnabled && session.isZenMode == startsEnabled)
+        let mode: WorkspaceSession.WorkspaceDisplayMode = startsEnabled ? .editorOnly : .split
+        session.setWorkspaceDisplayMode(mode)
+        let otherMode: WorkspaceSession.WorkspaceDisplayMode = startsEnabled ? .split : .editorOnly
 
         let editor = NSTextView(frame: window.contentLayoutRect)
         window.contentView = editor
@@ -159,28 +157,23 @@ struct WorkspaceAppearanceTests {
         }
         let selection = editor.selectedRange()
         let marked = editor.markedRange()
-        #expect(!session.canToggleLMode)
-        #expect(!session.canToggleZenMode)
-        session.toggleLMode()
-        session.toggleZenMode()
-        #expect(session.isLMode == startsEnabled)
-        #expect(session.isZenMode == startsEnabled)
+        #expect(!session.canToggleSidePane)
+        session.setWorkspaceDisplayMode(otherMode)
+        #expect(session.workspaceDisplayMode == mode)
         #expect(window.firstResponder === editor)
         #expect(editor.selectedRange() == selection)
         #expect(editor.markedRange() == marked)
 
         if blocker == .nativeComposition { editor.unmarkText() }
         window.simulatedSheet = nil
-        try #require(session.isLMode == startsEnabled && session.isZenMode == startsEnabled)
-        #expect(session.canToggleLMode && session.canToggleZenMode)
-        session.toggleLMode()
-        session.toggleZenMode()
-        #expect(session.isLMode == !startsEnabled && session.isZenMode == !startsEnabled)
+        #expect(session.canToggleSidePane)
+        session.setWorkspaceDisplayMode(otherMode)
+        #expect(session.workspaceDisplayMode == otherMode)
         #expect(session.tabs.selectedID == id)
         #expect(session.tabs.recoveryDrafts == drafts)
     }
 
-    @Test func changingAppearancePreservesDraftsRevisionsRecoveryAndOtherPresentationModes() async throws {
+    @Test func changingAppearancePreservesDraftsRevisionsRecovery() async throws {
         let probe = AppearanceRecoveryProbe()
         let recovery = RecoveryCheckpointQueue(backend: .init(
             checkpoint: { await probe.recordCheckpoint($0) },
@@ -202,9 +195,6 @@ struct WorkspaceAppearanceTests {
         try #require(selectedID != firstID)
         let selectedSource = "# か\u{3099}\r\n\r\n本文 *強調* 👩‍💻"
         session.applyCommittedSource(selectedSource, to: selectedID)
-        session.toggleLMode()
-        session.toggleZenMode()
-        try #require(session.isLMode && session.isZenMode)
         let drafts = session.tabs.recoveryDrafts
         let revisions = session.tabs.tabs.map(\.document.revision)
         let sources = [Data(firstSource.utf8), Data(selectedSource.utf8)]
@@ -215,8 +205,6 @@ struct WorkspaceAppearanceTests {
         for mode in [WorkspaceSession.Appearance.dark, .light, .system] {
             session.setAppearance(mode)
             #expect(session.appearance == mode)
-            #expect(session.isLMode)
-            #expect(session.isZenMode)
             #expect(session.tabs.selectedID == selectedID)
             #expect(session.tabs.tabs.map(\.id) == [firstID, selectedID])
             #expect(session.tabs.tabs.map(\.document.revision) == revisions)

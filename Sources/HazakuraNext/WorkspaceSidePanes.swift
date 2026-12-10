@@ -17,11 +17,11 @@ struct WorkspacePaneLayout {
     private let documentsMaximum: CGFloat
     private let previewMaximum: CGFloat
 
-    init(width: CGFloat, isFocused: Bool, showsDocuments: Bool = true, showsPreview: Bool = true,
+    init(width: CGFloat, showsDocuments: Bool = true, showsPreview: Bool = true,
          isPreviewOnly: Bool = false, preferredWidths: [WorkspaceSession.SidePane: CGFloat] = [:]) {
         let width = width.isFinite ? max(0, width) : 0
-        let showsDocuments = !isFocused && showsDocuments && width >= Self.twoPaneMinimumWidth
-        if isPreviewOnly && !isFocused {
+        let showsDocuments = showsDocuments && width >= Self.twoPaneMinimumWidth
+        if isPreviewOnly {
             let documents = showsDocuments
                 ? Self.clamp(preferredWidths[.documents] ?? min(256, width * 0.20), to: Self.documentsBounds) : 0
             let dividerSpace = showsDocuments ? Self.dividerWidth : 0
@@ -39,7 +39,7 @@ struct WorkspacePaneLayout {
         // Give the document list priority when both panes are requested. If it
         // is closed, the preview can use the same space as a single side pane.
         let previewMinimum = showsDocuments ? Self.threePaneMinimumWidth : Self.twoPaneMinimumWidth
-        canShowPreview = !isFocused && width >= previewMinimum
+        canShowPreview = width >= previewMinimum
         let showsPreview = canShowPreview && showsPreview
         let documents = showsDocuments
             ? Self.clamp(preferredWidths[.documents] ?? min(256, width * 0.20), to: Self.documentsBounds) : 0

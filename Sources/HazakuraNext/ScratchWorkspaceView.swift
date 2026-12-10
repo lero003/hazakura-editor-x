@@ -96,20 +96,14 @@ struct ScratchWorkspaceView: View {
         let compareID = session.comparisonRequestID
         let tabComparisonID = session.tabComparisonRequestID
         return VStack(alignment: .leading, spacing: 0) {
-            if session.isZenMode {
-                focusedTabBar
-            } else {
-                primaryChrome
-                if showsAssistGuide, let assist = session.localAssistController {
-                    localAssistGuide(assist)
-                }
+            primaryChrome
+            if showsAssistGuide, let assist = session.localAssistController {
+                localAssistGuide(assist)
             }
             GeometryReader { geometry in
                 let layout = session.workspacePaneLayout(width: geometry.size.width)
                 VStack(spacing: 0) {
-                    if !session.isZenMode {
-                        tabBar(showsTabs: true)
-                    }
+                    tabBar
                     let showsInlineDiff = session.comparisonReport != nil || session.tabComparisonReport != nil
                     HStack(spacing: 0) {
                         if let width = layout.sidebarWidth {
@@ -230,9 +224,7 @@ struct ScratchWorkspaceView: View {
                 }
             }
             transientNoticeBar
-            if !session.isZenMode {
-                statusBar
-            }
+            statusBar
         }
         .frame(minWidth: 720, minHeight: 480)
         .background {
@@ -1559,7 +1551,6 @@ struct ScratchWorkspaceView: View {
                     if let assist = session.localAssistController {
                         localAssistButton(assist)
                     }
-                    lModeToggleButton
                     primaryActions
                 }
             }
@@ -1691,42 +1682,6 @@ struct ScratchWorkspaceView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? [.isSelected] : [])
         .help(help)
-    }
-
-    private var lModeToggleButton: some View {
-        let language = session.savedMenuLanguage
-        let active = session.isLMode
-        let showsText = (workspaceWidth ?? 1200) >= 1040
-        let label = language.title("えるモード", "L Mode", "えるもーど")
-        return Button {
-            session.toggleLMode()
-        } label: {
-            HStack(spacing: 4) {
-                Text(verbatim: "L")
-                    .font(.system(size: 13.5, weight: .bold, design: .serif))
-                if showsText {
-                    Text(language.title("モード", "Mode", "もーど"))
-                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                }
-            }
-            .foregroundStyle(active ? theme.accentStrong : theme.mutedText)
-            .padding(.horizontal, showsText ? 9 : 8)
-            .frame(height: 28)
-            .background(active ? theme.accentSoft : theme.surface.opacity(0.65), in: .capsule)
-            .overlay {
-                Capsule()
-                    .strokeBorder(active ? theme.accent.opacity(0.45) : theme.border, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .workspaceControlDisabled(!session.canToggleLMode || !session.canOfferTabBarActions)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(active ? [.isSelected] : [])
-        .help(language.title("えるモード（⌘⇧L）— 原稿の左右に余白を取り、読み書きに適した表示に切り替えます",
-                             "L Mode (⌘⇧L) — Adds generous margins and reading typography for focused writing.",
-                             "えるもーど（⌘⇧L）— げんこうのさゆうによはくをとり、よみかきしやすいひょうじにします。"))
     }
 
     private func localAssistButton(_ assist: WorkspaceAssistController) -> some View {
@@ -2275,9 +2230,9 @@ struct ScratchWorkspaceView: View {
         guard statusCountResult?.id != id else { return }
         do {
             try await Task.sleep(for: .milliseconds(150))
-            guard !session.isZenMode, let tab = selectedTab, StatusCountID(tab) == id else { return }
+            guard let tab = selectedTab, StatusCountID(tab) == id else { return }
             let summary = try await Self.collectStatusCounts(tab.document.source)
-            guard !Task.isCancelled, !session.isZenMode, selectedTab.map(StatusCountID.init) == id else { return }
+            guard !Task.isCancelled, selectedTab.map(StatusCountID.init) == id else { return }
             statusCountResult = (id, summary)
         } catch {
             // Sleep and collection only throw on cancellation.
@@ -2514,13 +2469,9 @@ struct ScratchWorkspaceView: View {
         ScrollingTabStrip(session: session, accent: theme.accent, tabButton: tabButton(for:), newTabButton: newTabButton)
     }
 
-    private func tabBar(showsTabs: Bool) -> some View {
+    private var tabBar: some View {
         HStack(spacing: 6) {
-            if showsTabs {
-                scrollingTabStrip
-            } else {
-                Spacer(minLength: 0)
-            }
+            scrollingTabStrip
 
             if session.tabs.selectedTab?.isReadOnly == true {
                 HazakuraIconButton(systemImage: "doc.on.doc", label: session.savedMenuLanguage.interfaceText("編集用コピーを開く"),
@@ -2597,26 +2548,6 @@ struct ScratchWorkspaceView: View {
                 session.requestMarkdownPreview()
             }
             .workspaceControlDisabled(!session.canPreviewMarkdown)
-            Button {
-                session.toggleLMode()
-            } label: {
-                if session.isLMode {
-                    Label(session.savedMenuLanguage.title("えるモード", "L Mode", "えるもーど"), systemImage: "checkmark")
-                } else {
-                    Text(session.savedMenuLanguage.title("えるモード", "L Mode", "えるもーど"))
-                }
-            }
-            .workspaceControlDisabled(!session.canToggleLMode)
-            Button {
-                session.toggleZenMode()
-            } label: {
-                if session.isZenMode {
-                    Label(session.savedMenuLanguage.title("集中表示", "Focus View", "しゅうちゅうひょうじ"), systemImage: "checkmark")
-                } else {
-                    Text(session.savedMenuLanguage.title("集中表示", "Focus View", "しゅうちゅうひょうじ"))
-                }
-            }
-            .workspaceControlDisabled(!session.canToggleZenMode)
             if selectedTab != nil || session.canSaveCopy {
                 Divider()
                 if let tab = selectedTab {
@@ -2684,45 +2615,6 @@ struct ScratchWorkspaceView: View {
         }
     }
 
-    private var focusedTabBar: some View {
-        HStack(spacing: 9) {
-            if let tab = selectedTab {
-                let language = session.savedMenuLanguage
-                let title = session.tabDisplayTitle(for: tab, in: language)
-                Text(verbatim: title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityLabel(Text(verbatim: WorkspaceSession.tabAccessibilityLabel(for: tab, title: title, in: language)))
-                    .help(title)
-                if tab.isReadOnly {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(theme.faintText)
-                        .accessibilityHidden(true)
-                }
-            } else {
-                Text(session.savedMenuLanguage.interfaceText("タブがありません"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.mutedText)
-            }
-            Spacer(minLength: 8)
-            textSizeMenu
-            HazakuraToolbarButton(title: session.savedMenuLanguage.interfaceText("集中表示を終了"), systemImage: "arrow.down.right.and.arrow.up.left",
-                                  isDisabled: !session.canOfferTabBarActions) {
-                guard session.isZenMode else { return }
-                session.toggleZenMode()
-            }
-        }
-        .padding(.leading, 92)
-        .padding(.trailing, 16)
-        .frame(height: 44)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.border).frame(height: 1)
-        }
-    }
-
     private enum ReadyNativeEdit {
         case sourceReplacement(UUID)
         case savedHistoryRestore(UUID)
@@ -2748,7 +2640,6 @@ struct ScratchWorkspaceView: View {
         let restoreID = session.readySavedHistoryRestoreID
         let nativeEdit = replacementID.map(ReadyNativeEdit.sourceReplacement) ?? restoreID.map(ReadyNativeEdit.savedHistoryRestore)
         let revealID = session.readySourceRevealID
-        let isFocusLayout = session.isLMode || session.isZenMode
         return ZStack {
             ForEach(session.editorTabs) { tab in
                 let id = tab.id
@@ -2760,7 +2651,6 @@ struct ScratchWorkspaceView: View {
                     documentID: id,
                     isActive: isSelected && session.markdownPreview == nil && !session.isPreviewOnly && session.comparisonReport == nil && session.tabComparisonReport == nil,
                     isReadOnly: tab.isReadOnly,
-                    isFocusLayout: isFocusLayout,
                     textSize: CGFloat(WorkspaceTextSizeControl.clamped(editorTextSize)),
                     canEdit: { session.canEditSource },
                     onCompositionChange: { session.tabs.setComposing($0, in: id) },
@@ -2783,8 +2673,6 @@ struct ScratchWorkspaceView: View {
                     invisibles: session.writingOptions.invisibleCharacters,
                     spelling: session.writingOptions.spelling,
                     tabWidth: session.writingOptions.tabWidth,
-                    focusSize: session.writingOptions.focusSize,
-                    typewriter: session.writingOptions.typewriter,
                     syntaxHighlighting: session.writingOptions.syntaxHighlighting && isMarkdown,
                     smartEditing: session.writingOptions.smartEditing && isMarkdown,
                     ink: NSColor(theme.text),

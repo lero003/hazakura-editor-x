@@ -122,9 +122,6 @@ struct WritingOptions: Codable, Equatable {
     var invisibleCharacters = false
     var spelling = false
     var tabWidth = 2
-    var focusSize = 18.0
-    var typewriter = false
-    var lMode = false
     var materialStrength = MaterialStrength.normal
     var automaticBackups = false
     var assistDiffExpanded = true

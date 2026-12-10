@@ -48,10 +48,10 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
                 ]
             case .localData:
                 return english ? [
-                    "The GitHub edition stores preferences, workspace bookmarks, recovery drafts and version history in its own app container. To continue a draft from an older app, save it there as a file and open it here.",
+                    "The GitHub edition stores preferences, workspace bookmarks, recovery drafts and version history in its own app container. To continue a draft from another app, save it there as a file and open it here.",
                     "Use File → Restore Unsaved Drafts to review and open a recovery draft. Use Saved Version History to compare and manage saved versions. Recovery text and history are stored locally without app-level encryption."
                 ] : [
-                    "GitHub版は、設定、ワークスペースのブックマーク、復旧用の下書き、保存版履歴を専用のアプリコンテナに保管します。旧版の下書きは旧版でファイルに保存してから、このアプリで開いてください。",
+                    "GitHub版は、設定、ワークスペースのブックマーク、復旧用の下書き、保存版履歴を専用のアプリコンテナに保管します。別のアプリで書いた下書きは、そのアプリでファイルに保存してから、このアプリで開いてください。",
                     "下書きは「ファイル」→「未保存の原稿を復元…」で確認して開けます。保存版は「保存版履歴」で比較・管理できます。復旧用の本文と履歴には、アプリ独自の暗号化を施していません。"
                 ]
             default: break
@@ -61,11 +61,11 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
         case .guide:
             english ? [
                 "Choose Open to edit Markdown or text, or view a PNG, JPEG, GIF, or WebP image. Animated images show their first frame. Choose a workspace folder to browse its files in the left pane. Click × on a tab to close that manuscript.",
-                "Use Preview to read beside your source, or the book button to read one page at a time. Escape returns to editing. The text-size button above the panes adjusts each surface independently.",
+                "Choose Split to see your source beside the preview. To read one page at a time, choose Open in Reader from More Actions. Escape returns to editing. The text-size button above the panes adjusts each surface independently.",
                 "Save writes to the original after checking its identity and version. If the original changed, compare it or save a separate copy. Saved Version History lets you compare a recorded version before restoring it."
             ] : [
                 "「開く」からMarkdownやテキストを編集したり、PNG・JPEG・GIF・WebPを表示したりできます。アニメーション画像は先頭の1コマを表示します。フォルダを選ぶと、左ペインから中の原稿を開けます。タブの×でその原稿を閉じます。",
-                "「プレビュー併記」で本文と仕上がりを並べます。本のボタンを押すとページで読めます。Escで編集に戻ります。ペインの上の文字サイズボタンで、本文・プレビュー・一覧の文字を個別に調整できます。",
+                "「併記」で本文と仕上がりを並べます。「その他の操作」→「読書表示で開く」を選ぶとページ単位で読めます。Escで編集に戻ります。ペインの上の文字サイズボタンで、本文・プレビュー・一覧の文字を個別に調整できます。",
                 "「保存」は原本とその版を確認して書き込みます。原本が外部で変わったときは、差分を確認するか別名で保存してください。「保存版履歴」では過去の本文と見比べてから編集に戻せます。"
             ]
         case .shortcuts:
@@ -97,12 +97,12 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
             english ? [
                 "Selecting a file or folder grants access through macOS. Editing changes the draft. Save commits it to disk. After an interruption, choose File → Restore Unsaved Drafts to check the saved text and reopen it in a new tab.",
                 "If you enable automatic backups, changes to the active original-backed manuscript are recorded locally every 30 seconds, up to 30 versions per manuscript within the shared storage limit. Use Saved Version History to compare and restore.",
-                "Appearance, reading order and recovery use second-generation storage. Opening a first-generation manuscript works through the file picker. Local settings and recovery records from the older app are not imported.",
+                "Hazakura Editor X stores settings, chapter order and recovery drafts on this Mac. To continue writing a manuscript from another app, save it there as Markdown or text, then open the file in X.",
                 "Workspace PNG and JPEG images can appear in preview. External files and HTTPS images have separate permissions in Settings. Supported images can be embedded when exporting. Copy Full Path and Copy Diagnostics use the macOS clipboard only when you choose them."
             ] : [
                 "ファイルやフォルダはmacOSの選択画面で指定します。編集した本文は下書きになり、「保存」で原本に書き込みます。作業が中断したときは「ファイル」→「未保存の原稿を復元…」で退避した本文を確認して別タブに開けます。",
                 "自動バックアップをオンにすると、選択中の原本付き原稿の変更を30秒ごとに端末に記録します。保存枠全体の上限の範囲で1原稿につき最大30版です。「保存版履歴」から比較して復元できます。",
-                "設定、章順、復旧には第二世代専用の保存領域を使います。第一世代で作成した原稿はファイルの選択画面から開けます。第一世代の設定や復旧記録は引き継ぎません。",
+                "設定、章順、復旧用の下書きはこのMacのX専用の領域に保存します。別のアプリで書いた原稿は、そのアプリでMarkdownまたはテキストとして保存してからXで開いてください。",
                 "ワークスペース内のPNG・JPEGをプレビューできます。外部フォルダとHTTPS画像の許可は「設定」で個別に変更できます。対応する画像は書き出すファイルに同梱できます。フルパスと診断情報は「コピー」を選んだときにクリップボードへ送ります。"
             ]
         case .acknowledgements:
@@ -125,7 +125,6 @@ struct EditorSupportSnapshot: Encodable {
     var isDirectRelease: Bool { lane == "direct" }
     let macOS: String
     let wrapsLines: Bool
-    let lMode: Bool
     let livePreview: Bool
     let automaticBackups: Bool
     let allowsHTTPSImages: Bool
@@ -140,7 +139,6 @@ struct EditorSupportSnapshot: Encodable {
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
         macOS = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
-        lMode = options.lMode
         wrapsLines = options.wraps
         livePreview = options.livePreview
         automaticBackups = options.automaticBackups

@@ -39,8 +39,6 @@
 "本文" = "Editor";
 "プレビュー" = "Preview";
 "ワークスペース" = "Workspace";
-"えるモード" = "L Mode";
-"えるモードで入力行を中央に保つ" = "Center the current line in L Mode";
 "表示" = "Display";
 "背景の透過" = "Background transparency";
 "オフ" = "Off";
@@ -81,7 +79,6 @@
 "読み取り専用 — 比較時のディスク版" = "Read-only — disk version at comparison";
 "読み取り専用 — 開いた時点の原文" = "Read-only — text as opened";
 "EPUB / PDF / HTML を書き出す" = "Export EPUB, PDF or HTML";
-"集中表示を終了" = "Exit Focus View";
 "画像を選んで表示…" = "Choose an Image…";
 "画像を読み込めませんでした。" = "The image could not be loaded.";
 "この版は復旧用に退避済み" = "Recovery copy available";

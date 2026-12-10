@@ -181,7 +181,7 @@ struct HazakuraNextApp {
         } catch DraftRecoveryStore.StoreError.lockContended {
             rejectCandidateLaunch("復旧領域を使用中です。すでに開いているHazakura Editor Xを確認してから、もう一度起動してください。")
         } catch {
-            rejectCandidateLaunch("第二世代の復旧領域を利用できません。アプリを開き直してください。解決しない場合は、このメッセージを添えてサポートへご連絡ください。")
+            rejectCandidateLaunch("Hazakura Editor X の復旧領域を利用できません。アプリを開き直してください。解決しない場合は、このメッセージを添えてサポートへご連絡ください。")
         }
     }
 

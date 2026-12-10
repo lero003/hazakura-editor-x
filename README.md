@@ -10,7 +10,7 @@ Hazakura Editor X は、SwiftUI・AppKit・TextKit 2 で開発する独立した
 
 Apple シリコン搭載 Mac、macOS 26 以降が対象です。配布先はこの製品の [GitHub Releases](https://github.com/lero003/hazakura-editor-x/releases) です。X の公開開始バージョンは未定です。
 
-[Tauri 版の Hazakura Editor](https://github.com/lero003/hazakura-editor) と併用できます。保存済みの Markdown・テキストはそのまま選んで開けます。未保存の下書きは、作成したアプリでファイルに保存してから X で開いてください。設定・フォルダへのアクセス許可・復旧記録はアプリごとに管理します。
+既存の Markdown・テキストは、ファイルを選んで開けます。別のアプリで編集中の原稿は、そのアプリで保存してから X で開いてください。
 
 ## 開発と配布
 

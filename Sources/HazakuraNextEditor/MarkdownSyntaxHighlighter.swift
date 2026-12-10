@@ -4,8 +4,8 @@ import HazakuraNextCore
 /// Applies lightweight, font-invariant Markdown syntax highlighting via TextKit 2
 /// `renderingAttributes` so source bytes, Undo history, and IME composition stay untouched.
 @MainActor
-final class FocusHeadingMarkers {
-    private static let ownedMarker = NSAttributedString.Key("HazakuraNext.FocusHeadingMarker")
+final class MarkdownSyntaxHighlighter {
+    private static let ownedMarker = NSAttributedString.Key("HazakuraNext.SyntaxHighlight")
 
     enum HighlightRole: Sendable {
         case muted

@@ -180,8 +180,7 @@ struct WorkspaceOriginalComparisonTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func hidingThePaneDiscardsTheComparisonEvenWhenReopened(_ focused: Bool) async throws {
+    @Test func hidingThePaneDiscardsTheComparisonEvenWhenReopened() async throws {
         try await withOriginal { url, baseline, session, documentID in
             let offered = try #require(session.markdownPreviewRevision)
             let drafts = session.tabs.recoveryDrafts
@@ -190,10 +189,10 @@ struct WorkspaceOriginalComparisonTests {
             await session.readOriginalComparison(id) { _ in baseline }
             try #require(session.paneComparisonReport?.id == id)
 
-            if focused { session.toggleZenMode() } else { session.toggleSidePane(.preview) }
+            session.toggleSidePane(.preview)
             try #require(session.workspacePaneLayout(width: 900).previewWidth == nil)
             #expect(session.paneComparisonReport == nil)
-            if focused { session.toggleZenMode() } else { session.toggleSidePane(.preview) }
+            session.toggleSidePane(.preview)
             #expect(session.paneComparisonReport == nil)
             // Explicit hide/reopen must retire the old controls even before a layout callback.
             #expect(!session.canOfferPaneOriginalComparison(for: offered))
@@ -212,7 +211,7 @@ struct WorkspaceOriginalComparisonTests {
             let drafts = session.tabs.recoveryDrafts
 
             session.workspacePreviewLayoutChanged(width: 799)
-            try #require(session.showsSidePane(.preview) && !session.isZenMode)
+            try #require(session.showsSidePane(.preview))
             #expect(!session.canOfferMarkdownPaneAction(for: offered))
             #expect(session.captureManualMarkdownPanePreview(for: offered) == nil)
             #expect(session.captureLiveMarkdownPreview(for: offered) == nil)
@@ -314,12 +313,11 @@ struct WorkspaceOriginalComparisonTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func unavailablePaneComparisonDoesNotReserveThePicker(_ focused: Bool) async throws {
+    @Test func unavailablePaneComparisonDoesNotReserveThePicker() async throws {
         try await withOriginal { _, _, session, documentID in
             let offered = try #require(session.markdownPreviewRevision)
             try #require(session.canOfferPaneOriginalComparison(for: offered))
-            if focused { session.toggleZenMode() } else { session.toggleSidePane(.preview) }
+            session.toggleSidePane(.preview)
             try #require(session.workspacePaneLayout(width: 900).previewWidth == nil)
             let drafts = session.tabs.recoveryDrafts
             #expect(!session.canOfferPaneOriginalComparison(for: offered))

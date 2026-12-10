@@ -101,7 +101,7 @@ struct WorkspaceTabNavigationTests {
         #expect(labels == references.map { "note.txt (Tab \($0.number)), Read-only" })
     }
 
-    @Test func cyclesInBothDirectionsWithoutChangingDraftsEvenInZenMode() throws {
+    @Test func cyclesInBothDirectionsWithoutChangingDrafts() throws {
         let session = WorkspaceSession(source: "# 原稿")
         let first = try #require(session.tabs.selectedID)
         session.applyCommittedSource("か\u{3099}\r\n🌸", to: first)
@@ -114,8 +114,6 @@ struct WorkspaceTabNavigationTests {
         let drafts = session.tabs.recoveryDrafts
         let revisions = session.tabs.tabs.map(\.document.revision)
         let sources = session.tabs.tabs.map { Data($0.document.source.utf8) }
-        session.toggleZenMode()
-        try #require(session.isZenMode)
 
         for id in ids {
             #expect(session.canCycleTabs)
@@ -126,7 +124,6 @@ struct WorkspaceTabNavigationTests {
             session.cycleTab(.previous)
             #expect(session.tabs.selectedID == id)
         }
-        #expect(session.isZenMode)
         #expect(session.tabs.tabs.map(\.id) == ids)
         #expect(session.tabs.tabs.map(\.document.revision) == revisions)
         #expect(session.tabs.tabs.map { Data($0.document.source.utf8) } == sources)
@@ -896,7 +893,6 @@ struct WorkspaceTabNavigationTests {
         let drafts = session.tabs.recoveryDrafts
         session.newTab()
         try #require(session.tabs.tabs.count == 2)
-        session.toggleZenMode()
         #expect(session.canRequestTabClose)
         #expect(session.prepareTabClose() == nil)
         #expect(session.pendingDiscard == nil)
@@ -904,7 +900,6 @@ struct WorkspaceTabNavigationTests {
         #expect(session.tabs.selectedID == first)
         #expect(session.tabs.recoveryDrafts == drafts)
         #expect(delegate.window === window)
-        #expect(session.isZenMode)
     }
 
     @Test func explicitEncodingCommandsAreSeparateFromOrdinaryOpenAndCannotTargetAnOffscreenWindow() throws {

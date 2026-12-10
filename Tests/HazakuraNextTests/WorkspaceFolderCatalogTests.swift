@@ -2910,8 +2910,7 @@ struct WorkspaceFolderCatalogTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func sidebarCreationRejectsOldControlsEvenWhenLayoutNotificationsAreCoalesced(_ useZen: Bool) async throws {
+    @Test func sidebarCreationRejectsOldControlsEvenWhenLayoutNotificationsAreCoalesced() async throws {
         let session = WorkspaceSession(source: "原稿")
         session.workspaceDocumentsLayoutChanged(width: 900)
         let oldPresentation = try #require(session.workspaceDocumentsPresentationID)
@@ -2920,15 +2919,9 @@ struct WorkspaceFolderCatalogTests {
         let catalog = try await fixtureCatalog()
         await session.readFolderCatalog(reportID) { catalog }
 
-        if useZen {
-            session.toggleZenMode()
-            #expect(session.isZenMode)
-            session.toggleZenMode()
-        } else {
-            session.toggleSidePane(.documents)
-            #expect(!session.showsSidePane(.documents))
-            session.toggleSidePane(.documents)
-        }
+        session.toggleSidePane(.documents)
+        #expect(!session.showsSidePane(.documents))
+        session.toggleSidePane(.documents)
         #expect(!session.requestSidebarMarkdownCreation(reportID: reportID, presentationID: oldPresentation, name: "新規.md"))
         let visiblePresentation = try #require(session.workspaceDocumentsPresentationID)
         try #require(session.requestSidebarMarkdownCreation(reportID: reportID, presentationID: visiblePresentation, name: "新規.md"))

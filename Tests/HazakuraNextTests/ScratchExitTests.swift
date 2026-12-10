@@ -390,7 +390,6 @@ struct ScratchExitTests {
         #expect(session.exportRequest == nil)
         #expect(session.lineJumpRequest == nil)
         #expect(session.sourceSearchRequest == nil)
-        #expect(session.isLMode == false)
 
         let pane = WorkspaceSession.SidePane.preview
         let paneToggle = NSSelectorFromString("toggleSidePane:")

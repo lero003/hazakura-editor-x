@@ -11,11 +11,16 @@ struct AppearanceSettingsTests {
         var options = WritingOptions()
         options.automaticBackups = true
         options.tabWidth = 8
-        let oldData = try JSONEncoder().encode(options)
-        let keys = try #require(JSONSerialization.jsonObject(with: oldData) as? [String: Any])
+        let data = try JSONEncoder().encode(options)
+        var keys = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(keys["gemmaEnabled"] == nil)
+        keys["lMode"] = true
+        keys["focusSize"] = 24
+        keys["typewriter"] = true
+        let oldData = try JSONSerialization.data(withJSONObject: keys)
         let decoded = try JSONDecoder().decode(WritingOptions.self, from: oldData)
-        #expect(decoded.automaticBackups && decoded.tabWidth == 8 && decoded.localAssistEnabled && !decoded.coreAIEnabled)
+        #expect(decoded == options)
+        #expect(decoded.localAssistEnabled && !decoded.coreAIEnabled)
     }
 
     @Test func openManuscriptDisclosurePersistsWithoutClosingTabs() throws {

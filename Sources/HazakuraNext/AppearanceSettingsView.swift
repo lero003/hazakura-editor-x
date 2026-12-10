@@ -226,19 +226,6 @@ struct AppearanceSettingsView: View {
                 }
             }
 
-            settingsCard(title: menuLanguage.title("えるモード", "L Mode", "えるもーど")) {
-                toggleRow(menuLanguage.title("えるモード", "L Mode", "えるもーど"), isOn: $writing.lMode)
-                sizeRow(menuLanguage.title("文字サイズ", "Text Size", "もじさいず"), points: $writing.focusSize)
-                toggleRow(
-                    menuLanguage.title("えるモードで入力行を中央に保つ", "Keep active line centered in L Mode",
-                                       "えるもーどで にゅうりょくぎょうを ちゅうおうに たもつ"),
-                    isOn: $writing.typewriter
-                )
-                settingsNote(menuLanguage.title("原稿の左右に余白を取り、少し大きめの読み書き書体に切り替えます。Markdownや保存内容は変更しません。",
-                                                "Adds generous horizontal margins and reading typography without changing your Markdown or saved file.",
-                                                "げんこうのさゆうによはくをとり、よみかきしやすいしょたいにきりかえます。Markdownやほぞんないようはかえません。"))
-            }
-
             settingsCard(title: ui("プレビュー")) {
                 toggleRow(ui("このウィンドウにプレビューを表示"), isOn: $showsCurrentPreview)
                 toggleRow(ui("プレビューを自動更新"), isOn: $writing.livePreview)

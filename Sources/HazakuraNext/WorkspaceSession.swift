@@ -987,8 +987,6 @@ final class WorkspaceSession {
     }
 
     private(set) var writingOptions: WritingOptions
-    var isLMode: Bool { writingOptions.lMode }
-    private(set) var isZenMode = false
     private(set) var isPreviewOnly = false
     private var hiddenSidePanes: Set<SidePane>
     private var preferredSidePaneWidths: [SidePane: CGFloat] = [:]
@@ -1705,27 +1703,6 @@ final class WorkspaceSession {
         guard assistReviewSample?.id == id else { return }
         assistReviewSample = nil
     }
-    var canToggleLMode: Bool { canStartPresentationAction && tabs.selectedID != nil }
-
-    func toggleLMode() {
-        guard canToggleLMode else { return }
-        writingOptions.lMode.toggle()
-        appearanceStore?.saveWritingOptions(writingOptions)
-    }
-
-    var canToggleZenMode: Bool {
-        canStartPresentationAction && (isZenMode || tabs.selectedID != nil)
-    }
-
-    func toggleZenMode() {
-        guard canToggleZenMode else { return }
-        isZenMode.toggle()
-        if isZenMode {
-            isPreviewOnly = false
-            retireDocumentsPanePresentation()
-            retireMarkdownPanePresentation()
-        }
-    }
 
     enum WorkspaceDisplayMode: Int, CaseIterable {
         case editorOnly, split, previewOnly
@@ -1776,7 +1753,7 @@ final class WorkspaceSession {
         }
     }
 
-    var canToggleSidePane: Bool { !isZenMode && canStartPresentationAction }
+    var canToggleSidePane: Bool { canStartPresentationAction }
 
     func showsSidePane(_ pane: SidePane) -> Bool { !hiddenSidePanes.contains(pane) }
 
@@ -1825,11 +1802,11 @@ final class WorkspaceSession {
     }
 
     private func isCurrentDocumentsPresentation(_ id: UUID) -> Bool {
-        !isZenMode && showsSidePane(.documents) && workspaceDocumentsPresentationID == id
+        showsSidePane(.documents) && workspaceDocumentsPresentationID == id
     }
 
     func workspacePaneLayout(width: CGFloat) -> WorkspacePaneLayout {
-        WorkspacePaneLayout(width: width, isFocused: isZenMode,
+        WorkspacePaneLayout(width: width,
                             showsDocuments: showsSidePane(.documents), showsPreview: showsSidePane(.preview),
                             isPreviewOnly: isPreviewOnly,
                             preferredWidths: preferredSidePaneWidths)
@@ -1964,7 +1941,6 @@ final class WorkspaceSession {
         if var writing {
             writing = writing.forDistribution(isDirectRelease: isDirectRelease)
             writing.tabWidth = [2, 4, 8].contains(writing.tabWidth) ? writing.tabWidth : 2
-            writing.focusSize = WorkspaceTextSizeControl.clamped(writing.focusSize)
             if writing.allowExternalFiles != writingOptions.allowExternalFiles || writing.allowHTTPSImages != writingOptions.allowHTTPSImages {
                 manuscriptImages.reset()
             }
@@ -1972,7 +1948,7 @@ final class WorkspaceSession {
             writingOptions = writing
             appearanceStore.saveWritingOptions(writing)
         }
-        if let showsCurrentPreview, !isZenMode, showsSidePane(.preview) != showsCurrentPreview {
+        if let showsCurrentPreview, showsSidePane(.preview) != showsCurrentPreview {
             toggleVisiblePane(.preview)
         }
         dismissAppearanceSettings(id)
@@ -2282,7 +2258,7 @@ final class WorkspaceSession {
     }
 
     var markdownPreviewRevision: MarkdownPreviewRevision? {
-        guard !isZenMode, (showsSidePane(.preview) || isPreviewOnly), let presentationID = workspacePreviewPresentationID,
+        guard showsSidePane(.preview) || isPreviewOnly, let presentationID = workspacePreviewPresentationID,
               let selected = tabs.selectedTab else { return nil }
         return MarkdownPreviewRevision(presentationID: presentationID, documentID: selected.id,
                                        revision: selected.document.revision)
@@ -3789,7 +3765,7 @@ final class WorkspaceSession {
 
     var remembersWorkspace: Bool { recentWorkspaceStore != nil }
     var canRequestRecentWorkspace: Bool {
-        recentWorkspace != nil && canRequestFolderCatalog && !isZenMode && !hasUnconfirmedAssistEdit
+        recentWorkspace != nil && canRequestFolderCatalog && !hasUnconfirmedAssistEdit
     }
 
     func requestRecentWorkspace() {
