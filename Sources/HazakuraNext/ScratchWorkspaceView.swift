@@ -1749,6 +1749,10 @@ struct ScratchWorkspaceView: View {
                 .frame(width: 1, height: 14)
                 .padding(.horizontal, 2)
 
+            HazakuraIconButton(systemImage: "mic", label: session.savedMenuLanguage.title(
+                "音声入力を開始", "Start Dictation", "おんせいにゅうりょくをかいし"), isDisabled: !session.canOfferDictation) {
+                session.startManuscriptDictation()
+            }
             textSizeMenu
             overflowMenu
         }

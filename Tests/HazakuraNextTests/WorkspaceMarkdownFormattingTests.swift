@@ -68,6 +68,46 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(try await store.drafts().isEmpty)
     }
 
+    @Test func dictationReturnsFocusToTheDraftAndDispatchesOnlyTheAvailableSystemItem() throws {
+        let session = WorkspaceSession(source: "前後")
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        let caret = NSRange(location: 1, length: 0)
+        editor.view.setSelectedRange(caret)
+        let menuBar = NSMenu()
+        let edit = NSMenu()
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        menuBar.addItem(editItem)
+        edit.addItem(withTitle: "貼り付け", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let target = DictationReceiver()
+        let item = edit.addItem(withTitle: "Dictée", action: #selector(DictationReceiver.start(_:)), keyEquivalent: "")
+        item.identifier = .init("startDictation:")
+        item.target = target
+        try #require(window.makeFirstResponder(nil))
+        session.startManuscriptDictation(in: menuBar)
+        #expect(window.firstResponder === editor.view && editor.view.selectedRange() == caret)
+        #expect(target.invocations == 1 && !editor.undo.canUndo)
+        editor.view.setMarkedText("さく", selectedRange: NSRange(location: 2, length: 0),
+                                  replacementRange: NSRange(location: NSNotFound, length: 0))
+        session.startManuscriptDictation(in: menuBar)
+        #expect(target.invocations == 1 && editor.view.hasMarkedText())
+        editor.view.unmarkText()
+        edit.removeItem(item)
+        session.startManuscriptDictation(in: menuBar)
+        #expect(session.fileNotice != nil && target.invocations == 1)
+        session.setWorkspaceDisplayMode(.previewOnly)
+        #expect(!session.canOfferDictation)
+    }
+
+    private final class DictationReceiver: NSObject {
+        var invocations = 0
+        @objc func start(_ sender: NSMenuItem) { invocations += 1 }
+    }
+
     @Test func manuscriptCommandsKeepUndoAndReviewMarksSeparateFromSource() throws {
         let session = WorkspaceSession(source: "甲\r\n乙")
         let window = Self.makeWindow()

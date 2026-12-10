@@ -98,6 +98,50 @@ struct WorkspaceMarkdownFormattingMenuTests {
         #expect(session.tabs.selectedTab?.document.source == command.expected)
     }
 
+    @Test func manuscriptMenuSmokeRestoresTheDraftThroughUndoAndKeepsChecksReadOnly() throws {
+        let source = "## 春\n\n\n桜　 花です。今日は春です。花見です。"
+        let delegate = ScratchApplicationDelegate(source: source)
+        let window = MenuWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        _ = delegate.prepareWindow(makeWindow: { window })
+        defer { window.close() }
+        let session = try #require(delegate.session)
+        let id = try #require(session.tabs.selectedID)
+        let coordinator = TextKitEditor(initialText: source, documentID: id, canEdit: { session.canEditSource }) { draft in
+            session.applyCommittedSource(draft, to: id)
+        }.makeCoordinator()
+        let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)
+        window.contentViewController = nil
+        window.contentView = scroll
+        defer {
+            window.contentView = nil
+            withExtendedLifetime(coordinator) {}
+        }
+        let editor = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(editor))
+        let edit = try #require(delegate.makeMainMenu().item(withTitle: "編集")?.submenu)
+        let manuscript = try #require(edit.item(withTitle: "原稿の編集")?.submenu)
+        func invoke(_ item: NSMenuItem?) throws {
+            let command = try #require(item)
+            try #require(delegate.validateMenuItem(command))
+            let action = try #require(command.action)
+            #expect(NSApp.sendAction(action, to: command.target, from: command))
+        }
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        try invoke(manuscript.item(withTitle: "行を複製"))
+        #expect(editor.string.hasPrefix("## 春\n## 春\n"))
+        try invoke(edit.item(withTitle: "取り消す"))
+        #expect(editor.string == source)
+        try invoke(manuscript.item(withTitle: "Markdownメモを整形"))
+        #expect(editor.string == "# 春\n\n桜 花です。今日は春です。花見です。")
+        try invoke(manuscript.item(withTitle: "表記ゆれ・文末を点検"))
+        #expect(session.fileNotice?.contains("1件") == true)
+        try invoke(edit.item(withTitle: "取り消す"))
+        #expect(editor.string == source && session.tabs.selectedTab?.document.source == source)
+        #expect(editor.undoManager?.canUndo == false)
+        try invoke(manuscript.item(withTitle: "タイプライタースクロール"))
+        #expect(session.typewriterScroll)
+    }
+
     private final class MenuWindow: NSWindow {
         var reportsKey = true
         override var isKeyWindow: Bool { reportsKey }

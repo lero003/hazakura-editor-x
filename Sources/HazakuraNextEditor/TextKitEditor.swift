@@ -461,8 +461,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     override func pasteAsPlainText(_ sender: Any?) {
-        guard canStartPaste else { return }
-        super.pasteAsPlainText(sender)
+        _ = pastePlainText(from: .general)
     }
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -471,8 +470,13 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
            let link = MarkdownWritingAssist.linkPaste(url: value, in: string, selection: selectedRange()) {
             return applySmartEdit(link)
         }
+        return pastePlainText(from: pboard)
+    }
+
+    func pastePlainText(from pasteboard: NSPasteboard) -> Bool {
+        guard canStartPaste else { return false }
         pastePreflight = .pending
-        let accepted = super.readSelection(from: pboard, type: type)
+        let accepted = super.readSelection(from: pasteboard, type: .string)
         let outcome = pastePreflight
         pastePreflight = nil
         // Deliver source and warnings outside the native paste transaction.
@@ -1027,6 +1031,17 @@ public struct TextKitEditor: NSViewRepresentable {
             return nil
         }
         return window.contentView.flatMap(capture)
+    }
+
+    /// Keep the insertion point when the toolbar button takes keyboard focus.
+    @MainActor
+    package static func focusForDictation(in window: NSWindow, documentID: UUID) -> Bool {
+        capturePosition(in: window, documentID: documentID) { editor -> Bool? in
+            guard editor.isEditable, !editor.isHiddenOrHasHiddenAncestor,
+                  window.firstResponder === editor || window.makeFirstResponder(editor) else { return false }
+            return hasExplicitEditCaret(in: window, documentID: documentID)
+                || hasReviewedSelection(in: window, documentID: documentID)
+        } ?? false
     }
 
     /// Scrolls and selects a validated range in the matching active editor without claiming first responder.

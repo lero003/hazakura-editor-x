@@ -1876,13 +1876,18 @@ struct TextKitEditorTests {
         let scroll = TextKitEditor.makeScrollView(initialText: "参考資料", coordinator: nil)
         let window = makeWindow(containing: scroll)
         defer { window.contentView = nil }
-        let view = try #require(scroll.documentView as? NSTextView)
+        let view = try #require(scroll.documentView as? MarkdownTextView)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.setString("https://example.org/", forType: .string)
         view.setSelectedRange(NSRange(location: 2, length: 2))
         #expect(view.readSelection(from: pasteboard, type: .string))
         #expect(view.string == "参考[資料](https://example.org/)")
+        view.undoManager?.undo()
+        #expect(view.string == "参考資料" && view.undoManager?.canUndo == false)
+        view.setSelectedRange(NSRange(location: 2, length: 2))
+        #expect(view.pastePlainText(from: pasteboard))
+        #expect(view.string == "参考https://example.org/")
         view.undoManager?.undo()
         #expect(view.string == "参考資料" && view.undoManager?.canUndo == false)
     }

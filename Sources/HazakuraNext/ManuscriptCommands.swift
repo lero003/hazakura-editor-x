@@ -40,6 +40,29 @@ enum ManuscriptCommand: Int, CaseIterable {
 }
 
 extension WorkspaceSession {
+    var canOfferDictation: Bool {
+        canOfferTabBarActions && canEditSource && !hasUnconfirmedAssistEdit && !isPreviewOnly
+            && tabs.selectedTab?.isReadOnly == false
+    }
+
+    func startManuscriptDictation(in menuBar: NSMenu? = NSApp.mainMenu) {
+        guard canOfferDictation, canChangeTab, let window, window.isKeyWindow, window.isVisible,
+              let id = tabs.selectedID, TextKitEditor.focusForDictation(in: window, documentID: id),
+              tabs.selectedID == id, canOfferDictation, canChangeTab else { return }
+        // AppKit installs the localized Dictation item in Edit. Dispatch the OS-provided item,
+        // including its actual target, so the user's configured shortcut and OS language are immaterial.
+        let editMenu = menuBar?.items.compactMap(\.submenu).first {
+            $0.indexOfItem(withTarget: nil, andAction: #selector(NSText.paste(_:))) >= 0
+        }
+        editMenu?.update()
+        if let item = editMenu?.items.first(where: { $0.identifier?.rawValue == "startDictation:" && !$0.isHidden && $0.isEnabled }),
+           let action = item.action, NSApp.sendAction(action, to: item.target, from: item) { return }
+        manuscriptNotice(savedMenuLanguage.title(
+            "macOSの音声入力を呼び出せません。「システム設定」→「キーボード」で音声入力を確認してください。",
+            "Dictation is unavailable. Check Dictation in System Settings → Keyboard.",
+            "おんせいにゅうりょくをよびだせません。Macのきーぼーどせっていをかくにんしてください。"))
+    }
+
     func canRunManuscriptCommand(_ command: ManuscriptCommand) -> Bool {
         if command == .typewriter { return canStartPresentationAction && tabs.selectedID != nil }
         guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit, let window, window.isKeyWindow, window.isVisible,

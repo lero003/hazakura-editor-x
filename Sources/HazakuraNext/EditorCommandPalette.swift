@@ -15,6 +15,8 @@ import SwiftUI
         case "\t", "\u{19}": glyph = "⇥"
         case "\r": glyph = "↩"
         case " ": glyph = "␣"
+        case "\u{F700}": glyph = "↑"
+        case "\u{F701}": glyph = "↓"
         default: glyph = key.uppercased()
         }
         return (mods.contains(.control) ? "⌃" : "") + (mods.contains(.option) ? "⌥" : "") +
