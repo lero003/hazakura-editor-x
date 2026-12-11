@@ -45,6 +45,7 @@ package enum SourceSearch {
 
     package struct Results: Sendable, Equatable {
         package let highlights: Highlights
+        package let hasCompleteHighlights: Bool
         package let matches: [Match]
         package let hasMore: Bool
         // Only collected on request for the displayed matches, never the extra replacement matches.
@@ -95,7 +96,9 @@ package enum SourceSearch {
             return true
         }) else { return nil }
         let listed = matches.count > matchLimit ? Array(matches.prefix(matchLimit)) : matches
-        return Results(highlights: highlights, matches: listed, hasMore: !exhausted || overflow || matches.count > matchLimit,
+        let hasMore = !exhausted || overflow || matches.count > matchLimit
+        return Results(highlights: highlights, hasCompleteHighlights: collectingHighlights || !hasMore,
+                       matches: listed, hasMore: hasMore,
                        displayUTF8Ranges: displayUTF8Ranges, allMatches: exhausted && !overflow ? matches : nil)
     }
 

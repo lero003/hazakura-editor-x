@@ -12,6 +12,7 @@ final class HTMLPreviewFinder {
     private var query = ""
 
     func attach(_ web: WKWebView) {
+        if self.web !== web { found = nil }
         self.web = web
         if !query.isEmpty { find(query) }
     }
@@ -19,8 +20,9 @@ final class HTMLPreviewFinder {
     func find(_ text: String, backwards: Bool = false) {
         let id = UUID()
         request = id
-        query = SourceSearch.canSearch(text) ? text : ""
-        found = nil
+        let next = SourceSearch.canSearch(text) ? text : ""
+        if next.isEmpty || !query.utf8.elementsEqual(next.utf8) { found = nil }
+        query = next
         guard let web else { return }
         let options = WKFindConfiguration()
         options.backwards = backwards

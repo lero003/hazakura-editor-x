@@ -60,6 +60,7 @@ final class WorkspaceSession {
                 paneJump = nil
             }
             if oldValue.selectedID != tabs.selectedID {
+                paneReadingPosition = nil
                 previewWasLastActive = false
                 previewFindID = nil
                 manuscriptCheckID = nil
@@ -127,9 +128,8 @@ final class WorkspaceSession {
                 dismissSourceSearch(request.id)
             }
             if let request = recentSourceMatches?.request, !matchesSourceNavigation(request) {
-                if tabs.selectedID != request.documentID,
-                   tabs.tabs.contains(where: { $0.id == request.documentID && $0.document.revision == request.revision }) {
-                    // Keep the last completed position on its own tab, never the in-flight lookup.
+                if tabs.tabs.contains(where: { $0.id == request.documentID && $0.document.revision == request.revision }) {
+                    // Switching tabs or starting IME composition suspends navigation on this revision.
                     cancelRepeatedSourceLookup()
                 } else {
                     recentSourceMatches = nil
@@ -239,6 +239,9 @@ final class WorkspaceSession {
     @ObservationIgnored var previewWasLastActive = false
     var sourceMarkers: SearchMarkers?
     var previewFindID: UUID?
+    var previewFindFocusID = UUID()
+    var unavailablePaneRevision: MarkdownPreviewRevision?
+    @ObservationIgnored var paneReadingPosition: MarkdownPaneReadingPosition?
     var paneJump: PaneJump?
     @ObservationIgnored var navigationHistory: [UUID: (revision: UInt64, ranges: [NSRange])] = [:]
     var isPreviewOnly = false

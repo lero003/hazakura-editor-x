@@ -33,6 +33,7 @@ struct SearchMarkers: Sendable {
 
 struct SearchMarkerStrip: View {
     let markers: SearchMarkers
+    @Environment(\.hazakuraTheme) private var theme
 
     var body: some View {
         Canvas { context, size in
@@ -44,7 +45,7 @@ struct SearchMarkerStrip: View {
             }
             context.fill(ticks, with: .color(.orange.opacity(0.65)))
             let y = markers.row(for: markers.active, height: height)
-            context.fill(Path(CGRect(x: 0, y: CGFloat(y), width: 9, height: 3)), with: .color(.accentColor))
+            context.fill(Path(CGRect(x: 0, y: CGFloat(y), width: 9, height: 3)), with: .color(theme.accent))
         }
         .frame(width: 9)
         .padding(.trailing, 3)

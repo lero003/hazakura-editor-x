@@ -6,6 +6,27 @@ import Testing
 
 @MainActor
 struct WorkspaceHTMLPreviewTests {
+    @Test func htmlSupportsFindButNeverQueuesAMarkdownParagraphJump() async throws {
+        let resolved = Darwin.realpath(FileManager.default.temporaryDirectory.path, nil)
+        let path = try #require(resolved)
+        defer { free(path) }
+        let file = URL(filePath: String(cString: path), directoryHint: .isDirectory)
+            .appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("<p>本文</p>".utf8).write(to: file)
+        let selected = try await SelectedTextFile.readForEditing(from: file)
+        let session = WorkspaceSession(source: "")
+        _ = try #require(session.openEditableOriginal(selected, access: nil, language: .japanese))
+        session.setWorkspaceDisplayMode(.split)
+        session.workspacePreviewLayoutChanged(width: 1050)
+        #expect(session.selectedDocumentIsHTML && !session.canShowWritingPosition)
+        session.requestWritingPosition()
+        #expect(session.paneJump == nil)
+        session.previewWasLastActive = true
+        session.requestSourceSearch()
+        #expect(session.previewFindID != nil)
+    }
+
     @Test func readmeCrestUsesItsLocalImageAndLayout() async throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -150,6 +171,10 @@ struct WorkspaceHTMLPreviewTests {
             let limit = clock.now.advanced(by: .seconds(5))
             while finder.found == nil, clock.now < limit { try await Task.sleep(for: .milliseconds(20)) }
             #expect(finder.found == expected)
+            if expected {
+                finder.find(query, backwards: true)
+                #expect(finder.found == true)
+            }
         }
         finder.find("")
         #expect(finder.found == nil)

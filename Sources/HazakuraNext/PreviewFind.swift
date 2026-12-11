@@ -19,6 +19,7 @@ struct PreviewFind: Sendable {
     private var targets: [Target] = []
     private(set) var markers = SearchMarkers()
     private(set) var index = 0
+    private(set) var scrollID: UUID?
     var count: Int { targets.count }
     var active: Target? { targets.isEmpty ? nil : targets[index] }
 
@@ -35,6 +36,7 @@ struct PreviewFind: Sendable {
         guard count > 0 else { return }
         index = (index + delta + count) % count
         markers.active = Int(markers.offsets[index])
+        scrollID = UUID()
     }
 
     @concurrent
@@ -104,12 +106,36 @@ struct PreviewFindBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(theme.mutedText).accessibilityHidden(true)
-            TextField(language.title("プレビュー内を検索", "Find in Preview", "ぷれびゅーないをさがす"),
-                      text: $query)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .onSubmit { step(1) }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(theme.mutedText).accessibilityHidden(true)
+                TextField(language.title("プレビュー内を検索", "Find in Preview", "ぷれびゅーないをさがす"),
+                          text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($focused)
+                    .onSubmit { step(1) }
+                if !query.isEmpty {
+                    Button {
+                        guard !session.sourceSearchHasMarkedText else { return }
+                        query = ""
+                        focused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.faintText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(language.title("検索語をクリア", "Clear search", "けんさくごをけす"))
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(theme.paper, in: .rect(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(focused ? theme.accent.opacity(0.8) : theme.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
             if !query.isEmpty {
                 Text(verbatim: status)
                     .monospacedDigit()
@@ -128,7 +154,8 @@ struct PreviewFindBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(theme.chrome)
-        .task {
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.border).frame(height: 1) }
+        .task(id: session.previewFindFocusID) {
             await Task.yield()
             guard !Task.isCancelled else { return }
             focused = true
@@ -156,13 +183,14 @@ struct PreviewFindBar: View {
     }
 
     private func step(_ delta: Int) {
-        guard !session.sourceSearchHasMarkedText else { return }
+        guard canStep, !session.sourceSearchHasMarkedText else { return }
         if let html { html.find(query, backwards: delta < 0) }
         else { result.step(delta) }
     }
 
     private func close() {
         guard !session.sourceSearchHasMarkedText else { return }
+        result = PreviewFind()
         session.previewFindID = nil
     }
 }

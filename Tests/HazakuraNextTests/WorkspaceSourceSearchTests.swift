@@ -241,7 +241,11 @@ struct WorkspaceSourceSearchTests {
         let id = try #require(session.tabs.selectedID)
         session.requestSourceSearch()
         let request = try #require(session.sourceSearchRequest)
-        let report = try #require(await session.searchSource(request.id, query: "窓"))
+        // Force the bounded-report path. Full highlights no longer require a lookup.
+        let report = try #require(await session.searchSource(request.id, query: "窓") { source, query in
+            SourceSearch.search(query, in: source, collectingForReplacement: true)
+        })
+        try #require(!report.results.hasCompleteHighlights)
         try #require(report.results.allMatches == nil)
         #expect(report.results.matches.count == 64)
         #expect(report.results.hasMore)

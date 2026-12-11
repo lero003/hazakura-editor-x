@@ -105,6 +105,83 @@ struct WritingNavigationTests {
         #expect(edit.relocating(NSRange(location: 7, length: 0)) == NSRange(location: 6, length: 0))
     }
 
+    @Test func repeatAfterEscapeUsesAllOffsetsThenRebuildsOnNativeEdit() async throws {
+        let source = String(repeating: "桜 ", count: 1_100)
+        let fixture = try Fixture(source: source)
+        defer { fixture.window.close() }
+        let session = fixture.session
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        let report = try #require(await session.searchSource(request.id, query: "桜"))
+        let hits = report.results.highlights
+        try #require(hits.count == 1_100 && report.results.hasCompleteHighlights)
+        session.previewSourceSearchMatch(request.id, range: hits[63])
+        session.previewSourceSearchMatch(request.id, range: hits[64])
+        session.cancelSourceSearch(request.id)
+        for (direction, index) in [(SourceSearch.Direction.next, 65), (.previous, 64)] {
+            try #require(session.canRepeatSourceSearch(direction))
+            #expect(session.repeatSourceSearch(direction) == nil)
+            let reveal = try #require(session.readySourceRevealID)
+            #expect(session.takeSourceReveal(reveal, documentID: request.documentID, editorSource: source) == hits[index])
+        }
+        fixture.editor.insertText("花びら", replacementRange: hits[64])
+        let work = try #require(session.repeatSourceSearch(.next))
+        await work.value
+        let reveal = try #require(session.readySourceRevealID)
+        let range = session.takeSourceReveal(reveal, documentID: request.documentID, editorSource: fixture.editor.string)
+        #expect(range == NSRange(location: hits[65].location + 2, length: 1))
+        #expect(session.repeatSourceSearch(.previous) == nil)
+        let back = try #require(session.readySourceRevealID)
+        #expect(session.takeSourceReveal(back, documentID: request.documentID, editorSource: fixture.editor.string) == hits[63])
+    }
+
+    @Test func paneReadingPositionWinsWhenExpandingOrOpeningReaderFromMenu() throws {
+        let fixture = try Fixture(source: "一\n\n二\n\n三")
+        defer { fixture.window.close() }
+        let session = fixture.session
+        session.setWorkspaceDisplayMode(.split)
+        session.workspacePreviewLayoutChanged(width: 1100)
+        let revision = try #require(session.markdownPreviewRevision)
+        session.previewWasLastActive = true
+        session.paneReadingPosition = .init(revision: revision, blockIndex: 2)
+        session.requestMarkdownPreview()
+        let snapshot = try #require(session.markdownPreview)
+        #expect(snapshot.readingResume == .sameRevision(2))
+        session.rememberMarkdownReadingPosition(2, previewID: snapshot.id)
+        session.dismissMarkdownPreview(snapshot.id)
+        session.setWorkspaceDisplayMode(.previewOnly)
+        #expect(session.paneJump == nil)
+        session.paneReadingPosition = .init(revision: revision, blockIndex: 0)
+        session.requestMarkdownPreview()
+        let first = try #require(session.markdownPreview)
+        #expect(first.readingResume == .sameRevision(0))
+        session.dismissMarkdownPreview(first.id)
+        session.workspacePreviewLayoutChanged(width: nil)
+        session.workspacePreviewLayoutChanged(width: 1100)
+        session.requestMarkdownPreview()
+        #expect(session.markdownPreview?.readingResume == .sameRevision(2))
+    }
+
+    @Test func readerHeadingRecordsHistoryAndBackSkipsCurrentSelection() throws {
+        let source = "甲乙丙\n\n# 見出し"
+        let fixture = try Fixture(source: source)
+        defer { fixture.window.close() }
+        let session = fixture.session
+        for offset in [1, 2] {
+            fixture.editor.setSelectedRange(NSRange(location: offset, length: 0))
+            session.requestMarkdownPreview()
+            let preview = try #require(session.markdownPreview)
+            try #require(session.requestMarkdownReveal(preview.id, offset: 5))
+            session.dismissMarkdownPreview(preview.id)
+            _ = try #require(session.takeSourceReveal(preview.id, documentID: preview.documentID, editorSource: source))
+        }
+        session.returnToPosition()
+        let reveal = try #require(session.readySourceRevealID)
+        let document = try #require(session.tabs.selectedID)
+        #expect(session.takeSourceReveal(reveal, documentID: document, editorSource: source)?.location == 1)
+        #expect(!session.canReturnToPosition)
+    }
+
     @MainActor private struct Fixture {
         let session: WorkspaceSession
         let window: NSWindow

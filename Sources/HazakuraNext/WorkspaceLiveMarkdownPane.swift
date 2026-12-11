@@ -58,7 +58,6 @@ struct WorkspaceLiveMarkdownPane: View {
     let language: WorkspaceMenuLanguage
     let textSize: CGFloat
     let preservesSoftBreaks: Bool
-    @Binding var readerPosition: WorkspaceSession.MarkdownPaneReadingPosition?
     @Environment(\.hazakuraTheme) private var theme
     @State private var output: WorkspaceLiveMarkdownPreview?
 
@@ -75,8 +74,7 @@ struct WorkspaceLiveMarkdownPane: View {
             if let output {
                 // Keep the last typeset page visible while its replacement is prepared.
                 WorkspaceMarkdownResultView(result: output.result, revision: output.revision, session: session,
-                                            language: language, textSize: textSize, isHTMLDocument: output.isHTMLDocument,
-                                            readerPosition: $readerPosition)
+                                            language: language, textSize: textSize, isHTMLDocument: output.isHTMLDocument)
                     .allowsHitTesting(isCurrent)
                     .accessibilityHidden(!isCurrent)
             }
@@ -121,15 +119,13 @@ struct WorkspaceMarkdownPaneBody: View {
     let language: WorkspaceMenuLanguage
     let textSize: CGFloat
     let preservesSoftBreaks: Bool
-    @Binding var readerPosition: WorkspaceSession.MarkdownPaneReadingPosition?
     @State private var result: MarkdownPreview.Result?
 
     var body: some View {
         Group {
             if let result {
                 WorkspaceMarkdownResultView(result: result, revision: revision, session: session,
-                                            language: language, textSize: textSize, isHTMLDocument: snapshot.isHTMLDocument,
-                                            readerPosition: $readerPosition)
+                                            language: language, textSize: textSize, isHTMLDocument: snapshot.isHTMLDocument)
             } else {
                 ProgressView(language.title("プレビューを作成しています…", "Preparing preview…", "ぷれびゅーをつくっています…"))
             }
@@ -169,7 +165,6 @@ private struct WorkspaceMarkdownResultView: View {
     let language: WorkspaceMenuLanguage
     let textSize: CGFloat
     var isHTMLDocument: Bool = false
-    @Binding var readerPosition: WorkspaceSession.MarkdownPaneReadingPosition?
     @Environment(\.hazakuraTheme) private var theme
     @State private var visibleBlock: Int?
     @State private var find = PreviewFind()
@@ -178,7 +173,25 @@ private struct WorkspaceMarkdownResultView: View {
         session.previewFindID == nil ? PreviewFind() : find
     }
 
+    private var hasContent: Bool {
+        guard case .rendered(let blocks) = result, !blocks.isEmpty else { return false }
+        return !isHTMLDocument || (blocks.count == 1 && blocks[0].paneHTML != nil)
+    }
+
     var body: some View {
+        content
+            .onChange(of: hasContent, initial: true) {
+                session.recordPaneAvailability(hasContent, for: revision)
+            }
+            .onChange(of: revision) {
+                session.recordPaneAvailability(hasContent, for: revision)
+            }
+            .onChange(of: session.previewFindID) { _, id in
+                if id == nil { find = PreviewFind() }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         switch result {
         case .rendered(let blocks) where blocks.isEmpty:
             previewMessage(language.title("表示する本文がありません。", "There is no text to display.",
@@ -211,8 +224,8 @@ private struct WorkspaceMarkdownResultView: View {
                             ?? blocks.firstIndex { !$0.isHiddenInWorkspacePane }
                         if let index { proxy.scrollTo(index, anchor: .top) }
                     }
-                    .onChange(of: visibleFind.active.map { _ in visibleFind.index }) {
-                        guard let target = visibleFind.active else { return }
+                    .onChange(of: visibleFind.scrollID) {
+                        guard let target = visibleFind.active, blocks.indices.contains(target.block) else { return }
                         if let cell = target.cell, let table = blocks[target.block].table,
                            let columns = table.rows.first?.count, columns > 0 {
                             let row = cell / columns
@@ -309,7 +322,7 @@ private struct WorkspaceMarkdownResultView: View {
             }
             .onChange(of: readingPosition(in: blocks.indices), initial: true) { _, position in
                 guard session.markdownPreviewRevision == revision, session.paneComparisonReport == nil else { return }
-                readerPosition = position
+                session.paneReadingPosition = position
             }
         }
     }
@@ -334,8 +347,7 @@ private struct WorkspaceMarkdownResultView: View {
     }
 
     private func readingPosition(in indices: Range<Int>) -> WorkspaceSession.MarkdownPaneReadingPosition? {
-        // At the top (or before layout), preserve the Reader's existing resume point.
-        guard let visibleBlock, visibleBlock > 0, indices.contains(visibleBlock) else { return nil }
+        guard let visibleBlock, indices.contains(visibleBlock) else { return nil }
         return .init(revision: revision, blockIndex: visibleBlock)
     }
 

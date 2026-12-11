@@ -37,7 +37,6 @@ struct WorkspaceMarkdownPane: View {
     let previewTextSize: CGFloat
     @State private var state = WorkspaceMarkdownPaneState()
     private var followsEdits: Bool { session.writingOptions.livePreview }
-    @State private var readerPosition: WorkspaceSession.MarkdownPaneReadingPosition?
 
     var body: some View {
         let report = session.paneComparisonReport
@@ -65,10 +64,7 @@ struct WorkspaceMarkdownPane: View {
         }
         .onChange(of: state.outdatedSnapshotID(in: session)) { state.removeOutdatedSnapshot(in: session) }
         .onChange(of: report?.id) { _, id in
-            if id != nil { readerPosition = nil }
-        }
-        .onChange(of: session.tabs.selectedID) { _, selectedID in
-            if readerPosition?.revision.documentID != selectedID { readerPosition = nil }
+            if id != nil { session.paneReadingPosition = nil }
         }
         // Show the selected manuscript as soon as the pane can render it. Live following
         // remains an explicit choice; this only fills the first/selected-document view.
@@ -92,10 +88,7 @@ struct WorkspaceMarkdownPane: View {
         let revision = session.markdownPreviewRevision
         let canOfferAction = revision.map { session.canOfferMarkdownPaneAction(for: $0) } ?? false
         let documentTitle = session.tabs.selectedTab.map { WorkspaceSession.title(for: $0, language: language) }
-        let isHTML = session.tabs.selectedTab.flatMap {
-            let name = $0.originalSaveBaseline?.name ?? $0.selectedFile?.name ?? $0.copyOrigin?.name
-            return name.map { ["html", "htm"].contains(($0 as NSString).pathExtension.lowercased()) }
-        } == true
+        let isHTML = session.selectedDocumentIsHTML
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 6) {
                 Text(language.title("プレビュー", "Preview", "ぷれびゅー"))
@@ -133,7 +126,7 @@ struct WorkspaceMarkdownPane: View {
                 }
                 HazakuraToolbarButton(title: language.title("読書", "Reader", "どくしょ"), systemImage: "book",
                                    isDisabled: !canOfferAction) {
-                    if let revision { session.requestMarkdownPreview(fromPane: revision, position: readerPosition) }
+                    if let revision { session.requestMarkdownPreview(fromPane: revision, position: session.paneReadingPosition) }
                 }
                 .help(language.openInReaderTitle)
             }
@@ -145,8 +138,7 @@ struct WorkspaceMarkdownPane: View {
             if followsEdits, let revision = session.markdownPreviewRevision {
                 WorkspaceLiveMarkdownPane(revision: revision, session: session, language: language,
                                           textSize: previewTextSize,
-                                          preservesSoftBreaks: session.writingOptions.previewSoftBreaks,
-                                          readerPosition: $readerPosition)
+                                          preservesSoftBreaks: session.writingOptions.previewSoftBreaks)
                     .id(WorkspaceLiveMarkdownPreview.presentationID(for: revision))
             } else if followsEdits {
                 previewPlaceholder(language: language, text: language.title(
@@ -155,8 +147,7 @@ struct WorkspaceMarkdownPane: View {
             } else if let snapshot = current, let revision {
                 WorkspaceMarkdownPaneBody(snapshot: snapshot, revision: revision, session: session, language: language,
                                           textSize: previewTextSize,
-                                          preservesSoftBreaks: session.writingOptions.previewSoftBreaks,
-                                          readerPosition: $readerPosition)
+                                          preservesSoftBreaks: session.writingOptions.previewSoftBreaks)
                     .id(snapshot.id)
             } else {
                 let emptyText = state.needsRefresh || state.snapshot != nil

@@ -37,6 +37,45 @@ struct PreviewFindTests {
         #expect(try await PreviewFind.search("花色", in: blocks).count == 0)
     }
 
+    @Test func refocusPreservesTheBarAndSingleMatchScrollRequestsAreDistinct() async throws {
+        let session = WorkspaceSession(source: "一つだけ")
+        session.setWorkspaceDisplayMode(.previewOnly)
+        session.workspacePreviewLayoutChanged(width: 1100)
+        session.requestSourceSearch()
+        let id = try #require(session.previewFindID)
+        let focus = session.previewFindFocusID
+        session.requestSourceSearch()
+        #expect(session.previewFindID == id && session.previewFindFocusID != focus)
+        var result = try await PreviewFind.search("一つ", in: render("一つだけ"))
+        let first = try #require(result.scrollID)
+        result.step(1)
+        let second = try #require(result.scrollID)
+        #expect(first != second && result.index == 0)
+        result.step(-1)
+        #expect(result.scrollID != second && result.index == 0)
+    }
+
+    @Test func noFindForEmptyOversizedOrFailedPreviewAndOldResultsCannotCloseNewFind() throws {
+        let session = WorkspaceSession(source: "")
+        session.setWorkspaceDisplayMode(.previewOnly)
+        session.workspacePreviewLayoutChanged(width: 1100)
+        let id = try #require(session.tabs.selectedID)
+        for source in ["", String(repeating: "a", count: MarkdownPreview.standardInputByteLimit + 1)] {
+            session.applyCommittedSource(source, to: id)
+            session.requestSourceSearch()
+            #expect(!session.canRequestSourceSearch && session.previewFindID == nil)
+        }
+        session.applyCommittedSource("非表示", to: id)
+        let old = try #require(session.markdownPreviewRevision)
+        session.requestSourceSearch()
+        session.recordPaneAvailability(false, for: old)
+        #expect(!session.canRequestSourceSearch && session.previewFindID == nil)
+        session.applyCommittedSource("本文", to: id)
+        session.requestSourceSearch()
+        session.recordPaneAvailability(false, for: old)
+        #expect(session.canRequestSourceSearch && session.previewFindID != nil)
+    }
+
     @Test func routesFindAndJumpsOnlyFromTheCurrentPreview() async throws {
         let prefix = "🌸 同じ**段落**\r\n\r\n"
         let source = prefix + "🌸 同じ**段落**"

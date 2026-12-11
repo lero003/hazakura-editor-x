@@ -1158,6 +1158,15 @@ public struct TextKitEditor: NSViewRepresentable {
     }
 
     @MainActor
+    package static func focusAfterFind(in window: NSWindow, documentID: UUID) {
+        _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
+            guard (editor as? MarkdownTextView)?.canRevealSource == true,
+                  (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return nil }
+            return window.makeFirstResponder(editor)
+        }
+    }
+
+    @MainActor
     package static func clearFindMarks(in window: NSWindow, documentID: UUID) {
         _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
             (editor as? MarkdownTextView)?.findMarks = nil

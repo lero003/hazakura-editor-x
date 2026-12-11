@@ -17,15 +17,38 @@ extension WorkspaceSession {
         let offset: Int
     }
 
+    var selectedDocumentIsHTML: Bool {
+        guard let tab = tabs.selectedTab,
+              let name = tab.originalSaveBaseline?.name ?? tab.selectedFile?.name ?? tab.copyOrigin?.name else { return false }
+        return ["html", "htm"].contains((name as NSString).pathExtension.lowercased())
+    }
+
+    var canSearchPreview: Bool {
+        guard let revision = markdownPreviewRevision, revision != unavailablePaneRevision,
+              let source = tabs.selectedTab?.document.source, !source.isEmpty else { return false }
+        let limit = selectedDocumentIsHTML ? MarkdownPreview.htmlDocumentInputByteLimit : MarkdownPreview.standardInputByteLimit
+        return source.utf8.count <= limit
+    }
+
+    func recordPaneAvailability(_ available: Bool, for revision: MarkdownPreviewRevision) {
+        guard revision == markdownPreviewRevision else { return }
+        unavailablePaneRevision = available ? nil : revision
+        if !available {
+            paneReadingPosition = nil
+            previewFindID = nil
+            paneJump = nil
+        }
+    }
+
     private var writingPosition: PaneJump? {
-        guard let window, !isPreviewOnly, let tab = tabs.selectedTab,
+        guard let window, !isPreviewOnly, !selectedDocumentIsHTML, let tab = tabs.selectedTab,
               let offset = TextKitEditor.captureSelectionStart(in: window, documentID: tab.id,
                                                               source: tab.document.source) else { return nil }
         return PaneJump(documentID: tab.id, revision: tab.document.revision, offset: offset)
     }
 
     var canShowWritingPosition: Bool {
-        canPreviewMarkdown && !isPreviewOnly && markdownPreviewRevision != nil && paneComparisonReport == nil
+        canPreviewMarkdown && !isPreviewOnly && !selectedDocumentIsHTML && canSearchPreview && paneComparisonReport == nil
     }
 
     func requestWritingPosition() {
@@ -35,8 +58,12 @@ extension WorkspaceSession {
     }
 
     func preparePreviewTransition(to mode: WorkspaceDisplayMode) {
-        if mode == .editorOnly { paneJump = nil }
-        else if !isPreviewOnly, paneComparisonReport == nil { paneJump = writingPosition }
+        let readingInPane = workspaceDisplayMode == .split && previewWasLastActive
+        guard mode != .editorOnly, !isPreviewOnly, !readingInPane, paneComparisonReport == nil else {
+            paneJump = nil
+            return
+        }
+        paneJump = writingPosition
     }
 
     func pendingPaneJump(for revision: MarkdownPreviewRevision) -> PaneJump? {
@@ -235,11 +262,9 @@ extension WorkspaceSession {
         } else {
             resume = .start
         }
-        let filename = selected.originalSaveBaseline?.name ?? selected.selectedFile?.name ?? selected.copyOrigin?.name
-        let ext = filename.map { ($0 as NSString).pathExtension.lowercased() }
         return MarkdownPreviewSnapshot(
             documentID: selected.id, revision: revision, title: Self.title(for: selected, language: language),
-            source: selected.document.source, readingResume: resume, language: language, isHTMLDocument: ext == "html" || ext == "htm"
+            source: selected.document.source, readingResume: resume, language: language, isHTMLDocument: selectedDocumentIsHTML
         )
     }
 
@@ -248,11 +273,11 @@ extension WorkspaceSession {
         return selected.id == snapshot.documentID && selected.document.revision == snapshot.revision
     }
 
-    /// Only the right pane can hand its current position and already decoded raster to Reader.
+    /// Only the pane button can transfer the already decoded raster to Reader.
     func requestMarkdownPreview(fromPane revision: MarkdownPreviewRevision, position: MarkdownPaneReadingPosition? = nil) {
         guard canOfferMarkdownPaneAction(for: revision), canPreviewMarkdown else { return }
         let block = position.flatMap { hint in
-            hint.revision == revision && (1..<2_000).contains(hint.blockIndex) ? hint.blockIndex : nil
+            hint.revision == revision && (0..<2_000).contains(hint.blockIndex) ? hint.blockIndex : nil
         }
         guard var snapshot = captureSelectedMarkdownPreview(language: savedMenuLanguage,
                                                             startingAtPaneBlock: block) else { return }
@@ -267,7 +292,11 @@ extension WorkspaceSession {
 
     func requestMarkdownPreview() {
         guard var snapshot = captureMarkdownPreview(language: savedMenuLanguage) else { return }
-        if !previewWasLastActive, let position = writingPosition {
+        if (isPreviewOnly || previewWasLastActive), paneComparisonReport == nil,
+           let paneReadingPosition, paneReadingPosition.revision == markdownPreviewRevision,
+           (0..<2_000).contains(paneReadingPosition.blockIndex) {
+            snapshot.readingResume = .sameRevision(paneReadingPosition.blockIndex)
+        } else if !previewWasLastActive, let position = writingPosition {
             snapshot.readingResume = .sourceOffset(position.offset)
         }
         sourceReveal = nil
