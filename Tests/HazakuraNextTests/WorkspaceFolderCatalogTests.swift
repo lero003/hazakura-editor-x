@@ -11,9 +11,9 @@ import Testing
 struct WorkspaceFolderCatalogTests {
     @Test func sidebarReselectionCanTreatPackagesAsDirectoriesWithoutEnablingFileSelection() {
         _ = NSApplication.shared
-        let regular = ScratchWorkspaceView.makeFolderPanel()
+        let regular = WorkspaceFilePanels.makeFolderPanel()
         #expect(regular.treatsFilePackagesAsDirectories == false)
-        let reselection = ScratchWorkspaceView.makeFolderPanel(treatsPackagesAsDirectories: true)
+        let reselection = WorkspaceFilePanels.makeFolderPanel(treatsPackagesAsDirectories: true)
         #expect(reselection.treatsFilePackagesAsDirectories)
         #expect(reselection.canChooseDirectories && !reselection.canChooseFiles)
         #expect(reselection.resolvesAliases == false)
@@ -2963,7 +2963,7 @@ struct WorkspaceFolderCatalogTests {
             try #require(session.requestSidebarMarkdownCreation(reportID: initialID, presentationID: presentationID, name: "新規.md"))
             let id = try #require(session.folderCatalogRequest)
             store.saveMenuLanguage(.japanese)
-            let banner = ScratchWorkspaceView(session: session).banner
+            let banner = session.operationNotice
             if manyHiddenFiles {
                 #expect(banner == "Choose the folder again to confirm where to create the manuscript.")
             } else {

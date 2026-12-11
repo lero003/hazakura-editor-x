@@ -180,7 +180,7 @@ struct WorkspaceHTMLExportTests {
         await session.writeRequestedExport(request, to: destination, using: .init(renderHTML: unexpectedRender, writeHTML: unexpectedWrite))
 
         #expect(session.exportRequest == nil && session.tabs.isComposing)
-        #expect(ScratchWorkspaceView(session: session).banner == "Confirm or cancel text composition, then try exporting HTML again.")
+        #expect(session.operationNotice == "Confirm or cancel text composition, then try exporting HTML again.")
         session.setEditorComposition(false, in: id)
         session.requestExport(.html)
         let retry = try #require(session.exportRequest)

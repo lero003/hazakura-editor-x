@@ -9,13 +9,13 @@ struct WorkspaceTabNavigationTests {
     @Test func ordinaryCompositionKeepsTheWorkspaceBannerAndSelectedDraftStable() throws {
         let session = WorkspaceSession(source: "日本語の原稿")
         let id = try #require(session.tabs.selectedID)
-        let before = ScratchWorkspaceView(session: session).banner
+        let before = session.operationNotice
         session.setEditorComposition(true, in: id)
-        #expect(ScratchWorkspaceView(session: session).banner == before)
+        #expect(session.operationNotice == before)
         session.newTab()
         #expect(session.tabs.selectedID == id)
         session.setEditorComposition(false, in: id)
-        #expect(ScratchWorkspaceView(session: session).banner == before)
+        #expect(session.operationNotice == before)
     }
 
     @Test(arguments: [(WorkspaceMenuLanguage.japanese, "、未保存の変更あり"),

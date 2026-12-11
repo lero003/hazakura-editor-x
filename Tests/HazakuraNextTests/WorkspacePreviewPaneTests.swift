@@ -721,15 +721,15 @@ struct WorkspacePreviewPaneTests {
     }
 
     @Test func markdownSyntaxAndSmartEditingTargetOnlyMarkdownAndUntitledTabs() {
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename(nil))
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("notes"))
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("chapter.md"))
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("README.MARKDOWN"))
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("guide.mdx"))
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("deploy.sh") == false)
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("main.swift") == false)
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("config.json") == false)
-        #expect(ScratchWorkspaceView.isMarkdownSyntaxFilename("plain.txt") == false)
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename(nil))
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("notes"))
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("chapter.md"))
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("README.MARKDOWN"))
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("guide.mdx"))
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("deploy.sh") == false)
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("main.swift") == false)
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("config.json") == false)
+        #expect(WorkspaceEditors.isMarkdownSyntaxFilename("plain.txt") == false)
     }
 
     private func sessionWithVisiblePreview(source: String) -> WorkspaceSession {

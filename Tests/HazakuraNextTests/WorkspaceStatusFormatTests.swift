@@ -20,7 +20,7 @@ struct WorkspaceStatusFormatTests {
         try #require(tab.document.source == editedSource)
         try #require(tab.originalSaveBaseline?.format.lineEndings == .crlf)
 
-        let displayed = ScratchWorkspaceView.statusLineEndings(for: tab, detectedEndings: detected)
+        let displayed = WorkspaceStatusBar.statusLineEndings(for: tab, detectedEndings: detected)
         #expect(displayed == detected)
     }
 
@@ -39,7 +39,7 @@ struct WorkspaceStatusFormatTests {
             return .lf
         }
 
-        let displayed = ScratchWorkspaceView.statusLineEndings(for: tab, detectedEndings: unexpectedDetection())
+        let displayed = WorkspaceStatusBar.statusLineEndings(for: tab, detectedEndings: unexpectedDetection())
         #expect(displayed == .crlf)
     }
 

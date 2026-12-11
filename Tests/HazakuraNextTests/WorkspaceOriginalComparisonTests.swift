@@ -615,7 +615,7 @@ struct WorkspaceOriginalComparisonTests {
             session.requestOriginalComparison()
             let id = try #require(session.comparisonRequestID)
             store.saveMenuLanguage(.kana)
-            #expect(ScratchWorkspaceView(session: session).banner == "Comparing with the original…")
+            #expect(session.operationNotice == "Comparing with the original…")
             let began = AsyncStream<Void>.makeStream()
             let release = AsyncStream<Void>.makeStream()
             defer { began.continuation.finish(); release.continuation.finish() }
@@ -634,7 +634,7 @@ struct WorkspaceOriginalComparisonTests {
             session.cancelOriginalComparison(id)
             #expect(session.isBusy)
             #expect(session.originalComparisonLanguage(for: id) == nil)
-            #expect(ScratchWorkspaceView(session: session).banner == "Comparison canceled. Waiting for the operation to finish…")
+            #expect(session.operationNotice == "Comparison canceled. Waiting for the operation to finish…")
             session.requestOriginalComparison()
             #expect(session.comparisonRequestID == nil)
             release.continuation.finish()
@@ -744,7 +744,7 @@ struct WorkspaceOriginalComparisonTests {
             let expected = composing
                 ? "へんかんをかくていするか、とりけしてから、もういちどげんぽんをくらべてください。"
                 : "くらべるふぁいるをよみとれませんでした。よみこみちゅうにふぁいるがかわりました。もういちどえらんでください。"
-            #expect(ScratchWorkspaceView(session: session).banner == expected)
+            #expect(session.operationNotice == expected)
             #expect(!session.isBusy && session.tabs.isComposing == composing)
             #expect(session.comparisonReport == nil && session.paneComparisonReport == nil)
             #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(draft.utf8) == true)
