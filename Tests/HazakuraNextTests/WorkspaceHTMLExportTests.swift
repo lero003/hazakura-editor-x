@@ -109,10 +109,10 @@ struct WorkspaceHTMLExportTests {
         #expect(session.fileNotice?.contains(target.lastPathComponent) == true)
         session.revealExport(UUID(), selectInFinder: selectInFinder)
         #expect(handedOff.isEmpty)
-        session.tabs.setComposing(true, in: documentID)
+        session.setEditorComposition(true, in: documentID)
         session.revealExport(success.id, selectInFinder: selectInFinder)
         #expect(handedOff.isEmpty)
-        session.tabs.setComposing(false, in: documentID)
+        session.setEditorComposition(false, in: documentID)
         session.revealExport(success.id, selectInFinder: selectInFinder)
         #expect(handedOff == [target])
 
@@ -176,12 +176,12 @@ struct WorkspaceHTMLExportTests {
         session.requestExport(.html)
         let request = try #require(session.exportRequest?.id)
         store.saveMenuLanguage(.kana)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         await session.writeRequestedExport(request, to: destination, using: .init(renderHTML: unexpectedRender, writeHTML: unexpectedWrite))
 
         #expect(session.exportRequest == nil && session.tabs.isComposing)
         #expect(ScratchWorkspaceView(session: session).banner == "Confirm or cancel text composition, then try exporting HTML again.")
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.requestExport(.html)
         let retry = try #require(session.exportRequest)
         #expect(retry.language == .kana)
@@ -422,11 +422,11 @@ struct WorkspaceHTMLExportTests {
     @Test func noRequestDuringCompositionOrAnotherOperationOrWithNoTab() throws {
         let session = WorkspaceSession(source: "# 原稿")
         let id = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.canExport == false)
         session.requestExport(.html)
         #expect(session.exportRequest == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
 
         session.requestSaveCopy()
         let copy = try #require(session.saveCopyRequest?.id)
@@ -434,7 +434,7 @@ struct WorkspaceHTMLExportTests {
         #expect(session.canExport == false)
         #expect(session.exportRequest == nil)
         session.cancelSaveCopy(copy)
-        let closed = session.tabs.requestCloseSelected()
+        let closed = session.requestCloseActiveTab()
         #expect(closed == .closed)
         session.requestExport(.html)
         #expect(session.canExport == false)
@@ -482,9 +482,9 @@ struct WorkspaceHTMLExportTests {
                 session.applyCommittedSource("# 変更", to: selected)
                 session.applyCommittedSource(source, to: selected)
             case .tab:
-                session.tabs.select(other)
+                session.activateTab(other)
             case .composition:
-                session.tabs.setComposing(true, in: selected)
+                session.setEditorComposition(true, in: selected)
             }
         }
 
@@ -802,7 +802,7 @@ struct WorkspaceHTMLExportTests {
         try initial.write(to: opened)
         let snapshot = try await SelectedTextFile.read(from: opened)
         let session = WorkspaceSession(source: "# 非選択")
-        let openedID = session.tabs.openReadOnly(snapshot)
+        let openedID = session.appendReadOnlyTab(snapshot)
         let readOnly = try #require(openedID)
         let external = Data("# 外部の更新".utf8)
         try external.write(to: opened, options: .atomic)

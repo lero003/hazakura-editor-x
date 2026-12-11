@@ -406,11 +406,11 @@ struct AppearanceSettingsTests {
         #expect(fixture.rawRecord == originalRecord)
         #expect(session.appearanceSettingsRequest?.id == request.id)
 
-        session.tabs.setComposing(true, in: documentID)
+        session.setEditorComposition(true, in: documentID)
         #expect(!session.confirmAppearanceSettings(request.id, choice: .system, readerTextSize: .standard,
                                                    hiddenSidePanes: [], resettingPreferences: true))
         #expect(fixture.rawRecord == originalRecord)
-        session.tabs.setComposing(false, in: documentID)
+        session.setEditorComposition(false, in: documentID)
         try #require(session.confirmAppearanceSettings(request.id, choice: .system, readerTextSize: .standard,
                                                         hiddenSidePanes: [], resettingPreferences: true))
         #expect(fixture.record == ["unrelated": "keep"])
@@ -482,7 +482,7 @@ struct AppearanceSettingsTests {
         func beginComposition() throws {
             switch composition {
             case .model:
-                session.tabs.setComposing(true, in: tab)
+                session.setEditorComposition(true, in: tab)
             case .native:
                 editor.setMarkedText("候補", selectedRange: NSRange(location: 2, length: 0),
                                      replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -493,7 +493,7 @@ struct AppearanceSettingsTests {
 
         func endComposition() {
             switch composition {
-            case .model: session.tabs.setComposing(false, in: tab)
+            case .model: session.setEditorComposition(false, in: tab)
             case .native: editor.unmarkText()
             }
         }

@@ -189,7 +189,7 @@ struct WorkspaceMarkdownFormattingTests {
         case .composing, .noFocus: NSRange(location: 0, length: 1)
         }
         editor.view.setSelectedRange(selection)
-        if scenario == .composing { session.tabs.setComposing(true, in: tab.id) }
+        if scenario == .composing { session.setEditorComposition(true, in: tab.id) }
         if scenario == .noFocus { _ = window.makeFirstResponder(nil) }
         if scenario == .empty || scenario == .composing || scenario == .noFocus { #expect(!session.canDecorateSelectedMarkdown) }
         session.decorateSelectedMarkdown(.bold)
@@ -407,7 +407,7 @@ struct WorkspaceMarkdownFormattingTests {
             let source = tab.document.source
             coordinator = TextKitEditor(initialText: source, documentID: id,
                                         canEdit: { session.canEditSource },
-                                        onCompositionChange: { session.tabs.setComposing($0, in: id) }) { text in
+                                        onCompositionChange: { session.setEditorComposition($0, in: id) }) { text in
                 session.applyCommittedSource(text, to: id)
             }.makeCoordinator()
             let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)

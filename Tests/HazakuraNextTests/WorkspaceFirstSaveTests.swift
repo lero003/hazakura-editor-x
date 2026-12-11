@@ -200,7 +200,7 @@ struct WorkspaceFirstSaveTests {
         let bytes = Data([0xFF, 0xFE]) + (try #require(source.data(using: .utf16LittleEndian)))
         try bytes.write(to: original, options: .withoutOverwriting)
         let baseline = try await SelectedTextFile.read(from: original)
-        let readOnlyID = session.tabs.openReadOnly(baseline)
+        let readOnlyID = session.appendReadOnlyTab(baseline)
         try #require(readOnlyID != nil)
         session.makeEditableCopy()
         let copyID = try #require(session.tabs.selectedID)
@@ -296,7 +296,7 @@ struct WorkspaceFirstSaveTests {
         let source = "先に確定した原稿\r\n"
         let laterSource = source + "書込み中の追記\n"
         // Bypass the ordinary edit enqueue: the explicit save must checkpoint this revision.
-        let committed = session.tabs.applyCommittedSource(source, to: id)
+        let committed = session.commitTabSource(source, to: id)
         let captured = try #require(committed)
         let request = try #require(session.requestFirstSave())
         await session.writeRequestedFirstSave(request, to: fixture.access) { attempt, url in
@@ -331,7 +331,7 @@ struct WorkspaceFirstSaveTests {
         let id = try #require(session.tabs.selectedID)
         try #require(id != siblingID)
         let source = "# か\u{3099}\r\n本文\n末尾\r"
-        let committed = session.tabs.applyCommittedSource(source, to: id)
+        let committed = session.commitTabSource(source, to: id)
         let draft = try #require(committed)
         let close = try #require(session.prepareTabClose())
         try #require(session.canSaveFromTabClose(close))
@@ -366,7 +366,7 @@ struct WorkspaceFirstSaveTests {
         let id = try #require(session.tabs.selectedID)
         let source = "# か\u{3099}\r\n本文\n末尾\r"
         // Do not enqueue an edit checkpoint: this save must protect the captured draft itself.
-        let committed = session.tabs.applyCommittedSource(source, to: id)
+        let committed = session.commitTabSource(source, to: id)
         let draft = try #require(committed)
         let close = try #require(session.prepareTabClose())
         let original = session.saveAndCloseTab(close)
@@ -396,7 +396,7 @@ struct WorkspaceFirstSaveTests {
         let id = try #require(session.tabs.selectedID)
         let source = "確定した本文\r\n"
         let later = source + "書込み中の追記\n"
-        let committed = session.tabs.applyCommittedSource(source, to: id)
+        let committed = session.commitTabSource(source, to: id)
         let captured = try #require(committed)
         let close = try #require(session.prepareTabClose())
         let original = session.saveAndCloseTab(close)
@@ -474,7 +474,7 @@ struct WorkspaceFirstSaveTests {
         let session = fixture.session
         session.window = window
         let id = try #require(session.tabs.selectedID)
-        let committed = session.tabs.applyCommittedSource("確定した合成原稿\n", to: id)
+        let committed = session.commitTabSource("確定した合成原稿\n", to: id)
         let draft = try #require(committed)
         let request = try #require(session.requestFirstSave())
         await session.writeRequestedFirstSave(request, to: fixture.access, using: unexpectedWriter)
@@ -499,7 +499,7 @@ struct WorkspaceFirstSaveTests {
         defer { window.close() }
         session.window = window
         let id = try #require(session.tabs.selectedID)
-        let committed = session.tabs.applyCommittedSource("既に公開された合成原稿\n", to: id)
+        let committed = session.commitTabSource("既に公開された合成原稿\n", to: id)
         let draft = try #require(committed)
         let request = try #require(session.requestFirstSave())
         await session.writeRequestedFirstSave(request, to: fixture.access) { attempt, url in
@@ -706,7 +706,7 @@ struct WorkspaceFirstSaveTests {
         let source = "公開される合成原稿\r\n"
         let laterSource = source + "書込み中の追記\n"
         // Bypass the edit enqueue so the save itself must protect its captured revision.
-        let committed = session.tabs.applyCommittedSource(source, to: opened.id)
+        let committed = session.commitTabSource(source, to: opened.id)
         let captured = try #require(committed)
         let request = try #require(session.requestSaveAs())
         await session.writeRequestedFirstSave(request, to: fixture.access) { attempt, url in
@@ -754,7 +754,7 @@ struct WorkspaceFirstSaveTests {
             // core boundary to isolate receipt revalidation from the busy and revision gates.
             let other = try #require(session.tabs.prepareOriginalSave(for: opened.id))
             let otherReceipt = try await OriginalFileWriter.save(other, at: fixture.original)
-            let recorded = session.tabs.recordOriginalSave(other, receipt: otherReceipt)
+            let recorded = session.recordOriginalTabSave(other, receipt: otherReceipt)
             try #require(recorded)
             try #require(session.tabs.selectedTab?.originalSaveBaseline?.version != prior.version)
             #expect(session.tabs.selectedTab?.document.revision == attempt.revision)
@@ -806,7 +806,7 @@ struct WorkspaceFirstSaveTests {
         let source = "元の本文\n"
         let opened = try await openOriginal(Data(source.utf8), in: fixture)
         let original = try #require(opened.originalSaveBaseline)
-        let readOnly = session.tabs.openReadOnly(original)
+        let readOnly = session.appendReadOnlyTab(original)
         try #require(readOnly != nil)
         #expect(session.canSaveAs == false)
         #expect(session.requestSaveAs() == nil)

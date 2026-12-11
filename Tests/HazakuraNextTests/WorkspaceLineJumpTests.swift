@@ -50,10 +50,10 @@ struct WorkspaceLineJumpTests {
     @Test func refusesCompositionAndClosesThePromptWhenTheRevisionChanges() throws {
         let session = WorkspaceSession(source: "初稿")
         let documentID = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: documentID)
+        session.setEditorComposition(true, in: documentID)
         session.requestLineJump()
         #expect(session.lineJumpRequest == nil)
-        session.tabs.setComposing(false, in: documentID)
+        session.setEditorComposition(false, in: documentID)
         session.requestLineJump()
         let request = try #require(session.lineJumpRequest)
         session.applyCommittedSource("初稿", to: documentID)

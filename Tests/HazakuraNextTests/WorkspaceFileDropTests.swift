@@ -120,9 +120,9 @@ struct WorkspaceFileDropTests {
         let previous = try #require(session.tabs.selectedID)
         #expect(!session.requestDroppedFile(fixture.file, from: UUID()))
         #expect(!session.requestDroppedFile(try #require(URL(string: "file://outside.invalid/draft")), from: previous))
-        session.tabs.setComposing(true, in: previous)
+        session.setEditorComposition(true, in: previous)
         #expect(!session.requestDroppedFile(fixture.file, from: previous))
-        session.tabs.setComposing(false, in: previous)
+        session.setEditorComposition(false, in: previous)
         try #require(session.requestDroppedFile(fixture.file, from: previous))
         await session.readDroppedFile(try #require(session.openRequest))
         #expect(session.tabs.selectedID == previous && session.tabs.tabs.count == 1)
@@ -196,7 +196,7 @@ struct WorkspaceFileDropTests {
         await session.readDroppedFile(request) { url in
             #expect(session.cancellableOpenReadID == request)
             if startsComposition {
-                session.tabs.setComposing(true, in: previous)
+                session.setEditorComposition(true, in: previous)
             } else {
                 session.cancelOpenRead(request)
                 #expect(session.isFinishingCancelledOpen)

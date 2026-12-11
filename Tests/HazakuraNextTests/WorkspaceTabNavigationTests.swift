@@ -10,11 +10,11 @@ struct WorkspaceTabNavigationTests {
         let session = WorkspaceSession(source: "日本語の原稿")
         let id = try #require(session.tabs.selectedID)
         let before = ScratchWorkspaceView(session: session).banner
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(ScratchWorkspaceView(session: session).banner == before)
         session.newTab()
         #expect(session.tabs.selectedID == id)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         #expect(ScratchWorkspaceView(session: session).banner == before)
     }
 
@@ -88,8 +88,8 @@ struct WorkspaceTabNavigationTests {
         try Data("合成原稿".utf8).write(to: file)
         let snapshot = try await SelectedTextFile.read(from: file)
         let session = WorkspaceSession(source: "")
-        session.tabs.openReadOnly(snapshot)
-        session.tabs.openReadOnly(snapshot)
+        session.appendReadOnlyTab(snapshot)
+        session.appendReadOnlyTab(snapshot)
         let references = session.tabs.tabs.filter(\.isReadOnly)
         try #require(references.count == 2)
         #expect(references.compactMap { session.tabQualifier(for: $0, in: .english) } == references.map { "Tab \($0.number)" })
@@ -129,7 +129,7 @@ struct WorkspaceTabNavigationTests {
         #expect(session.tabs.tabs.map { Data($0.document.source.utf8) } == sources)
         #expect(session.tabs.recoveryDrafts == drafts)
 
-        try #require(session.tabs.requestCloseSelected() == .closed)
+        try #require(session.requestCloseActiveTab() == .closed)
         session.cycleTab(.next)
         #expect(session.tabs.selectedID == first)
         session.cycleTab(.previous)
@@ -143,7 +143,7 @@ struct WorkspaceTabNavigationTests {
         #expect(session.canReorderTabs == false)
         session.cycleTab(.next)
         #expect(session.tabs.selectedID == first)
-        try #require(session.tabs.requestCloseSelected() == .closed)
+        try #require(session.requestCloseActiveTab() == .closed)
         #expect(!session.canCycleTabs)
         #expect(session.canReorderTabs == false)
         session.cycleTab(.previous)
@@ -156,10 +156,10 @@ struct WorkspaceTabNavigationTests {
         session.newTab()
         let second = try #require(session.tabs.selectedID)
         try #require(first != second)
-        session.tabs.setComposing(true, in: second)
+        session.setEditorComposition(true, in: second)
         expectBlocked(session, current: second, target: first)
         #expect(session.tabs.isComposing)
-        session.tabs.setComposing(false, in: second)
+        session.setEditorComposition(false, in: second)
         session.requestMarkdownPreview()
         let preview = try #require(session.markdownPreview)
         expectBlocked(session, current: second, target: first)
@@ -204,10 +204,10 @@ struct WorkspaceTabNavigationTests {
         try #require(editor.hasMarkedText() && !session.tabs.isComposing)
         #expect(session.canOfferTabBarActions)
         expectBlocked(session, current: second, target: first)
-        session.tabs.setComposing(true, in: second)
+        session.setEditorComposition(true, in: second)
         #expect(!session.canOfferTabBarActions)
         editor.unmarkText()
-        session.tabs.setComposing(false, in: second)
+        session.setEditorComposition(false, in: second)
         #expect(session.canOfferTabBarActions)
         #expect(session.tabs.selectedID == second)
         session.selectTab(first)
@@ -320,7 +320,7 @@ struct WorkspaceTabNavigationTests {
         let session = WorkspaceSession(source: "原稿", appearanceStore: store)
         session.applyCommittedSource("未保存", to: try #require(session.tabs.selectedID))
         if reopening {
-            session.tabs.openReadOnly(try await SelectedTextFile.read(from: url))
+            session.appendReadOnlyTab(try await SelectedTextFile.read(from: url))
             session.requestReopenSelectedFile(legacyEncoding: .shiftJIS)
         } else {
             session.requestOpen()
@@ -359,7 +359,7 @@ struct WorkspaceTabNavigationTests {
         let draft = try #require(session.tabs.selectedID)
         session.applyCommittedSource("未保存", to: draft)
         let original = try await SelectedTextFile.read(from: url)
-        let opened = session.tabs.openReadOnly(original)
+        let opened = session.appendReadOnlyTab(original)
         let oldID = try #require(opened)
         let oldNumber = try #require(session.tabs.selectedTab).number
         while session.tabs.canCreateTab { session.newTab() }
@@ -448,7 +448,7 @@ struct WorkspaceTabNavigationTests {
         session.requestReopenSelectedFile(legacyEncoding: nil)
         #expect(session.openRequest == nil)
         let baseline = try await SelectedTextFile.read(from: url)
-        let opened = session.tabs.openReadOnly(baseline)
+        let opened = session.appendReadOnlyTab(baseline)
         let oldID = try #require(opened)
         let recovery = session.tabs.recoveryDrafts
         let modifiedBytes = Data([0x93, 0xFA, 0x0A])
@@ -464,7 +464,7 @@ struct WorkspaceTabNavigationTests {
                                                          legacyEncoding: #require(choice))
             if failure == .readCancelled { session.cancelOpenRead(id) }
             if failure == .selectionChanged {
-                let selected = session.tabs.select(draft)
+                let selected = session.activateTab(draft)
                 try #require(selected)
             }
             return result
@@ -578,9 +578,9 @@ struct WorkspaceTabNavigationTests {
             #expect(!session.tabs.isComposing)
             session.requestOpen()
             #expect(session.openRequest == nil)
-            session.tabs.setComposing(true, in: selected)
+            session.setEditorComposition(true, in: selected)
             #expect(session.tabs.isComposing && session.isFinishingCancelledOpen)
-            session.tabs.setComposing(false, in: selected)
+            session.setEditorComposition(false, in: selected)
             if returnsFile { return snapshot }
             throw SelectedTextFile.ReadError.changedWhileReading
         }
@@ -835,7 +835,7 @@ struct WorkspaceTabNavigationTests {
         let second = try #require(session.tabs.selectedID)
         session.newTab()
         let closed = try #require(session.tabs.selectedID)
-        try #require(session.tabs.requestCloseSelected() == .closed)
+        try #require(session.requestCloseActiveTab() == .closed)
         try #require(session.tabs.tabs.map(\.id) == [first, second])
         try #require(session.tabs.selectedID == second && session.canReorderTabs)
 

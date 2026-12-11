@@ -166,7 +166,7 @@ struct WorkspacePreviewPaneTests {
         let width = session.workspacePaneLayout(width: 900).previewWidth
         #expect(width == 220)
         #expect(session.resizeSidePane(.preview, to: .infinity, workspaceWidth: 900) == false)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.resizeSidePane(.preview, to: 300, workspaceWidth: 900) == false)
         #expect(session.workspacePaneLayout(width: 900).previewWidth == width)
         #expect(session.tabs.isComposing)
@@ -198,11 +198,11 @@ struct WorkspacePreviewPaneTests {
     @Test func paneTogglesDoNotChangePendingInputOrAnActiveSheetRequest() throws {
         let session = WorkspaceSession(source: "原稿")
         let id = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.canToggleSidePane == false)
         session.toggleSidePane(.documents)
         #expect(session.showsSidePane(.documents) && session.tabs.isComposing)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
 
         session.requestMarkdownPreview()
         let sheet = try #require(session.markdownPreview)
@@ -308,7 +308,7 @@ struct WorkspacePreviewPaneTests {
         case .revision: session.applyCommittedSource("次の版", to: expected.documentID)
         case .tab: session.newTab()
         case .paneHidden: session.toggleSidePane(.preview)
-        case .composing: session.tabs.setComposing(true, in: expected.documentID)
+        case .composing: session.setEditorComposition(true, in: expected.documentID)
         }
         session.requestMarkdownPreview(fromPane: expected)
         #expect(session.markdownPreview == nil)

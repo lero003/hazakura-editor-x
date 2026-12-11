@@ -463,7 +463,7 @@ struct WorkspaceRecoveryTests {
             let id = try #require(session.tabs.selectedID)
             let coordinator = TextKitEditor(initialText: source, documentID: id,
                                             canEdit: { session.canEditSource },
-                                            onCompositionChange: { session.tabs.setComposing($0, in: id) }) { text in
+                                            onCompositionChange: { session.setEditorComposition($0, in: id) }) { text in
                 session.applyCommittedSource(text, to: id)
             }.makeCoordinator()
             let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)
@@ -594,7 +594,7 @@ struct WorkspaceRecoveryTests {
                                replacementRange: NSRange(location: NSNotFound, length: 0))
             try #require(view.hasMarkedText() && !session.tabs.isComposing)
         } else {
-            session.tabs.setComposing(true, in: documentID)
+            session.setEditorComposition(true, in: documentID)
         }
         let ranges = [view.selectedRange(), view.markedRange()]
 
@@ -608,7 +608,7 @@ struct WorkspaceRecoveryTests {
         #expect(window.firstResponder === view)
         #expect([view.selectedRange(), view.markedRange()] == ranges)
 
-        if native { view.unmarkText() } else { session.tabs.setComposing(false, in: documentID) }
+        if native { view.unmarkText() } else { session.setEditorComposition(false, in: documentID) }
         #expect(session.recoveryDeletionInputIsCommitted)
         #expect(try await store.drafts() == listed)
         let refreshed = try await session.recoveryCandidates()
@@ -652,7 +652,7 @@ struct WorkspaceRecoveryTests {
         let deletion = Task.immediate { @MainActor in try await session.forgetRecoveryCandidate(reviewed) }
 
         switch change {
-        case .composition: session.tabs.setComposing(true, in: id)
+        case .composition: session.setEditorComposition(true, in: id)
         case .sheetDismissed: session.showsRecovery = false
         }
         release.continuation.finish()

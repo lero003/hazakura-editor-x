@@ -104,7 +104,7 @@ struct WorkspaceEditRescueTests {
         switch blocker {
         case .adoptionInFlight: break
         case .modelComposition:
-            session.tabs.setComposing(true, in: fixture.documentID)
+            session.setEditorComposition(true, in: fixture.documentID)
             try #require(session.tabs.isComposing)
         case .nativeComposition:
             fixture.editor.reportsMarkedText = true
@@ -118,7 +118,7 @@ struct WorkspaceEditRescueTests {
 
         switch blocker {
         case .adoptionInFlight: session.finishReviewedEditCommit(confirmed: false)
-        case .modelComposition: session.tabs.setComposing(false, in: fixture.documentID)
+        case .modelComposition: session.setEditorComposition(false, in: fixture.documentID)
         case .nativeComposition: fixture.editor.reportsMarkedText = false
         }
         session.requestEditRescueCopy()
@@ -278,11 +278,11 @@ struct WorkspaceEditRescueTests {
         try #require(session.isBusy == false)
         #expect(session.currentEditRescueReceiptID() == receiptID)
 
-        session.tabs.setComposing(true, in: fixture.documentID)
+        session.setEditorComposition(true, in: fixture.documentID)
         try #require(session.tabs.isComposing)
         #expect(session.currentEditRescueReceiptID() == nil)
         #expect(session.closeAfterEditRescue(receiptID) == false)
-        session.tabs.setComposing(false, in: fixture.documentID)
+        session.setEditorComposition(false, in: fixture.documentID)
         #expect(session.currentEditRescueReceiptID() == receiptID)
 
         fixture.editor.reportsMarkedText = true

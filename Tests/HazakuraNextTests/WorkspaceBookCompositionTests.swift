@@ -72,7 +72,7 @@ struct WorkspaceBookCompositionTests {
         let reopened = WorkspaceSession(source: "未選択", bookCompositionStore: try fixture.makeStore())
         let first = try await open(chapters.first, in: reopened)
         let comparison = try await SelectedTextFile.read(from: chapters.second)
-        let comparisonID = reopened.tabs.openComparisonSnapshot(comparison)
+        let comparisonID = reopened.appendComparisonTab(comparison)
         try #require(comparisonID != nil)
         let firstRequest = try requestBook(in: reopened)
         let missingState = snapshot(of: reopened)
@@ -137,7 +137,7 @@ struct WorkspaceBookCompositionTests {
         let scratch = try #require(session.tabs.selectedID)
         let first = try await open(chapters.first, in: session)
         let second = try await open(chapters.second, in: session)
-        let selectedScratch = session.tabs.select(scratch)
+        let selectedScratch = session.activateTab(scratch)
         try #require(selectedScratch)
         let stale = try requestBook(in: session)
         session.dismissBookPreview(stale)
@@ -150,11 +150,11 @@ struct WorkspaceBookCompositionTests {
         let reversedIDs = [first, second]
 
         expectActionsRejected(by: .expired, request: stale, in: session, attempting: reversedIDs, replacing: saved)
-        session.tabs.setComposing(true, in: scratch)
+        session.setEditorComposition(true, in: scratch)
         try #require(session.tabs.isComposing)
         expectActionsRejected(by: .expired, request: current, in: session, attempting: reversedIDs, replacing: saved)
         #expect(session.tabs.isComposing)
-        session.tabs.setComposing(false, in: scratch)
+        session.setEditorComposition(false, in: scratch)
         #expect(try session.loadBookCompositionOrder(current) == .ready(orderedIDs))
         try #require(session.confirmBookPreview(current, orderedTabIDs: orderedIDs) != nil)
         expectActionsRejected(by: .expired, request: current, in: session, attempting: reversedIDs, replacing: saved)
@@ -207,7 +207,7 @@ struct WorkspaceBookCompositionTests {
 
     private func open(_ url: URL, in session: WorkspaceSession, sourceLocation: SourceLocation = #_sourceLocation) async throws -> UUID {
         let file = try await SelectedTextFile.read(from: url)
-        let id = session.tabs.openReadOnly(file)
+        let id = session.appendReadOnlyTab(file)
         return try #require(id, sourceLocation: sourceLocation)
     }
 

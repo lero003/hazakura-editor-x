@@ -171,12 +171,12 @@ struct RecoveryCheckpointQueueTests {
         #expect(await store.history == [.checkpoint(committed)])
         #expect(!queue.hasCheckpointed(committed))
 
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(!session.canOfferRecoveryCheckpointRetry)
         session.retryRecoveryCheckpoints()
         await queue.waitForCurrentWorker()
         #expect(await store.history == [.checkpoint(committed)])
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
 
         try #require(session.canOfferRecoveryCheckpointRetry)
         session.retryRecoveryCheckpoints()

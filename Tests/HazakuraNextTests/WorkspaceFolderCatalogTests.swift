@@ -242,11 +242,11 @@ struct WorkspaceFolderCatalogTests {
             #expect(store.loadTabs(for: record)?.tabs.first?.position?.editor.selection == selection)
 
             // IME must not activate or consume the still-unvisited tab.
-            reopened.tabs.setComposing(true, in: selected.id)
+            reopened.setEditorComposition(true, in: selected.id)
             reopened.selectTab(firstTab.id)
             #expect(reopened.tabs.selectedID == selected.id)
             #expect(reopened.editorTabs.map(\.id) == [selected.id])
-            reopened.tabs.setComposing(false, in: selected.id)
+            reopened.setEditorComposition(false, in: selected.id)
 
             reopened.selectTab(firstTab.id)
             let firstVisit = try await nativeEditors(in: host.view, afterActivating: source)
@@ -2015,11 +2015,11 @@ struct WorkspaceFolderCatalogTests {
                     session.workspaceDocumentsLayoutChanged(width: 900)
                     return SelectedOpenAccess(droppedURL: parent)
                 case .composing:
-                    session.tabs.setComposing(true, in: draftID)
+                    session.setEditorComposition(true, in: draftID)
                     return SelectedOpenAccess(droppedURL: parent)
                 }
             })
-            if selection == .composing { session.tabs.setComposing(false, in: draftID) }
+            if selection == .composing { session.setEditorComposition(false, in: draftID) }
 
             #expect(!session.isBusy && session.folderCatalogRequest == nil)
             #expect(session.tabs.selectedID == draftID && session.tabs.recoveryDrafts == recovery)
@@ -2098,7 +2098,7 @@ struct WorkspaceFolderCatalogTests {
             let identityMatches = match == .readOnlyIdentity || match == .editableIdentity
             try #require(entry.identifiesSameFile(as: openedFile) == identityMatches)
             if opened.isReadOnly == false {
-                let edit = session.tabs.applyCommittedSource("未保存の編集\r\n", to: opened.id)
+                let edit = session.commitTabSource("未保存の編集\r\n", to: opened.id)
                 try #require(edit != nil)
             }
             let drafts = session.tabs.recoveryDrafts
@@ -2175,7 +2175,7 @@ struct WorkspaceFolderCatalogTests {
             let request = try #require(session.folderCatalogRequest)
             if startsComposition {
                 let selectedID = try #require(session.tabs.selectedID)
-                session.tabs.setComposing(true, in: selectedID)
+                session.setEditorComposition(true, in: selectedID)
             } else {
                 session.workspaceDocumentsLayoutChanged(width: 639)
                 session.workspaceDocumentsLayoutChanged(width: 900)
@@ -2339,15 +2339,15 @@ struct WorkspaceFolderCatalogTests {
             await session.trashSidebarEntry(request, confirm: {
                 // Seed the model directly to make a matching tab appear while the UI is busy.
                 if copySource {
-                    guard let readOnlyID = session.tabs.openReadOnly(snapshot),
-                          let copyID = session.tabs.makeEditableCopyOfSelection(), session.tabs.select(readOnlyID),
-                          session.tabs.requestCloseSelected() == .closed, session.tabs.select(copyID) else {
+                    guard let readOnlyID = session.appendReadOnlyTab(snapshot),
+                          let copyID = session.appendEditableCopyOfSelection(), session.activateTab(readOnlyID),
+                          session.requestCloseActiveTab() == .closed, session.activateTab(copyID) else {
                         Issue.record("Could not stage a copy without its read-only source tab.")
                         return false
                     }
                     protectedID = copyID
                 } else {
-                    protectedID = session.tabs.openEditable(snapshot)
+                    protectedID = session.appendEditableTab(snapshot)
                 }
                 guard let protectedID else {
                     Issue.record("Could not stage the open original.")
@@ -3025,7 +3025,7 @@ struct WorkspaceFolderCatalogTests {
             try #require(session.requestSidebarMarkdownCreation(reportID: reportID, presentationID: presentationID, name: "新規.md"))
             let id = try #require(session.folderCatalogRequest)
             await session.createSidebarMarkdown(id) { useSelection in
-                if composing { session.tabs.setComposing(true, in: draft) } else { session.cancelFolderCatalog(id) }
+                if composing { session.setEditorComposition(true, in: draft) } else { session.cancelFolderCatalog(id) }
                 await useSelection(root)
             }
             #expect(FileManager.default.fileExists(atPath: root.appending(path: "新規.md").path) == false)
@@ -3099,7 +3099,7 @@ struct WorkspaceFolderCatalogTests {
             let id = try #require(session.folderCatalogRequest)
             await session.createSidebarMarkdown(id) { useSelection in
                 if outcome == .cancelled { session.cancelFolderCatalog(id) }
-                if outcome == .composing { session.tabs.setComposing(true, in: draft) }
+                if outcome == .composing { session.setEditorComposition(true, in: draft) }
                 let selection = switch outcome {
                 case .wrongFolder: child
                 case .wrongAncestor: root
@@ -3107,7 +3107,7 @@ struct WorkspaceFolderCatalogTests {
                 }
                 await useSelection(selection)
             }
-            if outcome == .composing { session.tabs.setComposing(false, in: draft) }
+            if outcome == .composing { session.setEditorComposition(false, in: draft) }
 
             #expect(session.canReturnToSidebarParent && !session.isBusy)
             #expect(session.tabs.selectedID == draft && session.tabs.recoveryDrafts == drafts)
@@ -3245,9 +3245,9 @@ struct WorkspaceFolderCatalogTests {
             await session.readFolderCatalog(parentID) { catalog }
 
             #expect(session.requestSidebarSubfolder(reportID: UUID(), childID: row.id) == false)
-            session.tabs.setComposing(true, in: draft)
+            session.setEditorComposition(true, in: draft)
             #expect(session.requestSidebarSubfolder(reportID: parentID, childID: row.id) == false)
-            session.tabs.setComposing(false, in: draft)
+            session.setEditorComposition(false, in: draft)
             try #require(session.requestSidebarSubfolder(reportID: parentID, childID: row.id))
             let cancelledID = try #require(session.folderCatalogRequest)
             await session.readFolderCatalog(cancelledID) {
@@ -3352,9 +3352,9 @@ struct WorkspaceFolderCatalogTests {
         session.dismissSidebarFolderCatalog(id)
         #expect(session.sidebarFolderCatalog?.id == id && view.hasMarkedText())
         view.unmarkText()
-        session.tabs.setComposing(true, in: document)
+        session.setEditorComposition(true, in: document)
         #expect(session.prepareSidebarFolderEntry(reportID: id, presentationID: presentationID, entryID: entry.id) == false)
-        session.tabs.setComposing(false, in: document)
+        session.setEditorComposition(false, in: document)
         session.requestFolderCatalog()
         let sheetID = try #require(session.folderCatalogRequest)
         await session.readFolderCatalog(sheetID) { catalog }
@@ -3383,15 +3383,15 @@ struct WorkspaceFolderCatalogTests {
     @Test func initialAndLateCompositionDoNotPresentTheCatalog() async throws {
         let session = WorkspaceSession(source: "サンプル")
         let selected = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: selected)
+        session.setEditorComposition(true, in: selected)
         session.requestFolderCatalog()
         #expect(session.folderCatalogRequest == nil)
-        session.tabs.setComposing(false, in: selected)
+        session.setEditorComposition(false, in: selected)
         session.requestFolderCatalog()
         let id = try #require(session.folderCatalogRequest)
         let catalog = try await fixtureCatalog()
         await session.readFolderCatalog(id) {
-            session.tabs.setComposing(true, in: selected)
+            session.setEditorComposition(true, in: selected)
             return catalog
         }
         #expect(session.folderCatalogReport == nil)
@@ -3637,7 +3637,7 @@ struct WorkspaceFolderCatalogTests {
                     session.requestOpen()
                     #expect(session.openRequest == nil)
                 } else {
-                    session.tabs.setComposing(true, in: draftID)
+                    session.setEditorComposition(true, in: draftID)
                 }
                 return .init(file: file)
             }

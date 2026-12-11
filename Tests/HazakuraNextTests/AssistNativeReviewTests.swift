@@ -771,7 +771,7 @@ struct AssistNativeReviewTests {
             let commits = CommitPublications()
             let coordinator = TextKitEditor(initialText: source, documentID: id,
                                             canEdit: { session.canEditSource },
-                                            onCompositionChange: { session.tabs.setComposing($0, in: id) }) { text in
+                                            onCompositionChange: { session.setEditorComposition($0, in: id) }) { text in
                 if commits.shouldPublish(text) { session.applyCommittedSource(text, to: id) }
             }.makeCoordinator()
             let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)

@@ -234,8 +234,8 @@ struct WorkspaceOriginalDiskCheckTests {
                     session.cancelOriginalComparison(request)
                 case .selectionRoundTrip:
                     // Simulate native/model selection callbacks while the UI action is disabled.
-                    let moved = session.tabs.select(otherID)
-                    let returned = session.tabs.select(tab.id)
+                    let moved = session.activateTab(otherID)
+                    let returned = session.activateTab(tab.id)
                     #expect(moved && returned)
                 case .laterEdit:
                     session.applyCommittedSource("確認中に確定した推敲\n", to: tab.id)

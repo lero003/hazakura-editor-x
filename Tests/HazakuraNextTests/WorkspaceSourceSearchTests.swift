@@ -316,7 +316,7 @@ struct WorkspaceSourceSearchTests {
         let firstMatch = try #require(first.results.matches.first)
         let secondMatch = try #require(second.results.matches.first)
         #expect(!session.selectSourceSearchMatch(request.id, reportID: first.id, matchID: firstMatch.id))
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.sourceSearchRequest == nil)
         #expect(!session.selectSourceSearchMatch(request.id, reportID: second.id, matchID: secondMatch.id))
         session.requestSourceSearch()

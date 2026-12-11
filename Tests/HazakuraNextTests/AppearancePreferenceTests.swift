@@ -84,7 +84,7 @@ struct AppearancePreferenceTests {
         session.setAppearance(.dark)
         try #require(store.load() == .dark)
 
-        session.tabs.setComposing(true, in: tab)
+        session.setEditorComposition(true, in: tab)
         try #require(session.tabs.isComposing)
         try #require(session.hasNativeMarkedText == false)
         #expect(session.canSetAppearance == false)
@@ -94,7 +94,7 @@ struct AppearancePreferenceTests {
         #expect(suite.record["appearance"] as? String == "dark")
         #expect(window.appearance?.name == .darkAqua)
 
-        session.tabs.setComposing(false, in: tab)
+        session.setEditorComposition(false, in: tab)
         try #require(session.canSetAppearance)
         #expect(suite.record["appearance"] as? String == "dark")
         #expect(window.appearance?.name == .darkAqua)

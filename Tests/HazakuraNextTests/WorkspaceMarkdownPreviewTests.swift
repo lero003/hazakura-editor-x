@@ -6,6 +6,27 @@ import Testing
 
 @MainActor
 struct WorkspaceMarkdownPreviewTests {
+    @Test func aDismissalFromLineJumpCannotReleaseTheNextReaderPresentation() throws {
+        let session = WorkspaceSession(source: "# 原稿\r\n\r\n本文")
+        session.requestLineJump()
+        let jump = try #require(session.lineJumpRequest)
+        #expect(session.isBusy)
+
+        session.requestMarkdownPreview()
+        #expect(session.markdownPreview == nil)
+        session.dismissWorkspacePresentation(jump.id)
+        session.requestMarkdownPreview()
+        let reader = try #require(session.markdownPreview)
+
+        session.dismissWorkspacePresentation(jump.id)
+        #expect(session.markdownPreview?.id == reader.id)
+        #expect(session.isBusy)
+        session.workspaceViewDidDisappear()
+        #expect(session.markdownPreview == nil)
+        #expect(!session.isBusy)
+        #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(reader.source.utf8) == true)
+    }
+
     @Test(arguments: [false, true])
     func readerFreezesLanguageAndSourceWhenOpened(fromPane: Bool) throws {
         let domain = "dev.hazakura.single-reader-language-test.\(UUID())"
@@ -80,10 +101,10 @@ struct WorkspaceMarkdownPreviewTests {
     @Test func previewWaitsForCompositionAndAStaleDismissDoesNotCloseAReopenedPreview() throws {
         let session = WorkspaceSession(source: "初稿")
         let id = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         session.requestMarkdownPreview()
         #expect(session.markdownPreview == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.requestMarkdownPreview()
         let first = try #require(session.markdownPreview)
         // A late commit from AppKit must be preserved, not used to rewrite the open sheet.
@@ -213,7 +234,7 @@ struct WorkspaceMarkdownPreviewTests {
         let store = try #require(AppearancePreferenceStore(suiteName: domain))
         store.saveMenuLanguage(.english)
         let session = WorkspaceSession(source: "初稿", appearanceStore: store)
-        let opened = session.tabs.openReadOnly(snapshot)
+        let opened = session.appendReadOnlyTab(snapshot)
         let id = try #require(opened)
         session.requestMarkdownPreview()
         let preview = try #require(session.markdownPreview)
@@ -240,7 +261,7 @@ struct WorkspaceMarkdownPreviewTests {
         session.requestMarkdownPreview()
         #expect(session.markdownPreview == nil)
         if let id = session.saveCopyRequest?.id { session.cancelSaveCopy(id) }
-        let closed = session.tabs.requestCloseSelected()
+        let closed = session.requestCloseActiveTab()
         #expect(closed == .closed)
         session.requestMarkdownPreview()
         #expect(session.markdownPreview == nil)
@@ -339,20 +360,20 @@ struct WorkspaceMarkdownPreviewTests {
         let id = try #require(session.tabs.selectedID)
         session.newTab()
         let other = try #require(session.tabs.selectedID)
-        session.tabs.select(id)
+        session.activateTab(id)
         session.requestMarkdownPreview()
         let preview = try #require(session.markdownPreview)
         #expect(session.requestMarkdownReveal(preview.id, offset: 0))
         session.dismissMarkdownPreview(preview.id)
-        session.tabs.select(other)
-        session.tabs.select(id)
+        session.activateTab(other)
+        session.activateTab(id)
         #expect(session.readySourceRevealID == nil)
         session.requestMarkdownPreview()
         let next = try #require(session.markdownPreview)
         #expect(session.requestMarkdownReveal(next.id, offset: 0))
         session.dismissMarkdownPreview(next.id)
-        session.tabs.setComposing(true, in: id)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(true, in: id)
+        session.setEditorComposition(false, in: id)
         #expect(session.readySourceRevealID == nil)
     }
 
@@ -365,7 +386,7 @@ struct WorkspaceMarkdownPreviewTests {
         #expect(session.requestMarkdownReveal(preview.id, offset: 0))
         session.dismissMarkdownPreview(preview.id)
         session.newTab()
-        let closed = session.tabs.requestCloseSelected()
+        let closed = session.requestCloseActiveTab()
         #expect(closed == .closed)
         #expect(session.tabs.selectedID == id)
         #expect(session.takeSourceReveal(preview.id, documentID: id, editorSource: source) == nil)

@@ -17,7 +17,7 @@ struct WorkspaceEPUBExportTests {
         try Data(committed.utf8).write(to: original)
         let selected = try await SelectedTextFile.read(from: original)
         let session = WorkspaceSession(source: "# 選択していない原稿")
-        let opened = session.tabs.openReadOnly(selected)
+        let opened = session.appendReadOnlyTab(selected)
         let documentID = try #require(opened)
         let revision = try #require(session.tabs.selectedTab?.document.revision)
 
@@ -287,7 +287,7 @@ struct WorkspaceEPUBExportTests {
             session.applyCommittedSource("# 編集", to: documentID)
             session.applyCommittedSource(original, to: documentID)
         case .modelComposition:
-            session.tabs.setComposing(true, in: documentID)
+            session.setEditorComposition(true, in: documentID)
             try #require(session.tabs.isComposing)
         }
         let drafts = session.tabs.recoveryDrafts

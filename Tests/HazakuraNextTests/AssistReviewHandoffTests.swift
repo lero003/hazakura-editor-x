@@ -216,10 +216,10 @@ struct AssistReviewHandoffTests {
         #expect(reopened.id != record.id)
         fixture.session.assistIntegration?.dismissAppliedAssistReview(record.id)
         #expect(fixture.session.assistIntegration?.appliedAssistReview?.id == reopened.id)
-        try #require(fixture.session.tabs.newTab() != nil)
+        try #require(fixture.session.appendScratchTab() != nil)
         #expect(fixture.session.assistIntegration?.appliedAssistReview == nil)
         #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
-        fixture.session.tabs.select(fixture.documentID)
+        fixture.session.activateTab(fixture.documentID)
         #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview == true)
         fixture.session.window = nil
         fixture.session.window = fixture.window
@@ -437,7 +437,7 @@ struct AssistReviewHandoffTests {
             window.endSheet(sheet, returnCode: .OK)
             fixture.endSimulatedSheet()
         case .staleTab:
-            fixture.session.tabs.newTab()
+            fixture.session.appendScratchTab()
             try sendButtonAction(controls.generate)
             fixture.endSimulatedSheet()
         case .stillAttached:
@@ -968,9 +968,9 @@ struct AssistReviewHandoffTests {
         let (handoff, review, sheet) = try await fixture.openReview()
         try #require(handoff.approve(reviewID: review.id, in: sheet))
 
-        fixture.session.tabs.setComposing(true, in: fixture.documentID)
+        fixture.session.setEditorComposition(true, in: fixture.documentID)
         try #require(fixture.session.tabs.isComposing)
-        fixture.session.tabs.setComposing(false, in: fixture.documentID)
+        fixture.session.setEditorComposition(false, in: fixture.documentID)
         try #require(fixture.session.tabs.isComposing == false)
         try #require(fixture.window.attachedSheet === sheet)
         fixture.endSimulatedSheet()
@@ -990,7 +990,7 @@ struct AssistReviewHandoffTests {
         case "noKey": fixture.window.reportsKey = false
         case "noFocus": try #require(fixture.window.makeFirstResponder(nil))
         case "busy": fixture.session.requestOpen()
-        case "composition": fixture.session.tabs.setComposing(true, in: fixture.documentID)
+        case "composition": fixture.session.setEditorComposition(true, in: fixture.documentID)
         case "otherWindow": fixture.session.window = otherWindow
         case "staleVersion":
             fixture.session.applyCommittedSource("異なる版", to: fixture.documentID)
@@ -1136,7 +1136,7 @@ struct AssistReviewHandoffTests {
             let id = try #require(session.tabs.selectedID)
             let coordinator = TextKitEditor(initialText: Self.source, documentID: id,
                                             canEdit: { session.canEditSource },
-                                            onCompositionChange: { session.tabs.setComposing($0, in: id) }) { source in
+                                            onCompositionChange: { session.setEditorComposition($0, in: id) }) { source in
                 session.applyCommittedSource(source, to: id)
             }.makeCoordinator()
             let scroll = TextKitEditor.makeScrollView(initialText: Self.source, documentID: id, coordinator: coordinator)

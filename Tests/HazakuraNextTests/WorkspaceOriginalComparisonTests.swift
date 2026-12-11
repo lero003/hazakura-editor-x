@@ -339,7 +339,7 @@ struct WorkspaceOriginalComparisonTests {
             if edit {
                 session.applyCommittedSource("次の版", to: documentID)
             } else {
-                try #require(session.tabs.openReadOnly(baseline) != nil)
+                try #require(session.appendReadOnlyTab(baseline) != nil)
                 session.makeEditableCopy()
             }
             let current = try #require(session.markdownPreviewRevision)
@@ -578,10 +578,10 @@ struct WorkspaceOriginalComparisonTests {
 
     @Test func rejectsCancelledOrStaleResultsAndDoesNotIssueAnotherRead() async throws {
         try await withOriginal { _, baseline, session, documentID in
-            session.tabs.setComposing(true, in: documentID)
+            session.setEditorComposition(true, in: documentID)
             session.requestOriginalComparison()
             #expect(session.comparisonRequestID == nil)
-            session.tabs.setComposing(false, in: documentID)
+            session.setEditorComposition(false, in: documentID)
 
             session.requestOriginalComparison()
             let cancelled = try #require(session.comparisonRequestID)
@@ -687,7 +687,7 @@ struct WorkspaceOriginalComparisonTests {
                 #expect(session.comparisonRequestID == nil)
             case .cancelTask: operation.cancel()
             case .edit: session.applyCommittedSource("比較中に確定した文", to: documentID)
-            case .compose: session.tabs.setComposing(true, in: documentID)
+            case .compose: session.setEditorComposition(true, in: documentID)
             }
             release.continuation.finish()
             await operation.value
@@ -737,7 +737,7 @@ struct WorkspaceOriginalComparisonTests {
             store.saveMenuLanguage(.english)
 
             await session.readOriginalComparison(id) { _ in
-                if composing { session.tabs.setComposing(true, in: documentID) }
+                if composing { session.setEditorComposition(true, in: documentID) }
                 throw SelectedTextFile.ReadError.changedWhileReading
             }
 
@@ -811,10 +811,10 @@ struct WorkspaceOriginalComparisonTests {
             let capturedBytes = Data([0xFE, 0xFF]) + (try #require(capturedSource.data(using: .utf16BigEndian)))
             try capturedBytes.write(to: url, options: []) // Keep the file identity; only change its bytes.
             while session.tabs.tabs.count < ScratchTabs.limit - 1 {
-                let added = session.tabs.newTab()
+                let added = session.appendScratchTab()
                 try #require(added != nil)
             }
-            let selectedDraft = session.tabs.select(documentID)
+            let selectedDraft = session.activateTab(documentID)
             try #require(selectedDraft)
             let oldTabs = session.tabs.tabs
             let oldDraft = try #require(session.tabs.selectedTab)
@@ -864,9 +864,9 @@ struct WorkspaceOriginalComparisonTests {
 
             // Remove the read-only reference and return to the draft so neither capacity nor
             // selection would prevent a replay if the report had not really been consumed.
-            let closedReference = session.tabs.requestCloseSelected()
+            let closedReference = session.requestCloseActiveTab()
             try #require(closedReference == .closed)
-            let reselected = session.tabs.select(documentID)
+            let reselected = session.activateTab(documentID)
             try #require(reselected)
             expectOpenRejected(in: session, requestedID: report.id, retainedReportID: nil)
         }
@@ -897,12 +897,12 @@ struct WorkspaceOriginalComparisonTests {
             if rejection == .otherSelection {
                 let readOnlyTab = session.tabs.tabs.first(where: \.isReadOnly)
                 let original = try #require(readOnlyTab)
-                let selectedOriginal = session.tabs.select(original.id)
+                let selectedOriginal = session.activateTab(original.id)
                 try #require(selectedOriginal)
-                let copy = session.tabs.makeEditableCopyOfSelection()
+                let copy = session.appendEditableCopyOfSelection()
                 let created: UUID = try #require(copy)
                 secondDraft = created
-                let reselected = session.tabs.select(documentID)
+                let reselected = session.activateTab(documentID)
                 try #require(reselected)
             } else {
                 secondDraft = nil
@@ -927,17 +927,17 @@ struct WorkspaceOriginalComparisonTests {
             case .otherSelection:
                 // An independent copy can share the baseline, text, and revision, but not the document ID.
                 let otherID = try #require(secondDraft)
-                let selectedOther = session.tabs.select(otherID)
+                let selectedOther = session.activateTab(otherID)
                 try #require(selectedOther)
             case .composing:
-                session.tabs.setComposing(true, in: documentID)
+                session.setEditorComposition(true, in: documentID)
                 try #require(session.tabs.isComposing)
             case .full:
                 while session.tabs.tabs.count < ScratchTabs.limit {
-                    let added = session.tabs.newTab()
+                    let added = session.appendScratchTab()
                     try #require(added != nil)
                 }
-                let reselected = session.tabs.select(documentID)
+                let reselected = session.activateTab(documentID)
                 try #require(reselected)
             }
             let requestedID: UUID
@@ -970,7 +970,7 @@ struct WorkspaceOriginalComparisonTests {
         let baseline = try await SelectedTextFile.read(from: url)
 
         let session = WorkspaceSession(source: "")
-        session.tabs.openReadOnly(baseline)
+        session.appendReadOnlyTab(baseline)
         session.makeEditableCopy()
         let documentID = try #require(session.tabs.selectedID)
         session.applyCommittedSource(draftSource, to: documentID)
@@ -1041,7 +1041,7 @@ struct WorkspaceOriginalComparisonTests {
         let session = WorkspaceSession(source: "サンプル", appearanceStore: appearanceStore)
         session.requestOriginalComparison()
         #expect(session.comparisonRequestID == nil)
-        session.tabs.openReadOnly(baseline)
+        session.appendReadOnlyTab(baseline)
         session.makeEditableCopy()
         let id = try #require(session.tabs.selectedID)
         session.workspacePreviewLayoutChanged(width: 900)

@@ -1,0 +1,251 @@
+import AppKit
+import Foundation
+import HazakuraNextCore
+import HazakuraNextEditor
+
+extension WorkspaceSession {
+    struct MarkdownPreviewRevision: Hashable {
+        let presentationID: UUID
+        let documentID: UUID
+        let revision: UInt64
+    }
+
+    struct MarkdownPaneReadingPosition: Equatable {
+        let revision: MarkdownPreviewRevision
+        let blockIndex: Int
+    }
+
+    struct MarkdownPreviewSnapshot: Identifiable {
+        let id = UUID()
+        let documentID: UUID
+        let revision: UInt64
+        let title: String
+        let source: String
+        let readingResume: MarkdownReadingResume
+        let language: WorkspaceMenuLanguage
+        var isHTMLDocument = false
+        var workspaceImageTargetID: UUID? = nil
+        var includesWorkspaceImage: Bool { workspaceImageTargetID != nil }
+    }
+    var canPreviewMarkdown: Bool { canStartPresentationAction && tabs.selectedTab != nil }
+
+    func canOpenPreviewLink(from documentID: UUID, previewID: UUID? = nil) -> Bool {
+        guard window?.attachedSheet == nil, !tabs.isComposing, !hasNativeMarkedText else { return false }
+        if let previewID {
+            guard let current = markdownPreview, current.id == previewID, current.documentID == documentID else {
+                return false
+            }
+            return pendingDiscard == nil && !hasExclusiveOperation(excluding: .markdownPreview)
+        }
+        return canStartPresentationAction && tabs.selectedID == documentID
+    }
+
+    func openPreviewLink(_ url: URL, from documentID: UUID, previewID: UUID? = nil) {
+        _ = openPreviewLinkTask(url, from: documentID, previewID: previewID)
+    }
+
+    @discardableResult
+    func openPreviewLinkTask(_ url: URL, from documentID: UUID, previewID: UUID? = nil) -> Task<Void, Never>? {
+        guard canOpenPreviewLink(from: documentID, previewID: previewID) else { return nil }
+        let language = savedMenuLanguage
+        if let scheme = url.scheme?.lowercased() {
+            if ["http", "https", "mailto", "tel"].contains(scheme) {
+                _ = openExternalPreviewURL(url)
+            } else {
+                fileNotice = language.title("このリンク形式は開けません。", "This link scheme cannot be opened.", "このりんくのかたちはひらけません。")
+            }
+            return nil
+        }
+        let rawPath = url.relativePath
+        if rawPath.isEmpty { return nil }
+        guard !rawPath.hasPrefix("/") else {
+            fileNotice = language.title("ワークスペース外の絶対パスは開けません。", "Absolute paths outside the workspace cannot be opened.", "わーくすぺーすのそとのぱすはひらけません。")
+            return nil
+        }
+        guard let rootAccess = sidebarRootAccess, let rootCatalog = sidebarFolderTrail.first?.catalog,
+              let currentURL = mediaBase(for: documentID) else {
+            fileNotice = language.title("相対リンクを開くには、原稿を含むワークスペースフォルダを開いてください。",
+                                        "Open the workspace folder containing this manuscript to follow relative links.",
+                                        "そうたいりんくをひらくには、げんこうのわーくすぺーすふぉるだをひらいてください。")
+            return nil
+        }
+        let rootComponents = rootAccess.url.pathComponents
+        let docParentComponents = currentURL.deletingLastPathComponent().pathComponents
+        guard docParentComponents.starts(with: rootComponents) else {
+            fileNotice = language.title("選択中のワークスペース外のファイルは開けません。",
+                                        "Files outside the selected workspace cannot be opened.",
+                                        "えらんだわーくすぺーすのそとのふぁいるはひらけません。")
+            return nil
+        }
+        var resolved = Array(docParentComponents.dropFirst(rootComponents.count))
+        for part in rawPath.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                guard !resolved.isEmpty else {
+                    fileNotice = language.title("選択中のワークスペース外のファイルは開けません。",
+                                                "Files outside the selected workspace cannot be opened.",
+                                                "えらんだわーくすぺーすのそとのふぁいるはひらけません。")
+                    return nil
+                }
+                resolved.removeLast()
+            } else {
+                resolved.append(String(part))
+            }
+        }
+        guard let targetName = resolved.last else { return nil }
+        let targetParentPath = resolved.dropLast().joined(separator: "/")
+        let owner = window
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let snapshot = try await WorkspaceQuickOpen.scan(root: rootCatalog, at: rootAccess.url)
+                guard self.window === owner, self.sidebarRootAccess === rootAccess,
+                      self.canOpenPreviewLink(from: documentID, previewID: previewID) else { return }
+                guard let hit = snapshot.bookHits.first(where: { $0.parentPath == targetParentPath && $0.name == targetName }) else {
+                    self.fileNotice = language.title("リンク先の対応ファイルがワークスペース内に見つかりません。",
+                                                     "The linked supported file was not found in the workspace.",
+                                                     "りんくさきのふぁいるがわーくすぺーすにみつかりません。")
+                    return
+                }
+                let result = try await snapshot.read(hit.id, from: rootAccess.url)
+                guard self.window === owner, self.sidebarRootAccess === rootAccess,
+                      self.canOpenPreviewLink(from: documentID, previewID: previewID) else { return }
+                if let existing = self.openTab(matching: result.file) {
+                    _ = self.activateTab(existing.id)
+                    if let id = self.markdownPreview?.id { self.dismissPresentation(id) }
+                    if let held = self.selectedOriginalAccess[existing.id], SourceEquality.matches(held.url.path, result.url.path),
+                       let change = self.reopenedDiskChange(for: existing, disk: result.file, language: language) {
+                        self.currentFileNotice = .reopenedDiskChange(change)
+                    }
+                    return
+                }
+                if self.selectedOriginalAccess.values.contains(where: { $0.url.pathComponents == result.url.pathComponents }) {
+                    self.fileNotice = language.title("同じ場所の原稿が開いています。開いているタブで原本の版を確認してください。",
+                                                     "A manuscript at this path is already open. Compare versions from that tab.",
+                                                     "おなじばしょのげんこうがひらいています。ひらいているたぶでもとのはんをかくにんしてください。")
+                    return
+                }
+                guard self.admitSourceToEditor(result.file.source, language: language) else { return }
+                if self.supportsEditableOriginals {
+                    let parent = result.parent == rootAccess.url ? rootAccess
+                        : SelectedOpenAccess(validatedDescendant: result.parent, retaining: rootAccess)
+                    if self.openEditableOriginal(result.file,
+                                                 access: SelectedOpenAccess(validatedDescendant: result.url, retaining: parent),
+                                                 language: language) != nil {
+                        if let id = self.markdownPreview?.id { self.dismissPresentation(id) }
+                    }
+                } else if let opened = self.appendReadOnlyTab(result.file) {
+                    self.openedPaths[opened] = result.url.path(percentEncoded: false)
+                    if let id = self.markdownPreview?.id { self.dismissPresentation(id) }
+                } else {
+                    self.fileNotice = language.title("開けませんでした。別のタブを閉じてからお試しください。",
+                                                     "Close another tab before opening this file.",
+                                                     "ひらけませんでした。べつのたぶをとじてからおためしください。")
+                }
+            } catch {
+                guard self.window === owner else { return }
+                self.fileNotice = language.title("リンク先のファイルを開けませんでした。",
+                                                 "Could not open the linked file.",
+                                                 "りんくさきのふぁいるをひらけませんでした。")
+            }
+        }
+    }
+
+    var markdownPreviewRevision: MarkdownPreviewRevision? {
+        guard showsSidePane(.preview) || isPreviewOnly, let presentationID = workspacePreviewPresentationID,
+              let selected = tabs.selectedTab else { return nil }
+        return MarkdownPreviewRevision(presentationID: presentationID, documentID: selected.id,
+                                       revision: selected.document.revision)
+    }
+
+    // Resolve only the label at presentation time; a language change need not invalidate the parsed snapshot.
+    func markdownPaneTitle(for revision: MarkdownPreviewRevision, language: WorkspaceMenuLanguage) -> String? {
+        guard markdownPreviewRevision == revision, let selected = tabs.selectedTab else { return nil }
+        return Self.title(for: selected, language: language)
+    }
+
+    // Shared observable conditions for controls or tasks tied to a particular right-pane revision.
+    func canOfferMarkdownPaneAction(for revision: MarkdownPreviewRevision) -> Bool {
+        canOfferTabBarActions && paneComparisonReport == nil && markdownPreviewRevision == revision
+    }
+
+    func canRenderLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> Bool {
+        canOfferMarkdownPaneAction(for: revision) && !hasNativeMarkedText
+    }
+
+    func captureManualMarkdownPanePreview(for revision: MarkdownPreviewRevision) -> MarkdownPreviewSnapshot? {
+        guard canOfferMarkdownPaneAction(for: revision) else { return nil }
+        return captureMarkdownPreview()
+    }
+
+    func captureLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> MarkdownPreviewSnapshot? {
+        guard canRenderLiveMarkdownPreview(for: revision) else { return nil }
+        return captureSelectedMarkdownPreview(language: .japanese)
+    }
+
+    func captureMarkdownPreview(language: WorkspaceMenuLanguage = .japanese) -> MarkdownPreviewSnapshot? {
+        guard canPreviewMarkdown else { return nil }
+        return captureSelectedMarkdownPreview(language: language)
+    }
+
+    private func captureSelectedMarkdownPreview(language: WorkspaceMenuLanguage,
+                                                startingAtPaneBlock: Int? = nil) -> MarkdownPreviewSnapshot? {
+        guard let selected = tabs.selectedTab else { return nil }
+        let revision = selected.document.revision
+        let resume: MarkdownReadingResume
+        if let startingAtPaneBlock {
+            resume = .sameRevision(startingAtPaneBlock)
+        } else if let position = markdownReadingPositions[selected.id] {
+            resume = position.revision == revision ? .sameRevision(position.blockIndex) : .changedRevision(position.anchor)
+        } else {
+            resume = .start
+        }
+        let filename = selected.originalSaveBaseline?.name ?? selected.selectedFile?.name ?? selected.copyOrigin?.name
+        let ext = filename.map { ($0 as NSString).pathExtension.lowercased() }
+        return MarkdownPreviewSnapshot(
+            documentID: selected.id, revision: revision, title: Self.title(for: selected, language: language),
+            source: selected.document.source, readingResume: resume, language: language, isHTMLDocument: ext == "html" || ext == "htm"
+        )
+    }
+
+    func isMarkdownPreviewCurrent(_ snapshot: MarkdownPreviewSnapshot) -> Bool {
+        guard let selected = tabs.selectedTab else { return false }
+        return selected.id == snapshot.documentID && selected.document.revision == snapshot.revision
+    }
+
+    /// Only the right pane can hand its current position and already decoded raster to Reader.
+    func requestMarkdownPreview(fromPane revision: MarkdownPreviewRevision, position: MarkdownPaneReadingPosition? = nil) {
+        guard canOfferMarkdownPaneAction(for: revision), canPreviewMarkdown else { return }
+        let block = position.flatMap { hint in
+            hint.revision == revision && (1..<2_000).contains(hint.blockIndex) ? hint.blockIndex : nil
+        }
+        guard var snapshot = captureSelectedMarkdownPreview(language: savedMenuLanguage,
+                                                            startingAtPaneBlock: block) else { return }
+        if let window, window.isVisible, window.isKeyWindow,
+           let displayed = displayedWorkspaceImage, displayed.target.revision == revision,
+           matchesWorkspaceImage(displayed.target) {
+            snapshot.workspaceImageTargetID = displayed.target.id
+        }
+        sourceReveal = nil
+        present(.markdown(snapshot))
+    }
+
+    func requestMarkdownPreview() {
+        guard let snapshot = captureMarkdownPreview(language: savedMenuLanguage) else { return }
+        sourceReveal = nil
+        present(.markdown(snapshot))
+    }
+
+    func rememberMarkdownReadingPosition(_ blockIndex: Int, previewID: UUID, anchor: MarkdownReadingAnchor? = nil) {
+        // The renderer currently emits at most 2,000 blocks. The reader checks its actual block count.
+        guard (0..<2_000).contains(blockIndex), let preview = markdownPreview, preview.id == previewID,
+              !tabs.isComposing, !hasNativeMarkedText, let selected = tabs.selectedTab, selected.id == preview.documentID,
+              selected.document.revision == preview.revision else { return }
+        markdownReadingPositions[selected.id] = (revision: preview.revision, blockIndex: blockIndex, anchor: anchor)
+    }
+
+    func dismissMarkdownPreview(_ id: UUID) {
+        guard markdownPreview?.id == id else { return }
+        dismissPresentation(id)
+    }
+}

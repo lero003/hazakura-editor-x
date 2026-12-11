@@ -244,7 +244,7 @@ final class WorkspaceAssistIntegration: WorkspaceWritingExtension {
 }
 
 extension WorkspaceSession: AssistDemoHost {
-    func setDemoComposing(_ composing: Bool, documentID: UUID) { tabs.setComposing(composing, in: documentID) }
+    func setDemoComposing(_ composing: Bool, documentID: UUID) { setEditorComposition(composing, in: documentID) }
 
     var assistIntegration: WorkspaceAssistIntegration? { writingExtension as? WorkspaceAssistIntegration }
     var hasRecovery: Bool { recovery != nil }

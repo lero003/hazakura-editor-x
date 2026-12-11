@@ -195,11 +195,11 @@ struct WorkspaceImagePreviewTests {
         session.window = window
         let editor = try installEditor(in: window, source: source)
         let id = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.canOpenImagePreview == false)
         session.requestImagePreview()
         #expect(session.imagePreviewRequest == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
 
         editor.setMarkedText("候補", selectedRange: NSRange(location: 1, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))

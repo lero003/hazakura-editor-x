@@ -46,7 +46,7 @@ struct WorkspaceQuickOpenSessionTests {
         let drafts = session.tabs.recoveryDrafts
         try #require(!drafts.isEmpty && !session.supportsEditableOriginals)
         let existing = try #require(scenario == .comparisonSnapshot
-            ? session.tabs.openComparisonSnapshot(snapshot) : session.tabs.openReadOnly(snapshot))
+            ? session.appendComparisonTab(snapshot) : session.appendReadOnlyTab(snapshot))
         let shouldReuse = scenario == .name || scenario == .contents
         if shouldReuse {
             try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: target.path)
@@ -219,7 +219,7 @@ struct WorkspaceQuickOpenSessionTests {
                 try expectedDiskBytes.write(to: target)
             }
             if choice == .hidePane { session.workspaceDocumentsLayoutChanged(width: nil) }
-            if choice == .compositionStarts { session.tabs.setComposing(true, in: draft) }
+            if choice == .compositionStarts { session.setEditorComposition(true, in: draft) }
         }
         window.simulatedSheet = nil
         session.quickOpenSheetDidClose()

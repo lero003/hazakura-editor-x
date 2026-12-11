@@ -47,11 +47,11 @@ struct AssistReviewSampleTests {
     @Test func sampleDoesNotOpenDuringCompositionOrAnotherModalOperation() throws {
         let session = WorkspaceSession(source: "合成原稿")
         let documentID = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: documentID)
+        session.setEditorComposition(true, in: documentID)
         session.assistIntegration?.requestAssistReviewSample()
         #expect(session.assistIntegration?.assistReviewSample == nil)
 
-        session.tabs.setComposing(false, in: documentID)
+        session.setEditorComposition(false, in: documentID)
         session.requestMarkdownPreview()
         let previewID = try #require(session.markdownPreview?.id)
         session.assistIntegration?.requestAssistReviewSample()

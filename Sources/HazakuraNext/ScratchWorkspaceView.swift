@@ -353,21 +353,7 @@ struct ScratchWorkspaceView: View {
             if let prompt = sidebarTrashPrompt { dismissSidebarTrashPrompt(prompt) }
             let open = openPanel
             let save = savePanel
-            if let id = session.openRequest { session.cancelOpen(id) }
-            session.clearFolderCatalog()
-            if let id = session.comparisonRequestID { session.cancelOriginalComparison(id) }
-            if let id = session.comparisonReport?.id { session.dismissOriginalComparison(id) }
-            if let id = session.tabComparisonRequestID ?? session.tabComparisonReport?.id {
-                session.dismissTabComparison(id)
-            }
-            session.workspaceDocumentsLayoutChanged(width: nil)
-            session.workspacePreviewLayoutChanged(width: nil)
-            if let id = session.markdownPreview?.id { session.dismissMarkdownPreview(id) }
-            session.cancelSourceNavigation()
-            if let id = session.bookPreviewRequest?.id { session.dismissBookPreview(id) }
-            if let id = session.appearanceSettingsRequest?.id { session.dismissAppearanceSettings(id) }
-            session.writingExtension?.dismissPresentedSheets()
-            if let id = session.exportRequest?.id { session.cancelExport(id) }
+            session.workspaceViewDidDisappear()
             let alertWindow = rescueCloseAlert?.window
             rescueClosePrompt = nil
             rescueCloseAlert = nil
@@ -2610,7 +2596,7 @@ struct ScratchWorkspaceView: View {
                     isReadOnly: tab.isReadOnly,
                     textSize: CGFloat(WorkspaceTextSizeControl.clamped(editorTextSize)),
                     canEdit: { session.canEditSource },
-                    onCompositionChange: { session.tabs.setComposing($0, in: id) },
+                    onCompositionChange: { session.setEditorComposition($0, in: id) },
                     focusesSourceReveal: revealID.map { session.sourceRevealNeedsFocus($0, documentID: id) } ?? false,
                     revealSourceSelection: { editorSource in
                         guard let revealID else { return nil }

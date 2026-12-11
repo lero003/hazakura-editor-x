@@ -80,7 +80,7 @@ struct WorkspaceCopySaveTests {
         try initial.write(to: original)
         let snapshot = try await SelectedTextFile.read(from: original)
         let session = WorkspaceSession(source: "原稿")
-        session.tabs.openReadOnly(snapshot)
+        session.appendReadOnlyTab(snapshot)
         session.requestSaveCopy(encoding: encoding)
         #expect(session.saveCopyRequest == nil)
         session.makeEditableCopy()
@@ -154,18 +154,18 @@ struct WorkspaceCopySaveTests {
         #expect(session.selectedCopySaveStatus == .currentRevision)
         #expect(session.tabs.selectedTab?.document.revision == revision)
         #expect(session.tabs.recoveryDrafts == recovery)
-        guard case .confirm = session.tabs.requestCloseSelected() else {
+        guard case .confirm = session.requestCloseActiveTab() else {
             Issue.record("Copy save must not bypass discard confirmation.")
             return
         }
 
         session.newTab()
         #expect(session.selectedCopySaveStatus == nil)
-        session.tabs.select(id)
+        session.activateTab(id)
         #expect(session.selectedCopySaveStatus == .currentRevision)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(session.selectedCopySaveStatus == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         #expect(session.selectedCopySaveStatus == .currentRevision)
         session.applyCommittedSource("新しい追記", to: id)
         session.applyCommittedSource("確定原稿", to: id)
@@ -219,10 +219,10 @@ struct WorkspaceCopySaveTests {
         let draftID = try #require(session.tabs.selectedID)
         let destination = URL(fileURLWithPath: "/synthetic/never-written.md")
         let writer = CopyWriterProbe()
-        session.tabs.setComposing(true, in: draftID)
+        session.setEditorComposition(true, in: draftID)
         session.requestSaveCopy(encoding: .utf16BE)
         #expect(session.saveCopyRequest == nil)
-        session.tabs.setComposing(false, in: draftID)
+        session.setEditorComposition(false, in: draftID)
         session.requestSaveCopy(encoding: .utf16BE)
         let cancelled = try #require(session.saveCopyRequest?.id)
         session.cancelSaveCopy(cancelled)
@@ -428,7 +428,7 @@ struct WorkspaceCopySaveTests {
 
         let snapshot = try await SelectedTextFile.read(from: original)
         let session = WorkspaceSession(source: "合成原稿")
-        let opened = session.tabs.openReadOnly(snapshot)
+        let opened = session.appendReadOnlyTab(snapshot)
         let originalID = try #require(opened)
         session.makeEditableCopy()
         let copy = try #require(session.tabs.selectedTab)
@@ -436,7 +436,7 @@ struct WorkspaceCopySaveTests {
         let id = copy.id
         let coordinator = TextKitEditor(initialText: copy.document.source, documentID: id,
                                         canEdit: { session.canEditSource },
-                                        onCompositionChange: { session.tabs.setComposing($0, in: id) }) { source in
+                                        onCompositionChange: { session.setEditorComposition($0, in: id) }) { source in
             session.applyCommittedSource(source, to: id)
         }.makeCoordinator()
         let scroll = TextKitEditor.makeScrollView(initialText: copy.document.source, documentID: id,
@@ -480,7 +480,7 @@ struct WorkspaceCopySaveTests {
         try initial.write(to: original)
         let snapshot = try await SelectedTextFile.read(from: original)
         let session = WorkspaceSession(source: "サンプル")
-        let opened = session.tabs.openReadOnly(snapshot)
+        let opened = session.appendReadOnlyTab(snapshot)
         let originalTab = try #require(opened)
         session.requestSaveCopy()
         #expect(session.saveCopyRequest == nil)
@@ -502,7 +502,7 @@ struct WorkspaceCopySaveTests {
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(edited.utf8) == true)
 
         let draft = try #require(session.tabs.recoveryDraft(for: copy))
-        let recovered = session.tabs.restoreDraft(draft)
+        let recovered = session.appendRecoveredTab(draft)
         try #require(recovered != nil)
         session.requestSaveCopy()
         let recoveredRequest = try #require(session.saveCopyRequest)

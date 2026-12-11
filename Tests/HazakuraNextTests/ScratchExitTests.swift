@@ -18,7 +18,7 @@ struct ScratchExitTests {
         let tabAction = try #require(tabItem.action)
 
         let other = try #require(session.tabs.selectedID)
-        session.tabs.applyCommittedSource("別タブの未保存原稿", to: other)
+        session.commitTabSource("別タブの未保存原稿", to: other)
         let drafts = session.tabs.recoveryDrafts
         session.newTab()
         let selected = try #require(session.tabs.selectedID)
@@ -325,7 +325,7 @@ struct ScratchExitTests {
         let window = delegate.prepareWindow()
         let session = try #require(delegate.session)
         let id = try #require(session.tabs.selectedID)
-        session.tabs.applyCommittedSource("編集済み", to: id)
+        session.commitTabSource("編集済み", to: id)
 
         window.performClose(nil)
         #expect(probe.prompts.map(\.ticket.destination) == [.window])
@@ -351,13 +351,13 @@ struct ScratchExitTests {
         defer { window.close() }
         let session = try #require(delegate.session)
         let id = try #require(session.tabs.selectedID)
-        session.tabs.applyCommittedSource("編集済み", to: id)
+        session.commitTabSource("編集済み", to: id)
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
         #expect(delegate.windowShouldClose(window) == false)
         #expect(probe.prompts.map(\.ticket.destination) == [.application])
         let stale = try #require(probe.prompts.first)
-        session.tabs.applyCommittedSource("新しい変更", to: id)
+        session.commitTabSource("新しい変更", to: id)
         stale.finish(true)
         stale.finish(false)
         #expect(probe.replies == [false])
@@ -658,10 +658,10 @@ struct ScratchExitTests {
         defer { window.close() }
         let session = try #require(delegate.session)
         let id = try #require(session.tabs.selectedID)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         #expect(delegate.windowShouldClose(window) == false)
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.requestOpen()
         #expect(delegate.windowShouldClose(window) == false)
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)

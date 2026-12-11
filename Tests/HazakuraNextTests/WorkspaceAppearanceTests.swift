@@ -71,7 +71,7 @@ struct WorkspaceAppearanceTests {
         window.appearance = nil
         #expect(session.appearance == .system)
 
-        let close = session.tabs.requestCloseSelected()
+        let close = session.requestCloseActiveTab()
         try #require(close == .closed)
         try #require(session.tabs.selectedID == nil)
         #expect(session.canSetAppearance)
@@ -92,7 +92,7 @@ struct WorkspaceAppearanceTests {
 
         switch blocker {
         case .composition:
-            session.tabs.setComposing(true, in: id)
+            session.setEditorComposition(true, in: id)
             try #require(session.tabs.isComposing)
         case .export:
             session.requestExport(.epub)
@@ -113,7 +113,7 @@ struct WorkspaceAppearanceTests {
         #expect(session.tabs.isComposing == (blocker == .composition))
 
         switch blocker {
-        case .composition: session.tabs.setComposing(false, in: id)
+        case .composition: session.setEditorComposition(false, in: id)
         case .export: session.cancelExport(try #require(exportID))
         case .attachedSheet:
             window.simulatedSheet?.close()

@@ -253,7 +253,7 @@ struct WorkspaceOriginalSaveTests {
         let id = tab.id
         let source = tab.document.source
         let coordinator = TextKitEditor(initialText: source, documentID: id, canEdit: { session.canEditSource },
-                                        onCompositionChange: { session.tabs.setComposing($0, in: id) }) { text in
+                                        onCompositionChange: { session.setEditorComposition($0, in: id) }) { text in
             session.applyCommittedSource(text, to: id)
         }.makeCoordinator()
         let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)
@@ -790,10 +790,10 @@ struct WorkspaceOriginalSaveTests {
         #expect(try Data(contentsOf: fixture.file) == disk.originalBytes)
 
         let change = try #require(session.reopenedDiskChange)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         session.requestReopenedDiskComparison(change.id)
         #expect(session.comparisonRequestID == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.requestReopenedDiskComparison(change.id)
         let comparisonID = try #require(session.comparisonRequestID)
         let newerBytes = disk.originalBytes + Data("その後の追記\n".utf8)
@@ -1061,7 +1061,7 @@ struct WorkspaceOriginalSaveTests {
         let edited = "# か\u{3099}\r\n次の行\n末尾\r"
         // Seed a committed model revision without the ordinary background enqueue so only
         // the explicit save can make this exact draft appear on disk.
-        let committed = session.tabs.applyCommittedSource(edited, to: id)
+        let committed = session.commitTabSource(edited, to: id)
         let draft = try #require(committed)
         #expect(try await store.drafts().isEmpty)
         let otherDraft = RecoveryDraft(id: UUID(), revision: 1, source: "別の復旧記録\n")
@@ -1133,7 +1133,7 @@ struct WorkspaceOriginalSaveTests {
         let session = WorkspaceSession(source: "合成原稿", recovery: queue)
         let id = try await openForEditing(fixture.file, in: session)
         let edited = "か\u{3099}\r\n"
-        let committed = session.tabs.applyCommittedSource(edited, to: id)
+        let committed = session.commitTabSource(edited, to: id)
         let draft = try #require(committed)
         let otherBytes = RecoveryDraft(id: draft.id, revision: draft.revision, source: "が\r\n")
         try #require(otherBytes != draft)
@@ -1177,7 +1177,7 @@ struct WorkspaceOriginalSaveTests {
         ))
         let session = WorkspaceSession(source: "合成原稿", recovery: queue)
         let id = try await openForEditing(fixture.file, in: session)
-        let committed = session.tabs.applyCommittedSource(savedSource, to: id)
+        let committed = session.commitTabSource(savedSource, to: id)
         let saved = try #require(committed)
         let started = session.requestOriginalSave { attempt, url in
             session.applyCommittedSource(laterSource, to: id)
@@ -1257,7 +1257,7 @@ struct WorkspaceOriginalSaveTests {
         let id = try await openForEditing(fixture.file, in: session)
         let beforeEdit = session.tabs
         let differentSource = "同じ版番号の異なる本文\n"
-        let committed = session.tabs.applyCommittedSource("確定した試験用原稿\n", to: id)
+        let committed = session.commitTabSource("確定した試験用原稿\n", to: id)
         let saved = try #require(committed)
         let outside = Data("別プロセスの更新\n".utf8)
         let started = session.requestOriginalSave { attempt, url in
@@ -1275,7 +1275,7 @@ struct WorkspaceOriginalSaveTests {
                 var changed = beforeEdit
                 let revision = changed.applyCommittedSource(differentSource, to: id)
                 #expect(revision?.revision == saved.revision)
-                session.tabs = changed
+                session.publishRestoredTabs(changed)
                 return receipt
             case .detached:
                 let receipt = try await OriginalFileWriter.save(attempt, at: url)
@@ -1363,7 +1363,7 @@ struct WorkspaceOriginalSaveTests {
         let session = WorkspaceSession(source: "合成原稿", recovery: queue)
         let id = try await openForEditing(fixture.file, in: session)
         // Isolate the save's own checkpoint from the normal edit worker.
-        let committed = session.tabs.applyCommittedSource("保存要求時の原稿\r\n", to: id)
+        let committed = session.commitTabSource("保存要求時の原稿\r\n", to: id)
         let captured = try #require(committed)
         let started = session.requestOriginalSave(write: unexpectedWriter)
         let save = try #require(started)
@@ -1579,10 +1579,10 @@ struct WorkspaceOriginalSaveTests {
         try handle.seekToEnd()
         try handle.write(contentsOf: later)
         try handle.close()
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         session.performOriginalSaveConflictAction(.compare, conflictID: conflict.id)
         #expect(session.comparisonRequestID == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.performOriginalSaveConflictAction(.compare, conflictID: conflict.id)
         let comparison = try #require(session.comparisonRequestID)
         await session.readOriginalComparison(comparison) { _ in
@@ -1602,10 +1602,10 @@ struct WorkspaceOriginalSaveTests {
 
         session.selectTab(id)
         #expect(session.selectedOriginalSaveConflict?.id == conflict.id)
-        session.tabs.setComposing(true, in: id)
+        session.setEditorComposition(true, in: id)
         session.performOriginalSaveConflictAction(.saveAs, conflictID: conflict.id)
         #expect(session.firstSaveRequest == nil)
-        session.tabs.setComposing(false, in: id)
+        session.setEditorComposition(false, in: id)
         session.performOriginalSaveConflictAction(.saveAs, conflictID: conflict.id)
         let cancelledSaveAs = try #require(session.firstSaveRequest)
         session.cancelFirstSave(cancelledSaveAs.id)
@@ -1959,8 +1959,8 @@ struct WorkspaceOriginalSaveTests {
         let openedSource = try #require(session.tabs.selectedTab?.document.source)
         let edited = "# か\u{3099}\r\n追記\n末尾\r"
         // Leave the checkpoint to this save, not the normal edit worker.
-        session.tabs.applyCommittedSource(edited, to: id)
-        if byteIdentical { session.tabs.applyCommittedSource(openedSource, to: id) }
+        session.commitTabSource(edited, to: id)
+        if byteIdentical { session.commitTabSource(openedSource, to: id) }
         let confirmed = try #require(session.tabs.recoveryDraft(for: id))
         let close = try #require(session.prepareTabClose())
         try #require(session.canSaveFromTabClose(close))
@@ -1995,7 +1995,7 @@ struct WorkspaceOriginalSaveTests {
         let id = try await openForEditing(fixture.file, in: session)
         let source = "か\u{3099}\r\n"
         let later = "が\r\n"
-        let committed = session.tabs.applyCommittedSource(source, to: id)
+        let committed = session.commitTabSource(source, to: id)
         let captured = try #require(committed)
         let close = try #require(session.prepareTabClose())
 
@@ -2070,7 +2070,7 @@ struct WorkspaceOriginalSaveTests {
         defer { sheet.close(); owner.close() }
         session.window = owner
         let id = try await openForEditing(fixture.file, in: session)
-        let committed = session.tabs.applyCommittedSource("確認時の原稿\n", to: id)
+        let committed = session.commitTabSource("確認時の原稿\n", to: id)
         let draft = try #require(committed)
         let close = try #require(session.prepareTabClose())
         owner.simulatedSheet = sheet
@@ -2100,7 +2100,7 @@ struct WorkspaceOriginalSaveTests {
         let store = DraftRecoveryStore(directory: fixture.recoveryDirectory)
         let session = WorkspaceSession(source: "別の原稿", recovery: RecoveryCheckpointQueue(store: store))
         let id = try await openForEditing(fixture.file, in: session)
-        let committed = session.tabs.applyCommittedSource("手元の原稿\r\n", to: id)
+        let committed = session.commitTabSource("手元の原稿\r\n", to: id)
         let draft = try #require(committed)
         let outside = Data("外部からの更新\n".utf8)
         let close = try #require(session.prepareTabClose())
@@ -2146,7 +2146,7 @@ struct WorkspaceOriginalSaveTests {
         let tabIDs = session.tabs.tabs.map(\.id)
         let edited = "# か\u{3099}\r\n次の行\n"
         let publishedBytes = fixture.bom + Data(edited.utf8)
-        let committed = session.tabs.applyCommittedSource(edited, to: tab.id)
+        let committed = session.commitTabSource(edited, to: tab.id)
         let draft = try #require(committed)
         let exitTargets = try #require(session.exitSaveTargets)
         let close = try #require(session.prepareTabClose())
@@ -2213,11 +2213,11 @@ struct WorkspaceOriginalSaveTests {
         #expect(session.saveCopyRequest == nil)
         session.selectTab(tab.id)
         try #require(session.tabs.selectedID == tab.id)
-        session.tabs.setComposing(true, in: tab.id)
+        session.setEditorComposition(true, in: tab.id)
         #expect(session.canRequestUnverifiedOriginalSaveCopy == false)
         session.requestUnverifiedOriginalSaveCopy(warning.id)
         #expect(session.saveCopyRequest == nil)
-        session.tabs.setComposing(false, in: tab.id)
+        session.setEditorComposition(false, in: tab.id)
         try #require(session.canRequestUnverifiedOriginalSaveCopy)
         session.requestUnverifiedOriginalSaveCopy(warning.id)
         let copy = try #require(session.saveCopyRequest)

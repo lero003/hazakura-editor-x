@@ -37,8 +37,8 @@ struct WorkspaceTabComparisonTests {
         let before = "共通\r\n" + longPrefix + beforeTail + "\r\n"
         let after = "共通\r\n" + longPrefix + afterTail + "\n"
         // Seed committed drafts directly so any recovery callback belongs to the comparison.
-        let beforeDraft = session.tabs.applyCommittedSource(before, to: originalTab.id)
-        let afterDraft = session.tabs.applyCommittedSource(after, to: untitledID)
+        let beforeDraft = session.commitTabSource(before, to: originalTab.id)
+        let afterDraft = session.commitTabSource(after, to: untitledID)
         try #require(beforeDraft != nil)
         try #require(afterDraft != nil)
         let tabs = session.tabs.tabs
@@ -191,10 +191,10 @@ struct WorkspaceTabComparisonTests {
         window.contentViewController = nil
         let session = try #require(delegate.session)
         let untitled = try #require(session.tabs.selectedTab)
-        let beforeID = session.tabs.openReadOnly(beforeSnapshot)
+        let beforeID = session.appendReadOnlyTab(beforeSnapshot)
         let beforeTab = try #require(session.tabs.selectedTab)
         try #require(beforeTab.id == beforeID)
-        let afterID = session.tabs.openReadOnly(afterSnapshot)
+        let afterID = session.appendReadOnlyTab(afterSnapshot)
         let afterTab = try #require(session.tabs.selectedTab)
         try #require(afterTab.id == afterID)
 
@@ -247,7 +247,7 @@ struct WorkspaceTabComparisonTests {
         let session = WorkspaceSession(source: "最初の原稿")
         let first = try #require(session.tabs.selectedID)
         #expect(session.canCompareTabs == false)
-        let newTab = session.tabs.newTab()
+        let newTab = session.appendScratchTab()
         let second = try #require(newTab)
         try #require(session.canCompareTabs)
         session.requestTabComparison(with: second)
@@ -255,7 +255,7 @@ struct WorkspaceTabComparisonTests {
         session.requestTabComparison(with: UUID())
         #expect(session.tabComparisonRequestID == nil)
 
-        session.tabs.setComposing(true, in: second)
+        session.setEditorComposition(true, in: second)
         #expect(session.canCompareTabs == false)
         session.requestTabComparison(with: first)
         #expect(session.tabComparisonRequestID == nil)
@@ -268,7 +268,7 @@ struct WorkspaceTabComparisonTests {
     func comparisonRejectsAnUnconfirmedAssistEditOnEitherTab(onSelectedTab: Bool) throws {
         let session = WorkspaceSession(source: "最初の確定本文")
         let first = try #require(session.tabs.selectedID)
-        let newTab = session.tabs.newTab()
+        let newTab = session.appendScratchTab()
         let second = try #require(newTab)
         try #require(session.canCompareTabs)
         let protectedID = onSelectedTab ? second : first
@@ -290,7 +290,7 @@ struct WorkspaceTabComparisonTests {
     func aSuspendedComparisonCannotPublishAfterItsInputsOrRequestChange(_ change: Change) async throws {
         let session = WorkspaceSession(source: "比較先")
         let afterID = try #require(session.tabs.selectedID)
-        let newTab = session.tabs.newTab()
+        let newTab = session.appendScratchTab()
         let beforeID = try #require(newTab)
         session.applyCommittedSource("比較元", to: beforeID)
         session.requestTabComparison(with: afterID)
@@ -304,7 +304,7 @@ struct WorkspaceTabComparisonTests {
             switch change {
             case .editBefore: session.applyCommittedSource("比較中の編集", to: beforeID)
             case .editAfter: session.applyCommittedSource("比較中の編集", to: afterID)
-            case .startComposing: session.tabs.setComposing(true, in: beforeID)
+            case .startComposing: session.setEditorComposition(true, in: beforeID)
             case .dismiss: session.dismissTabComparison(oldID)
             }
             #expect(!session.canCompareTabs, "Do not start a new comparison until the current computation returns.")
@@ -321,7 +321,7 @@ struct WorkspaceTabComparisonTests {
         }
         if change == .startComposing {
             #expect(session.tabs.isComposing)
-            session.tabs.setComposing(false, in: beforeID)
+            session.setEditorComposition(false, in: beforeID)
         }
 
         session.requestTabComparison(with: afterID)
@@ -345,7 +345,7 @@ struct WorkspaceTabComparisonTests {
         let prefix = String(repeating: "行\n", count: 6_000)
         let session = WorkspaceSession(source: prefix + "甲\n")
         let afterID = try #require(session.tabs.selectedID)
-        let newTab = session.tabs.newTab()
+        let newTab = session.appendScratchTab()
         let beforeID = try #require(newTab)
         session.applyCommittedSource(prefix + "乙\n", to: beforeID)
         session.requestTabComparison(with: afterID)
