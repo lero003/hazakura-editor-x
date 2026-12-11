@@ -8,11 +8,11 @@
 
 Hazakura Editor X は、SwiftUI・AppKit・TextKit 2 で開発する独立した macOS 用エディタです。Markdown やテキストを開いて編集し、原稿をページ表示で読み返し、HTML・PDF・EPUB へ書き出せます。[編集ガイド](docs/editing.md)
 
-Apple シリコン搭載 Mac、macOS 26 以降が対象です。[GitHub Releases の v10.1.1](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.1.1) から DMG をダウンロードし、開いたウインドウで Hazakura Editor X を「アプリケーション」にドラッグしてください。
+Apple シリコン搭載 Mac、macOS 26 以降が対象です。[GitHub Releases の v10.2.0](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.2.0) から DMG をダウンロードし、開いたウインドウで Hazakura Editor X を「アプリケーション」にドラッグしてください。
 
 既存の Markdown・テキストは、ファイルを選んで開けます。別のアプリで編集中の原稿は、そのアプリで保存してから X で開いてください。
 
-開発中の v10.2.0 で追加する検索・プレビュー操作は[変更履歴](CHANGELOG.md)にまとめています。
+v10.2.0 では本文とプレビューをそれぞれ検索でき、書いていた段落と読み返したい箇所を行き来できます。[変更履歴](CHANGELOG.md)
 
 ## 開発と配布
 
