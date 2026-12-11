@@ -523,6 +523,8 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         addCommand(language.title("原文を検索…", "Find in Source…", "げんぶんをさがす…"), #selector(searchSource(_:)), "f", to: edit)
         addCommand(language.title("次の一致へ", "Find Next", "つぎのいっちへ"), #selector(findNextSourceMatch(_:)), "g", to: edit)
         addCommand(language.title("前の一致へ", "Find Previous", "まえのいっちへ"), #selector(findPreviousSourceMatch(_:)), "g", to: edit, modifiers: [.command, .shift])
+        addCommand(language.title("移動前の位置に戻る", "Go Back to Previous Position", "いどうまえのいちにもどる"),
+                   #selector(returnToPosition(_:)), "b", to: edit, modifiers: [.option, .command])
         addCommand(language.workspaceSourceSearchTitle, #selector(searchWorkspaceSource(_:)), "f", to: edit, modifiers: [.command, .shift])
         if let commands = extensionConfiguration?.editCommands(language, canRecoverEdits), !commands.isEmpty {
             edit.addItem(.separator())
@@ -533,6 +535,8 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         addCommand(language.title("原文の行へ移動…", "Go to Source Line…", "げんぶんのぎょうへいどう…"), #selector(jumpToSourceLine(_:)), "l", to: view)
         addCommand(language.title("原文の見出しへ移動…", "Go to Source Heading…", "げんぶんのみだしへいどう…"), #selector(jumpToSourceHeading(_:)), "", to: view)
         view.addItem(.separator())
+        addCommand(language.title("執筆位置をプレビューに表示", "Show Writing Position in Preview", "しっぴついちをぷれびゅーにひょうじ"),
+                   #selector(showWritingPosition(_:)), "p", to: view, modifiers: [.command, .option])
         addCommand(language.title("Markdownプレビュー…", "Markdown Preview…", "Markdownぷれびゅー…"), #selector(previewMarkdown(_:)), "", to: view)
         addCommand(language.title("開いている原稿を続けて読む…", "Read Open Manuscripts Together…", "ひらいているげんこうをつづけてよむ…"), #selector(previewBook(_:)), "", to: view)
         addCommand(language.title("表示中のフォルダの原稿を続けて読む…", "Read Manuscripts in Current Folder…",
@@ -750,12 +754,14 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     @objc private func exportHTML(_ sender: Any?) { menuSession?.requestExport(.html) }
     @objc private func exportPDF(_ sender: Any?) { menuSession?.requestExport(.pdf) }
     @objc private func exportEPUB(_ sender: Any?) { menuSession?.requestExport(.epub) }
+    @objc private func returnToPosition(_ sender: Any?) { menuSession?.returnToPosition() }
     @objc private func searchSource(_ sender: Any?) { menuSession?.requestSourceSearch() }
     @objc private func findNextSourceMatch(_ sender: Any?) { menuSession?.repeatSourceSearch(.next) }
     @objc private func findPreviousSourceMatch(_ sender: Any?) { menuSession?.repeatSourceSearch(.previous) }
     @objc private func searchWorkspaceSource(_ sender: Any?) { menuSession?.requestWorkspaceSourceSearch() }
     @objc private func jumpToSourceLine(_ sender: Any?) { menuSession?.requestLineJump() }
     @objc private func jumpToSourceHeading(_ sender: Any?) { menuSession?.requestHeadingJump() }
+    @objc private func showWritingPosition(_ sender: Any?) { menuSession?.requestWritingPosition() }
     @objc private func previewMarkdown(_ sender: Any?) { menuSession?.requestMarkdownPreview() }
     @objc private func previewBook(_ sender: Any?) { menuSession?.requestBookPreview() }
     @objc private func previewWorkspaceBook(_ sender: Any?) { menuSession?.requestWorkspaceBook() }
@@ -861,11 +867,13 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         case #selector(saveEncodedCopy(_:)):
             Self.copyEncodings.indices.contains(item.tag) && menuSession?.canSaveCopy == true
         case #selector(exportHTML(_:)), #selector(exportPDF(_:)), #selector(exportEPUB(_:)): menuSession?.canExport == true
+        case #selector(returnToPosition(_:)): menuSession?.canReturnToPosition == true
         case #selector(searchSource(_:)): menuSession?.canRequestSourceSearch == true
         case #selector(findNextSourceMatch(_:)): menuSession?.canRepeatSourceSearch(.next) == true
         case #selector(findPreviousSourceMatch(_:)): menuSession?.canRepeatSourceSearch(.previous) == true
         case #selector(jumpToSourceLine(_:)): menuSession?.canRequestLineJump == true
         case #selector(jumpToSourceHeading(_:)): menuSession?.canRequestHeadingJump == true
+        case #selector(showWritingPosition(_:)): menuSession?.canShowWritingPosition == true
         case #selector(previewMarkdown(_:)): menuSession?.canPreviewMarkdown == true
         case #selector(previewBook(_:)): menuSession?.canPreviewBook == true
         case #selector(previewWorkspaceBook(_:)): menuSession?.canPreviewWorkspaceBook == true

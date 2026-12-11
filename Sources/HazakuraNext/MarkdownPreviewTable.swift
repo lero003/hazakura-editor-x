@@ -9,7 +9,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
     let viewport: CGFloat?
     let language: WorkspaceMenuLanguage
     let label: String
-    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, TextAlignment) -> Cell
+    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, TextAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
     var body: some View {
@@ -22,12 +22,12 @@ struct MarkdownPreviewTableView<Cell: View>: View {
                               viewport: viewport,
                               label: label,
                               allowsIndependentHorizontalScroll: table.rows.count <= 64,
-                              scrollHint: scrollHint) { runs, isHeader, columnAlignment in
-                cell(runs, isHeader, columnAlignment.textAlignment)
+                              scrollHint: scrollHint) { runs, isHeader, columnAlignment, index in
+                cell(runs, isHeader, columnAlignment.textAlignment, index)
             }
         } else if table.rows.count > 32 {
-            MarkdownTableRows(table: table, widths: nil) { runs, isHeader, columnAlignment in
-                cell(runs, isHeader, columnAlignment.textAlignment)
+            MarkdownTableRows(table: table, widths: nil) { runs, isHeader, columnAlignment, index in
+                cell(runs, isHeader, columnAlignment.textAlignment, index)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(label)
@@ -42,7 +42,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
                 GridRow(alignment: .top) {
                     ForEach(table.rows[row].indices, id: \.self) { column in
                         let columnAlignment = table.alignment(at: column)
-                        cell(table.rows[row][column], row == 0, columnAlignment.textAlignment)
+                        cell(table.rows[row][column], row == 0, columnAlignment.textAlignment, row * table.rows[row].count + column)
                             .frame(maxWidth: .infinity, alignment: columnAlignment.frameAlignment)
                     }
                 }
@@ -176,7 +176,7 @@ private struct MarkdownPaneTable<Cell: View>: View {
     let label: String
     let allowsIndependentHorizontalScroll: Bool
     let scrollHint: String
-    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment) -> Cell
+    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
     var body: some View {
@@ -243,7 +243,7 @@ private struct MarkdownTableRows<Cell: View>: View {
     let table: MarkdownPreview.Table
     let widths: [CGFloat]?
     var isClippedOuterFrame: Bool = false
-    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment) -> Cell
+    @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
     var body: some View {
@@ -261,7 +261,7 @@ private struct MarkdownTableRows<Cell: View>: View {
                             Rectangle().fill(theme.border.opacity(0.85)).frame(width: 1).accessibilityHidden(true)
                         }
                         let columnAlignment = table.alignment(at: column)
-                        cell(table.rows[index][column], index == 0, columnAlignment)
+                        cell(table.rows[index][column], index == 0, columnAlignment, index * table.rows[index].count + column)
                             .frame(width: widths?[column], alignment: columnAlignment.frameAlignment)
                             .frame(maxWidth: widths == nil ? .infinity : nil, alignment: columnAlignment.frameAlignment)
                     }

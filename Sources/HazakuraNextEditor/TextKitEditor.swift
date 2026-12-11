@@ -37,6 +37,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         return rect.height > 0 && rect.midY.isFinite ? rect : nil
     }
 
+    fileprivate var findMarks: (ranges: SourceSearch.Highlights, active: NSRange)? {
+        didSet { needsDisplay = true }
+    }
+
     fileprivate var reviewMarks: [NSRange] = [] {
         didSet { needsDisplay = true }
     }
@@ -48,6 +52,18 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         let dismiss = reviewDismissal
         reviewDismissal = nil
         dismiss?()
+    }
+
+    fileprivate var onInteraction: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onInteraction?()
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        onInteraction?()
+        super.keyDown(with: event)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -67,7 +83,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     private var bracketCache: (generation: UInt64, location: Int, ranges: [NSRange])?
 
-    private func drawMarks(_ ranges: [NSRange], color: NSColor, in dirtyRect: NSRect) {
+    private func drawMarks(_ ranges: some Collection<NSRange>, color: NSColor, in dirtyRect: NSRect) {
         guard !ranges.isEmpty, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return }
         let start = manager.documentRange.location
@@ -113,6 +129,17 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         super.draw(dirtyRect)
         drawCurrentLine(in: dirtyRect)
         drawBracketMatch(in: dirtyRect)
+        if isActive, !hasMarkedText(), let findMarks, let manager = textLayoutManager,
+           let viewport = manager.textViewportLayoutController.viewportRange {
+            let start = manager.documentRange.location
+            let lower = manager.offset(from: start, to: viewport.location)
+            let upper = manager.offset(from: start, to: viewport.endLocation)
+            if lower < upper {
+                drawMarks(findMarks.ranges.intersecting(lower..<upper),
+                          color: .systemYellow.withAlphaComponent(0.32), in: dirtyRect)
+                drawMarks([findMarks.active], color: .systemOrange.withAlphaComponent(0.48), in: dirtyRect)
+            }
+        }
         if !hasMarkedText() { drawMarks(reviewMarks, color: .systemOrange.withAlphaComponent(0.23), in: dirtyRect) }
         guard showsWhitespace, let manager = textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return }
@@ -449,6 +476,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                      range editedRange: NSRange, changeInLength delta: Int) {
         if editedMask.contains(.editedCharacters) {
             characterEditGeneration &+= 1
+            editorCoordinator?.recordChange(editedRange, delta: delta)
             if reviewDismissal != nil || !reviewMarks.isEmpty { clearReview() }
             if unmarkingDepth > 0 || editorUndoManager.isUndoing || editorUndoManager.isRedoing {
                 sourceIsAdmitted = false
@@ -928,6 +956,22 @@ public struct TextKitEditor: NSViewRepresentable {
     private let onEditorReady: (@MainActor (NSTextView) -> Void)?
     private let fileDropHandler: EditorFileDrop.Handler
     private var nativeEditLimitHandler: (EditorSourceAdmission.Rejection) -> Void = { _ in }
+    private var beforeCommit: (([EditorTextChange], String) -> Void)?
+
+    package func trackingCommittedChanges(_ action: @escaping ([EditorTextChange], String) -> Void) -> Self {
+        var editor = self
+        editor.beforeCommit = action
+        return editor
+    }
+
+    private var interactionHandler: (() -> Void)?
+
+    package func onEditorInteraction(_ action: @escaping () -> Void) -> Self {
+        var editor = self
+        editor.interactionHandler = action
+        return editor
+    }
+
     private var takeInitialPosition: (@MainActor () -> EditorResumePosition?)?
     private let onChange: (String) -> Void
 
@@ -1007,6 +1051,7 @@ public struct TextKitEditor: NSViewRepresentable {
         let coordinator = Coordinator(canEdit: canEdit, onCompositionChange: onCompositionChange,
                     focusesSourceReveal: focusesSourceReveal, revealSourceSelection: revealSourceSelection,
                      onChange: onChange)
+        coordinator.beforeCommit = beforeCommit
         coordinator.onEditorReady = onEditorReady
         coordinator.fileDropHandler = fileDropHandler
         coordinator.onNativeEditLimitExceeded = nativeEditLimitHandler
@@ -1029,10 +1074,12 @@ public struct TextKitEditor: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         // Replacing the buffer here would disturb selection, undo and marked text.
+        (nsView.documentView as? MarkdownTextView)?.onInteraction = interactionHandler
         context.coordinator.canEdit = canEdit
         context.coordinator.onCompositionChange = onCompositionChange
         context.coordinator.focusesSourceReveal = focusesSourceReveal
         context.coordinator.revealSourceSelection = revealSourceSelection
+        context.coordinator.beforeCommit = beforeCommit
         context.coordinator.onEditorReady = onEditorReady
         context.coordinator.fileDropHandler = fileDropHandler
         context.coordinator.onNativeEditLimitExceeded = nativeEditLimitHandler
@@ -1093,11 +1140,38 @@ public struct TextKitEditor: NSViewRepresentable {
         } ?? false
     }
 
+    @MainActor
+    package static func statusSelection(in window: NSWindow, documentID: UUID) -> NSRange? {
+        capturePosition(in: window, documentID: documentID) { editor in
+            guard editor.selectedRanges.count == 1, editor.selectedRange().length > 0 else { return nil }
+            return editor.selectedRange()
+        }
+    }
+
+    @MainActor
+    package static func navigationSelection(in window: NSWindow, documentID: UUID, source: String) -> NSRange? {
+        capturePosition(in: window, documentID: documentID) { editor in
+            guard editor.selectedRanges.count == 1, SourceEquality.matches(editor.string, source),
+                  characterRange(editor.selectedRange(), in: source) != nil else { return nil }
+            return editor.selectedRange()
+        }
+    }
+
+    @MainActor
+    package static func clearFindMarks(in window: NSWindow, documentID: UUID) {
+        _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
+            (editor as? MarkdownTextView)?.findMarks = nil
+            return true
+        }
+    }
+
     /// Scrolls and selects a validated range in the matching active editor without claiming first responder.
     @MainActor
-    package static func previewSourceSelection(in window: NSWindow, documentID: UUID, range: NSRange) {
+    package static func previewSourceSelection(in window: NSWindow, documentID: UUID, range: NSRange,
+                                               highlights: SourceSearch.Highlights? = nil) {
         _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
             guard Self.characterRange(range, in: editor.string) != nil else { return nil }
+            (editor as? MarkdownTextView)?.findMarks = highlights.map { ($0, range) }
             editor.setSelectedRange(range)
             editor.scrollRangeToVisible(range)
             return true
@@ -1288,7 +1362,7 @@ public struct TextKitEditor: NSViewRepresentable {
         return characterRange(selection, in: source)
     }
 
-    static func characterRange(_ selection: NSRange, in source: String) -> Range<String.Index>? {
+    package nonisolated static func characterRange(_ selection: NSRange, in source: String) -> Range<String.Index>? {
         // Check the arithmetic before bridging a UTF-16 range, then require both ends
         // to be Character boundaries (not just valid UTF-16 code unit offsets).
         let utf16 = source.utf16
@@ -1418,6 +1492,21 @@ public struct TextKitEditor: NSViewRepresentable {
         private weak var textView: MarkdownTextView?
         private weak var revealWindow: NSWindow?
         private var revealScheduled = false
+        fileprivate var beforeCommit: (([EditorTextChange], String) -> Void)?
+        private var changes: [EditorTextChange] = []
+        private var invalidChanges = false
+
+        fileprivate func recordChange(_ edited: NSRange, delta: Int) {
+            guard beforeCommit != nil, !invalidChanges else { return }
+            // Limit retained geometry during a long composition. No draft text is retained.
+            guard edited.location != NSNotFound, edited.length >= delta, changes.count < 256 else {
+                invalidChanges = true
+                return
+            }
+            let original = NSRange(location: edited.location, length: edited.length - delta)
+            changes.append(EditorTextChange(removed: original, insertedLength: edited.length))
+        }
+
         private var lastCommittedSource = ""
         private var isComposing = false
 
@@ -1536,8 +1625,12 @@ public struct TextKitEditor: NSViewRepresentable {
         }
 
         private func publishSource(_ source: String) {
+            let committed = invalidChanges ? [] : changes
+            changes = []
+            invalidChanges = false
             guard !SourceEquality.matches(source, lastCommittedSource) else { return }
             lastCommittedSource = source
+            beforeCommit?(committed, source)
             onChange(source)
         }
     }

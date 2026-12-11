@@ -9,12 +9,13 @@ struct MarkdownCodeBlockCard: View {
     let accessibilityText: String
     let copyLabel: String
     let copiedLabel: String
+    var highlightedText: AttributedString?
     @Environment(\.hazakuraTheme) private var theme
     @State private var hovering = false
     @State private var copied = false
 
     var body: some View {
-        Text(verbatim: text)
+        Text(highlightedText ?? AttributedString(text))
             .font(font)
             .foregroundStyle(theme.codeText)
             .lineSpacing(4)

@@ -119,10 +119,7 @@ struct WorkspaceStatusBar: View {
 
     @ViewBuilder
     private func statusCountLabels(characters: Int, lines: Int) -> some View {
-        Text(session.savedMenuLanguage.title("\(characters.formatted()) 文字", "\(characters.formatted()) characters", "\(characters.formatted()) もじ"))
-            .font(.system(size: 11))
-            .monospacedDigit()
-            .foregroundStyle(theme.statusText)
+        StatusCharacterCount(session: session, total: characters)
         statusSeparator
         Text(session.savedMenuLanguage.title("\(lines) 行", "\(lines) lines", "\(lines) ぎょう"))
             .font(.system(size: 11))
@@ -329,5 +326,77 @@ extension WorkspaceSession.FirstSaveRequest {
 extension ScratchTabs.Tab {
     var workspaceFilename: String? {
         originalSaveBaseline?.name ?? selectedFile?.name ?? copyOrigin?.name
+    }
+}
+
+/// Keep native selection updates local to this label. Never enumerate the full
+/// document on a mouse drag or count the field editor of a search box.
+private struct StatusCharacterCount: View {
+    let session: WorkspaceSession
+    let total: Int
+    @Environment(\.hazakuraTheme) private var theme
+    @State private var range: NSRange?
+    @State private var result: (key: Key, count: Int)?
+
+    private struct Key: Equatable {
+        let documentID: UUID?
+        let revision: UInt64?
+        let visible: Bool
+        let selection: NSRange?
+    }
+
+    var body: some View {
+        let tab = session.tabs.selectedTab
+        let visible = !session.isPreviewOnly && !session.tabs.isComposing &&
+            session.comparisonReport == nil && session.tabComparisonReport == nil
+        let key = Key(documentID: tab?.id, revision: tab?.document.revision, visible: visible, selection: range)
+        let selected = result.flatMap { $0.key == key ? $0.count : nil }
+        let language = session.savedMenuLanguage
+        let count = language.title("\(total.formatted()) 文字", "\(total.formatted()) characters", "\(total.formatted()) もじ")
+        HStack(spacing: 4) {
+            if let selected {
+                Text(language.title("選択 \(selected.formatted())", "\(selected.formatted()) selected",
+                                    "せんたく \(selected.formatted())"))
+                    .foregroundStyle(theme.accent)
+                Text(verbatim: "/")
+            }
+            Text(verbatim: count)
+        }
+        .lineLimit(1)
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .foregroundStyle(theme.statusText)
+        .layoutPriority(1)
+        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
+            guard let window = session.window, (note.object as? NSTextView)?.window === window,
+                  visible, let tab else { return }
+            let next = TextKitEditor.statusSelection(in: window, documentID: tab.id)
+            if next != range { range = next }
+        }
+        .task(id: key, priority: .utility) {
+            guard visible, let window = session.window, let tab else { return }
+            let current = TextKitEditor.statusSelection(in: window, documentID: tab.id)
+            if range != current { range = current; return }
+            guard let current else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(45))
+                let count = try await WorkspaceStatusBar.selectionCount(current, in: tab.document.source)
+                guard !Task.isCancelled, let count else { return }
+                result = (key, count)
+            } catch { return }
+        }
+    }
+}
+
+extension WorkspaceStatusBar {
+    @concurrent nonisolated static func selectionCount(_ selection: NSRange, in source: String) async throws -> Int? {
+        try Task.checkCancellation()
+        guard selection.length > 0, let span = TextKitEditor.characterRange(selection, in: source) else { return nil }
+        var count = 0
+        for _ in source[span] {
+            count += 1
+            if count.isMultiple(of: 4096) { try Task.checkCancellation() }
+        }
+        return count
     }
 }

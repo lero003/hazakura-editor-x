@@ -70,8 +70,8 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
                 "「保存」は原本とその版を確認して書き込みます。原本が外部で変わったときは、差分を確認するか別名で保存してください。「保存版履歴」では過去の本文と見比べてから編集に戻せます。"
             ]
         case .shortcuts:
-            english ? ["⌘O   Open a manuscript     ⇧⌘O   Open a workspace folder", "⌘T   New tab     ⌘W   Close the current tab", "⌘S   Save     ⇧⌘S   Save As", "⌘F   Find in the manuscript     ⇧⌘F   Find in the workspace", "⌘P   Find a manuscript by name     ⇧⌘P   Find a command", "⌘,   Settings     Esc   Return from reading"] :
-                ["⌘O　原稿を開く　　 ⇧⌘O　フォルダを開く", "⌘T　新規タブ　　 ⌘W　現在のタブを閉じる", "⌘S　保存　　 ⇧⌘S　別名で保存", "⌘F　原稿内を検索　　 ⇧⌘F　ワークスペースを検索", "⌘P　原稿を名前で探す　　 ⇧⌘P　コマンドを検索", "⌘,　設定　　 Esc　読書から編集に戻る"]
+            english ? ["⌘O   Open a manuscript     ⇧⌘O   Open a workspace folder", "⌘T   New tab     ⌘W   Close the current tab", "⌘S   Save     ⇧⌘S   Save As", "⌘F   Find in the manuscript     ⇧⌘F   Find in the workspace", "⌘P   Find a manuscript by name     ⇧⌘P   Find a command", "⌥⌘P   Show writing position in preview     ⌥⌘B   Go back", "⌘,   Settings     Esc   Return from reading"] :
+                ["⌘O　原稿を開く　　 ⇧⌘O　フォルダを開く", "⌘T　新規タブ　　 ⌘W　現在のタブを閉じる", "⌘S　保存　　 ⇧⌘S　別名で保存", "⌘F　原稿内を検索　　 ⇧⌘F　ワークスペースを検索", "⌘P　原稿を名前で探す　　 ⇧⌘P　コマンドを検索", "⌥⌘P　執筆位置をプレビューに表示　　 ⌥⌘B　移動前の位置に戻る", "⌘,　設定　　 Esc　読書から編集に戻る"]
         case .books:
             english ? [
                 "Open the chapters you want to read. In View, choose Read Open Manuscripts Together. Review the order in the book window, then turn the pages or choose a chapter.",

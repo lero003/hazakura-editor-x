@@ -2,6 +2,41 @@ import SwiftUI
 import WebKit
 import HazakuraNextCore
 
+/// Keep HTML search inside the existing, isolated renderer. WebKit handles
+/// matching against visible text and scrolling, without exposing the page to scripts.
+@MainActor @Observable
+final class HTMLPreviewFinder {
+    private weak var web: WKWebView?
+    private var request: UUID?
+    private(set) var found: Bool?
+    private var query = ""
+
+    func attach(_ web: WKWebView) {
+        self.web = web
+        if !query.isEmpty { find(query) }
+    }
+
+    func find(_ text: String, backwards: Bool = false) {
+        let id = UUID()
+        request = id
+        query = SourceSearch.canSearch(text) ? text : ""
+        found = nil
+        guard let web else { return }
+        let options = WKFindConfiguration()
+        options.backwards = backwards
+        options.wraps = true
+        options.caseSensitive = true
+        web.find(query, configuration: options) { [weak self, weak web] result in
+            guard let self, self.web === web, self.request == id, !self.query.isEmpty else { return }
+            self.found = result.matchFound
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var htmlPreviewFinder: HTMLPreviewFinder?
+}
+
 /// One HTML fragment occupies the same scrolling/Reader position as its original Markdown block.
 struct WorkspaceHTMLFragmentView: View {
     let fragment: HTMLPreviewFragment
@@ -132,6 +167,7 @@ extension HTMLPreviewFragment {
 }
 
 struct HTMLPaneWebView: NSViewRepresentable {
+    @Environment(\.htmlPreviewFinder) private var finder
     let content: String
     let points: CGFloat
     let ink: String
@@ -165,6 +201,7 @@ struct HTMLPaneWebView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {
         context.coordinator.isFullDocument = isFullDocument
+        context.coordinator.finder = isFullDocument ? finder : nil
         let borderColor = border ?? "currentColor"
         let headerBg = surface ?? "transparent"
         let linkColor = accent ?? "currentColor"
@@ -204,6 +241,12 @@ struct HTMLPaneWebView: NSViewRepresentable {
         let height: Binding<CGFloat>
         var isFullDocument: Bool
         var document: String?
+        weak var finder: HTMLPreviewFinder?
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finder?.attach(webView)
+        }
+
         init(height: Binding<CGFloat>, isFullDocument: Bool = false) {
             self.height = height
             self.isFullDocument = isFullDocument

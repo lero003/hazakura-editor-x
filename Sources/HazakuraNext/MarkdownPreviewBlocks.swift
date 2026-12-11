@@ -180,6 +180,9 @@ struct MarkdownPreviewBlockView: View {
     let language: WorkspaceMenuLanguage
     @Environment(\.hazakuraTheme) private var theme
 
+    var find = PreviewFind()
+    var blockIndex = 0
+
     private var annotations: MarkdownPreviewAnnotations { .init(language: language) }
     private var isQuote: Bool {
         block.containers.contains {
@@ -297,7 +300,8 @@ struct MarkdownPreviewBlockView: View {
                 font: fonts.codeFont,
                 accessibilityText: annotations.codeBlock(text),
                 copyLabel: language.title("コードをコピー", "Copy Code", "こーどをこぴー"),
-                copiedLabel: language.title("コピーしました", "Copied", "こぴーしました")
+                copiedLabel: language.title("コピーしました", "Copied", "こぴーしました"),
+                highlightedText: find.count == 0 ? nil : find.highlighted(AttributedString(text), block: blockIndex)
             )
         case .thematicBreak:
             LinearGradient(
@@ -315,8 +319,8 @@ struct MarkdownPreviewBlockView: View {
                     table: table, points: fonts.calloutPoints,
                     viewport: paneWidth.map { max(1, $0 - CGFloat(min(block.containers.count, 4)) * 12 - (isQuote ? 30 : 0)) },
                     language: language, label: annotations.table
-                ) { runs, isHeader, alignment in
-                    tableCell(runs, isHeader: isHeader, textAlignment: alignment)
+                ) { runs, isHeader, alignment, cell in
+                    tableCell(runs, isHeader: isHeader, textAlignment: alignment, cell: cell)
                 }
             } else {
                 unsupportedContent(.table)
@@ -326,8 +330,8 @@ struct MarkdownPreviewBlockView: View {
         }
     }
 
-    private func tableCell(_ runs: [MarkdownPreview.Run], isHeader: Bool, textAlignment: TextAlignment = .leading) -> some View {
-        Text(styledText(runs, baseFont: isHeader ? fonts.calloutFont.weight(.semibold) : fonts.calloutFont))
+    private func tableCell(_ runs: [MarkdownPreview.Run], isHeader: Bool, textAlignment: TextAlignment, cell: Int) -> some View {
+        Text(styledText(runs, baseFont: isHeader ? fonts.calloutFont.weight(.semibold) : fonts.calloutFont, cell: cell))
             .multilineTextAlignment(textAlignment)
             .lineSpacing(max(3, fonts.calloutPoints * 0.24))
             .fixedSize(horizontal: false, vertical: true)
@@ -389,8 +393,8 @@ struct MarkdownPreviewBlockView: View {
         return fonts.bodyFont
     }
 
-    private func styledText(_ runs: [MarkdownPreview.Run], baseFont: Font) -> AttributedString {
-        runs.reduce(into: AttributedString()) { text, run in
+    private func styledText(_ runs: [MarkdownPreview.Run], baseFont: Font, cell: Int? = nil) -> AttributedString {
+        let styled = runs.reduce(into: AttributedString()) { text, run in
             // Build from plain strings and allowlisted styles only, never parser attributes.
             var fragment = AttributedString(run.text)
             var font = baseFont
@@ -410,6 +414,7 @@ struct MarkdownPreviewBlockView: View {
             }
             text.append(fragment)
         }
+        return find.highlighted(styled, block: blockIndex, cell: cell)
     }
 }
 

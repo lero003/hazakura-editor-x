@@ -56,10 +56,21 @@ final class WorkspaceSession {
 
     private(set) var tabs: ScratchTabs {
         didSet {
+            if let jump = paneJump, jump.documentID != tabs.selectedID || jump.revision != tabs.selectedTab?.document.revision {
+                paneJump = nil
+            }
             if oldValue.selectedID != tabs.selectedID {
+                previewWasLastActive = false
+                previewFindID = nil
                 manuscriptCheckID = nil
                 dismissManuscriptNotice()
             }
+            if oldValue.selectedTab?.document.revision != tabs.selectedTab?.document.revision {
+                previewFindID = nil
+            }
+            for id in navigationHistory.keys where !tabs.tabs.contains(where: {
+                $0.id == id && $0.document.revision == navigationHistory[id]?.revision
+            }) { navigationHistory[id] = nil }
             if !deferredEditorIDs.isEmpty {
                 if let selected = tabs.selectedID, deferredEditorIDs.contains(selected) { deferredEditorIDs.remove(selected) }
                 let removed = deferredEditorIDs.filter { id in !tabs.tabs.contains { $0.id == id } }
@@ -225,6 +236,11 @@ final class WorkspaceSession {
     var typewriterScroll = false
     @ObservationIgnored var manuscriptCheckID: UUID?
 
+    @ObservationIgnored var previewWasLastActive = false
+    var sourceMarkers: SearchMarkers?
+    var previewFindID: UUID?
+    var paneJump: PaneJump?
+    @ObservationIgnored var navigationHistory: [UUID: (revision: UInt64, ranges: [NSRange])] = [:]
     var isPreviewOnly = false
     var hiddenSidePanes: Set<SidePane>
     var preferredSidePaneWidths: [SidePane: CGFloat] = [:]
@@ -355,6 +371,7 @@ final class WorkspaceSession {
 extension WorkspaceSession {
     func present(_ request: Presentation) {
         guard presentation == nil else { return }
+        previewFindID = nil
         presentation = request
     }
 

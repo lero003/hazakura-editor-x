@@ -26,12 +26,10 @@ struct SourceSearchView: View {
         let immediate: Bool
     }
 
-    private var matches: [SourceSearch.Match] {
-        report?.results.matches ?? []
-    }
+    private var count: Int { report?.results.highlights.count ?? 0 }
 
-    private var activeMatch: SourceSearch.Match? {
-        guard matches.indices.contains(activeMatchIndex) else { return matches.first }
+    private var activeMatch: NSRange? {
+        guard let matches = report?.results.highlights, matches.indices.contains(activeMatchIndex) else { return nil }
         return matches[activeMatchIndex]
     }
 
@@ -39,15 +37,9 @@ struct SourceSearchView: View {
         if failed {
             return language.title("検索エラー", "Error", "えらー")
         }
-        guard let report else {
-            return submission != nil ? "…" : ""
-        }
-        if report.results.matches.isEmpty {
-            return language.title("0件", "0", "0けん")
-        }
-        let current = min(activeMatchIndex, report.results.matches.count - 1) + 1
-        let suffix = report.results.hasMore ? "+" : ""
-        return "\(current) / \(report.results.matches.count)\(suffix)"
+        guard report != nil else { return submission != nil ? "…" : "" }
+        if count == 0 { return language.title("0件", "0", "0けん") }
+        return "\(activeMatchIndex + 1) / \(count)"
     }
 
     var body: some View {
@@ -68,9 +60,11 @@ struct SourceSearchView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.border).frame(height: 1)
         }
-        .defaultFocus($isSearchFieldFocused, true)
         .onExitCommand(perform: close)
-        .onAppear {
+        .task {
+            // Wait until the newly inserted field has joined the native key view loop.
+            await Task.yield()
+            guard !Task.isCancelled, session.sourceSearchRequest?.id == request.id else { return }
             isSearchFieldFocused = true
             if SourceSearch.canSearch(input), !session.sourceSearchHasMarkedText {
                 submission = Submission(query: input, immediate: true)
@@ -81,15 +75,18 @@ struct SourceSearchView: View {
             if !submitted.immediate {
                 do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             }
-            guard !Task.isCancelled, submission?.id == submitted.id,
-                  !session.sourceSearchHasMarkedText else { return }
+            while session.sourceSearchHasMarkedText {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            }
+            guard !Task.isCancelled, submission?.id == submitted.id else { return }
             let result = await session.searchSource(request.id, query: submitted.query)
             guard !Task.isCancelled, submission?.id == submitted.id else { return }
             report = result
             failed = result == nil
             activeMatchIndex = 0
-            if let first = result?.results.matches.first {
-                session.previewSourceSearchMatch(request.id, range: first.range)
+            if let highlights = result?.results.highlights, !highlights.isEmpty {
+                activeMatchIndex = highlights.initialIndex(from: request.origin?.location ?? 0) ?? 0
+                session.previewSourceSearchMatch(request.id, range: highlights[activeMatchIndex])
             }
         }
     }
@@ -112,7 +109,7 @@ struct SourceSearchView: View {
                 .font(.system(size: 12.5))
                 .focused($isSearchFieldFocused)
                 .onSubmit {
-                    if !matches.isEmpty {
+                    if count > 0 {
                         stepMatch(by: 1)
                     } else {
                         triggerSearch(immediate: true)
@@ -152,23 +149,25 @@ struct SourceSearchView: View {
                 HazakuraIconButton(
                     systemImage: "chevron.up",
                     label: language.title("前の一致", "Previous Match", "まえのいっち"),
-                    isDisabled: matches.isEmpty || session.sourceSearchHasMarkedText
+                    isDisabled: count == 0 || session.sourceSearchHasMarkedText
                 ) {
                     stepMatch(by: -1)
                 }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
 
                 HazakuraIconButton(
                     systemImage: "chevron.down",
                     label: language.title("次の一致", "Next Match", "つぎのいっち"),
-                    isDisabled: matches.isEmpty || session.sourceSearchHasMarkedText
+                    isDisabled: count == 0 || session.sourceSearchHasMarkedText
                 ) {
                     stepMatch(by: 1)
                 }
+                .keyboardShortcut("g")
             }
 
             if let report, let match = activeMatch {
                 Button(language.title("移動", "Jump", "いどう")) {
-                    navigateToMatch(reportID: report.id, matchID: match.id)
+                    navigateToMatch(reportID: report.id, matchID: match.location)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -225,7 +224,7 @@ struct SourceSearchView: View {
                 Button(replacement.isEmpty
                        ? language.title("1件削除", "Delete 1", "1けんさくじょ")
                        : language.title("1件置換", "Replace 1", "1けんおきかえ")) {
-                    requestReplacement(reportID: report.id, matchID: match.id)
+                    requestReplacement(reportID: report.id, matchID: match.location)
                 }
                 .controlSize(.small)
                 .disabled(!SourceSearch.canUseReplacement(replacement) || session.sourceSearchHasMarkedText)
@@ -250,10 +249,9 @@ struct SourceSearchView: View {
     }
 
     private func stepMatch(by delta: Int) {
-        guard !matches.isEmpty, !session.sourceSearchHasMarkedText else { return }
-        let count = matches.count
+        guard count > 0, !session.sourceSearchHasMarkedText else { return }
         activeMatchIndex = (activeMatchIndex + delta + count) % count
-        session.previewSourceSearchMatch(request.id, range: matches[activeMatchIndex].range)
+        if let activeMatch { session.previewSourceSearchMatch(request.id, range: activeMatch) }
     }
 
     private func navigateToMatch(reportID: UUID, matchID: Int) {
@@ -296,7 +294,7 @@ struct SourceSearchView: View {
         guard !input.utf8.elementsEqual(text.utf8) else { return }
         resetResults()
         editedInput = text
-        if SourceSearch.canSearch(text), !session.sourceSearchHasMarkedText {
+        if SourceSearch.canSearch(text) {
             submission = Submission(query: text, immediate: false)
         }
     }

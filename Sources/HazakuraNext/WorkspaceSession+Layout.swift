@@ -28,6 +28,9 @@ extension WorkspaceSession {
 
     func setWorkspaceDisplayMode(_ mode: WorkspaceDisplayMode) {
         guard canToggleSidePane else { return }
+        preparePreviewTransition(to: mode)
+        previewFindID = nil
+        previewWasLastActive = mode == .previewOnly
         switch mode {
         case .editorOnly:
             let wasPreviewOnly = isPreviewOnly

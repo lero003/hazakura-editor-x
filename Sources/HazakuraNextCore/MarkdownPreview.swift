@@ -59,6 +59,8 @@ package enum MarkdownPreview {
         /// Original UTF-16 range of the leading `>` in a verified simple quote, for editor presentation only.
         package fileprivate(set) var quoteMarkerRange: NSRange?
         fileprivate var readingAnchor: MarkdownReadingAnchor?
+        /// UTF-16 start of the source line, requested only for navigation in a rendered manuscript.
+        package fileprivate(set) var paneSourceOffset: Int?
         /// Present only for the workspace pane. Source markup is parsed before display.
         fileprivate var htmlFragment: String?
         package fileprivate(set) var paneHTML: HTMLPreviewFragment?
@@ -114,12 +116,13 @@ package enum MarkdownPreview {
     private actor ReaderProjection {
         func render(
             _ source: String, includesReadingAnchors: Bool, includesSiblingImages: Bool,
-            preservesSoftBreaks: Bool, includesLinkDestinations: Bool
+            preservesSoftBreaks: Bool, includesLinkDestinations: Bool, includesSourceOffsets: Bool
         ) throws -> Result {
             try MarkdownPreview.project(source, includesReadingAnchors: includesReadingAnchors,
                                         includesQuoteMarkers: false, includesSiblingImages: includesSiblingImages,
                                         preservesSoftBreaks: preservesSoftBreaks,
-                                        includesLinkDestinations: includesLinkDestinations)
+                                        includesLinkDestinations: includesLinkDestinations,
+                                        includesSourceOffsets: includesSourceOffsets)
         }
     }
     private static let blockLimit = 2_000
@@ -134,7 +137,8 @@ package enum MarkdownPreview {
     @concurrent
     package static func renderForReader(
         _ source: String, includesReadingAnchors: Bool = true, includesSiblingImages: Bool = false,
-        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false
+        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
+        includesSourceOffsets: Bool = false
     ) async throws -> Result {
         try Task.checkCancellation()
         let admitted = source.utf8.prefix(readerByteLimit + 1).count <= readerByteLimit
@@ -143,7 +147,8 @@ package enum MarkdownPreview {
         return try await readerProjection.render(source, includesReadingAnchors: includesReadingAnchors,
                                                  includesSiblingImages: includesSiblingImages,
                                                  preservesSoftBreaks: preservesSoftBreaks,
-                                                 includesLinkDestinations: includesLinkDestinations)
+                                                 includesLinkDestinations: includesLinkDestinations,
+                                                 includesSourceOffsets: includesSourceOffsets)
     }
 
     @concurrent
@@ -158,7 +163,8 @@ package enum MarkdownPreview {
     @concurrent
     package static func renderForWorkspacePreview(
         _ source: String, isHTMLDocument: Bool = false,
-        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false
+        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
+        includesSourceOffsets: Bool = false
     ) async throws -> Result {
         if isHTMLDocument {
             try Task.checkCancellation()
@@ -179,7 +185,7 @@ package enum MarkdownPreview {
         return try projectBounded(source, byteLimit: standardInputByteLimit, includesReadingAnchors: false,
                                   includesQuoteMarkers: false, includesSiblingImages: true, paneHTML: true,
                                   preservesSoftBreaks: preservesSoftBreaks,
-                                  includesLinkDestinations: includesLinkDestinations)
+                                  includesLinkDestinations: includesLinkDestinations, includesSourceOffsets: includesSourceOffsets)
     }
 
     /// Explicit manuscript exports can spend more work than the interactive preview.
@@ -192,7 +198,8 @@ package enum MarkdownPreview {
     private static func projectBounded(
         _ source: String, byteLimit: Int, includesReadingAnchors: Bool, includesQuoteMarkers: Bool,
         includesSiblingImages: Bool = false, paneHTML: Bool = false, forExport: Bool = false,
-        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false
+        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
+        includesSourceOffsets: Bool = false
     ) throws -> Result {
         try Task.checkCancellation()
         let admitted = source.utf8.prefix(byteLimit + 1).count <= byteLimit
@@ -200,13 +207,14 @@ package enum MarkdownPreview {
         guard admitted else { return .unavailable(.inputTooLarge) }
         return try project(source, includesReadingAnchors: includesReadingAnchors, includesQuoteMarkers: includesQuoteMarkers,
                            includesSiblingImages: includesSiblingImages, paneHTML: paneHTML, forExport: forExport,
-                           preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: includesLinkDestinations)
+                           preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: includesLinkDestinations, includesSourceOffsets: includesSourceOffsets)
     }
 
     private static func project(
         _ source: String, includesReadingAnchors: Bool, includesQuoteMarkers: Bool,
         includesSiblingImages: Bool = false, paneHTML: Bool = false, forExport: Bool = false,
-        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false
+        preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
+        includesSourceOffsets: Bool = false
     ) throws -> Result {
         try Task.checkCancellation()
         // Parse in memory with no base URL or extended attributes. The parser's attributed
@@ -258,6 +266,12 @@ package enum MarkdownPreview {
                 headingSpans.append(nil)
             }
 
+            // The physical line is unambiguous even for repeated paragraphs and CRLF.
+            if includesSourceOffsets, blocks[blocks.count - 1].paneSourceOffset == nil,
+               let position = run[AttributeScopes.FoundationAttributes.MarkdownSourcePositionAttribute.self] {
+                if sourceLines == nil { sourceLines = SourceLines(source) }
+                blocks[blocks.count - 1].paneSourceOffset = sourceLines?.lineOffset(at: position)
+            }
             switch kind {
             case .unsupported(.html) where paneHTML:
                 if blocks[blocks.count - 1].htmlFragment == nil { blocks[blocks.count - 1].htmlFragment = "" }
@@ -419,7 +433,7 @@ package enum MarkdownPreview {
         guard budget.charge(cellCount, table: true) else { return false }
         let index = blocks.count - 1
         blocks[index] = Block(kind: .table, containers: blocks[index].containers, runs: [],
-                              table: Table(rows: projection.rows, alignments: projection.alignments))
+                              paneSourceOffset: blocks[index].paneSourceOffset, table: Table(rows: projection.rows, alignments: projection.alignments))
         return true
     }
 
@@ -547,6 +561,11 @@ package enum MarkdownPreview {
             lines.append(Line(bytes: start..<bytes.count, utf16Offset: lineOffset))
             self.bytes = bytes
             self.lines = lines
+        }
+
+        func lineOffset(at position: SourcePosition) -> Int? {
+            guard contains(position) else { return nil }
+            return lines[position.startLine - 1].utf16Offset
         }
 
         func contains(_ position: SourcePosition) -> Bool {

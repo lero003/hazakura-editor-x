@@ -9,15 +9,17 @@ extension WorkspaceSession {
         let documentID: UUID
         let revision: UInt64
         let title: String
+        let origin: NSRange?
         let initialQuery: String
         let language: WorkspaceMenuLanguage
         fileprivate let initialHeadingOffset: Int?
 
         init(documentID: UUID, revision: UInt64, title: String, initialQuery: String = "",
-                         language: WorkspaceMenuLanguage = .japanese, initialHeadingOffset: Int? = nil) {
+                         language: WorkspaceMenuLanguage = .japanese, initialHeadingOffset: Int? = nil, origin: NSRange? = nil) {
             self.documentID = documentID
             self.revision = revision
             self.title = title
+            self.origin = origin
             self.initialQuery = initialQuery
             self.language = language
             self.initialHeadingOffset = initialHeadingOffset
@@ -89,7 +91,7 @@ extension WorkspaceSession {
               let input = confirmedBookInput, let revision = input.revisions[chapterID],
               let source = input.sources.first(where: { $0.id == chapterID })?.text,
               let tab = tabs.tabs.first(where: { $0.id == chapterID }), tab.document.revision == revision,
-              SourceEquality.matches(tab.document.source, source), Self.isValidHeadingOffset(offset, in: source),
+              SourceEquality.matches(tab.document.source, source), Self.isValidSourceOffset(offset, in: source),
               activateTab(chapterID) else { return false }
         sourceReveal = SourceReveal(id: id, documentID: chapterID, revision: revision, source: source,
                                     range: NSRange(location: offset, length: 0),
@@ -103,14 +105,14 @@ extension WorkspaceSession {
               !tabs.isComposing, !hasNativeMarkedText,
               (window?.attachedSheet?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
               let selected = tabs.selectedTab, selected.id == preview.documentID,
-              selected.document.revision == preview.revision, Self.isValidHeadingOffset(offset, in: preview.source) else { return false }
+              selected.document.revision == preview.revision, Self.isValidSourceOffset(offset, in: preview.source) else { return false }
         sourceReveal = SourceReveal(id: previewID, documentID: preview.documentID, revision: preview.revision,
                                     source: preview.source, range: NSRange(location: offset, length: 0),
                                     changedNotice: "原稿が変わったため、見出しに移動していません。", focusesEditor: true)
         return true
     }
 
-    private static func isValidHeadingOffset(_ offset: Int, in source: String) -> Bool {
+    private static func isValidSourceOffset(_ offset: Int, in source: String) -> Bool {
         guard offset >= 0 else { return false }
         let units = source.utf16
         guard let target = units.index(units.startIndex, offsetBy: offset, limitedBy: units.endIndex) else { return false }
@@ -130,7 +132,7 @@ extension WorkspaceSession {
     func requestLineJump() {
         guard canRequestLineJump, let tab = tabs.selectedTab else { return }
         sourceReveal = nil
-        present(.lineJump(SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision, title: Self.title(for: tab))))
+        present(.lineJump(SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision, title: Self.title(for: tab), origin: currentSelection(in: tab))))
     }
 
     func cancelLineJump(_ id: UUID) {
@@ -149,6 +151,7 @@ extension WorkspaceSession {
               !lineJumpHasMarkedText,
               let tab = tabs.selectedTab,
               let offset = SourceLineLookup.utf16Offset(of: line, in: tab.document.source) else { return false }
+        remember(request.origin, in: tab, before: offset)
         sourceReveal = SourceReveal(id: id, documentID: tab.id, revision: request.revision,
                                     source: tab.document.source, range: NSRange(location: offset, length: 0),
                                     changedNotice: "原稿が変わったため、指定の行に移動していません。", focusesEditor: true)
@@ -169,7 +172,7 @@ extension WorkspaceSession {
             offset = nil
         }
         present(.headingJump(SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision,
-                                                     title: Self.title(for: tab), initialHeadingOffset: offset)))
+                                                     title: Self.title(for: tab), initialHeadingOffset: offset, origin: currentSelection(in: tab))))
     }
 
     func dismissHeadingJump(_ id: UUID) {
@@ -256,6 +259,7 @@ extension WorkspaceSession {
         guard let request = headingJumpRequest, request.id == id, matchesSourceNavigation(request),
               (window?.attachedSheet?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
               let tab = tabs.selectedTab, sourceHeadings.contains(where: { $0.id == headingID }) else { return false }
+        remember(request.origin, in: tab, before: headingID)
         sourceReveal = SourceReveal(id: id, documentID: tab.id, revision: request.revision, source: tab.document.source,
                                     range: NSRange(location: headingID, length: 0),
                                     changedNotice: savedMenuLanguage.title("原稿が変わったため、見出しに移動していません。",
@@ -263,6 +267,69 @@ extension WorkspaceSession {
                                     focusesEditor: true)
         dismissHeadingJump(id)
         return true
+    }
+
+    private func currentSelection(in tab: ScratchTabs.Tab) -> NSRange? {
+        guard let window else { return nil }
+        return TextKitEditor.navigationSelection(in: window, documentID: tab.id, source: tab.document.source)
+    }
+
+    private func remember(_ range: NSRange?, in tab: ScratchTabs.Tab, before offset: Int) {
+        guard let range, range.location != offset || range.length > 0 else { return }
+        var history = navigationHistory[tab.id]?.ranges ?? []
+        guard history.last != range else { return }
+        history.append(range)
+        navigationHistory[tab.id] = (tab.document.revision, Array(history.suffix(32)))
+    }
+
+    /// Called synchronously immediately before the matching native commit.
+    /// Any other revision change is still invalidated by the tabs observer.
+    func prepareNavigationHistory(for id: UUID, changes: [EditorTextChange], source: String) {
+        guard let history = navigationHistory[id], !history.ranges.isEmpty,
+              let tab = tabs.selectedTab, tab.id == id, tab.document.revision == history.revision,
+              !tab.isReadOnly, !changes.isEmpty else { return }
+        var length = tab.document.source.utf16.count
+        var ranges = history.ranges
+        for edit in changes {
+            guard edit.removed.location >= 0, edit.removed.location <= length,
+                  edit.removed.length >= 0, edit.removed.length <= length - edit.removed.location,
+                  edit.insertedLength >= 0 else { return }
+            length += edit.insertedLength - edit.removed.length
+            ranges = ranges.compactMap(edit.relocating)
+        }
+        guard length == source.utf16.count else { return }
+        // A splice can join neighboring graphemes. Check boundaries at the jump,
+        // avoiding up to 32 document traversals for each keystroke.
+        navigationHistory[id] = ranges.isEmpty ? nil : (history.revision + 1, ranges)
+    }
+
+    var canReturnToPosition: Bool {
+        guard canOpenSourceNavigation, sourceReveal == nil, let tab = tabs.selectedTab,
+              let history = navigationHistory[tab.id] else { return false }
+        return history.revision == tab.document.revision && !history.ranges.isEmpty
+    }
+
+    func returnToPosition() {
+        guard canReturnToPosition, let tab = tabs.selectedTab else { return }
+        while let range = navigationHistory[tab.id]?.ranges.popLast() {
+            guard TextKitEditor.characterRange(range, in: tab.document.source) != nil else { continue }
+            revealEditor(range, in: tab)
+            break
+        }
+    }
+
+    func editPreviewBlock(_ block: MarkdownPreview.Block, revision: MarkdownPreviewRevision) {
+        guard canOpenSourceNavigation, canOfferMarkdownPaneAction(for: revision), let tab = tabs.selectedTab,
+              let offset = block.paneSourceOffset, Self.isValidSourceOffset(offset, in: tab.document.source) else { return }
+        remember(currentSelection(in: tab), in: tab, before: offset)
+        revealEditor(NSRange(location: offset, length: 0), in: tab)
+    }
+
+    private func revealEditor(_ range: NSRange, in tab: ScratchTabs.Tab) {
+        previewFindID = nil
+        previewWasLastActive = false
+        if isPreviewOnly { setWorkspaceDisplayMode(.editorOnly) }
+        revealSourceSearchRange(range, id: UUID(), in: tab, language: savedMenuLanguage, focusesEditor: true)
     }
 
     var canRequestSourceSearch: Bool { canOpenSourceNavigation }
@@ -273,8 +340,17 @@ extension WorkspaceSession {
 
     func requestSourceSearch() {
         guard canRequestSourceSearch, let tab = tabs.selectedTab else { return }
-        if isPreviewOnly {
-            setWorkspaceDisplayMode(.split)
+        if (isPreviewOnly || (previewWasLastActive && markdownPreviewRevision != nil)), paneComparisonReport == nil {
+            sourceReveal = nil
+            previewFindID = UUID()
+            return
+        }
+        let origin = currentSelection(in: tab)
+        var query = lastSourceQueryByTab[tab.id] ?? ""
+        if let origin, origin.length > 0, origin.length <= SourceSearch.inputByteLimit,
+           let range = Range(origin, in: tab.document.source) {
+            let selected = String(tab.document.source[range])
+            if SourceSearch.canSearch(selected) { query = selected }
         }
         // Cancel any pending reveal or lookup, but keep the last selected match
         // when the user opens and dismisses Find without changing the search.
@@ -282,7 +358,7 @@ extension WorkspaceSession {
         let language = savedMenuLanguage
         present(.sourceSearch(SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision,
                                                       title: tabDisplayTitle(for: tab, in: language),
-                                                      initialQuery: lastSourceQueryByTab[tab.id] ?? "", language: language)))
+                                                      initialQuery: query, language: language, origin: origin)))
     }
 
     /// Scrolls and highlights a match in the active editor without dismissing the docked search bar.
@@ -290,7 +366,12 @@ extension WorkspaceSession {
         guard let request = sourceSearchRequest, request.id == id,
               !sourceSearchHasMarkedText, matchesSourceNavigation(request),
               let window else { return }
-        TextKitEditor.previewSourceSelection(in: window, documentID: request.documentID, range: range)
+        guard let tab = tabs.selectedTab, let highlights = sourceSearchReport?.results.highlights,
+              highlights.range(at: range.location) == range else { return }
+        if request.origin != range { remember(request.origin, in: tab, before: range.location) }
+        sourceMarkers = SearchMarkers(offsets: highlights.offsets, length: tab.document.source.utf16.count,
+                                      active: range.location)
+        TextKitEditor.previewSourceSelection(in: window, documentID: request.documentID, range: range, highlights: highlights)
     }
 
     func matchesSourceNavigation(_ request: SourceNavigationRequest) -> Bool {
@@ -312,7 +393,11 @@ extension WorkspaceSession {
 
     func resetSourceSearch(_ id: UUID) {
         guard sourceSearchRequest?.id == id else { return }
+        if let window, let request = sourceSearchRequest {
+            TextKitEditor.clearFindMarks(in: window, documentID: request.documentID)
+        }
         sourceSearchRunID = nil
+        sourceMarkers = nil
         sourceSearchReport = nil
     }
 
@@ -324,6 +409,7 @@ extension WorkspaceSession {
               matchesSourceNavigation(request), let source = tabs.selectedTab?.document.source else { return nil }
         let runID = UUID()
         sourceSearchRunID = runID
+        sourceMarkers = nil
         sourceSearchReport = nil
         guard SourceSearch.canSearch(query) else { return nil }
         let results = await scan(source, query)
@@ -341,22 +427,22 @@ extension WorkspaceSession {
     }
 
     @concurrent private nonisolated static func scanSource(_ source: String, for query: String) async -> SourceSearch.Results? {
-        SourceSearch.search(query, in: source, collectingForReplacement: true)
+        SourceSearch.search(query, in: source, collectingForReplacement: true, collectingHighlights: true)
     }
 
     func selectSourceSearchMatch(_ id: UUID, reportID: UUID, matchID: Int) -> Bool {
         guard !sourceSearchHasMarkedText, let request = sourceSearchRequest, request.id == id,
               matchesSourceNavigation(request), let tab = tabs.selectedTab, let report = sourceSearchReport, report.id == reportID,
-              let index = report.results.matches.firstIndex(where: { $0.id == matchID }) else { return false }
-        let match = report.results.matches[index]
-        recentSourceMatches = RecentSourceMatches(request: request, results: report.results, query: report.query, location: match.id)
-        revealSourceSearchRange(match.range, id: id, in: tab, language: request.language, focusesEditor: true)
+              let range = report.results.highlights.range(at: matchID) else { return false }
+        if request.origin != range { remember(request.origin, in: tab, before: matchID) }
+        recentSourceMatches = RecentSourceMatches(request: request, results: report.results, query: report.query, location: matchID)
+        revealSourceSearchRange(range, id: id, in: tab, language: request.language, focusesEditor: true)
         dismissSourceSearch(id)
         return true
     }
 
     private var currentRepeatedSearch: RecentSourceMatches? {
-        guard repeatedSourceLookup == nil, sourceReveal == nil, canStartPresentationAction,
+        guard !isPreviewOnly, previewFindID == nil, repeatedSourceLookup == nil, sourceReveal == nil, canStartPresentationAction,
               let recent = recentSourceMatches, matchesSourceNavigation(recent.request),
               !recent.results.matches.isEmpty else { return nil }
         return recent
@@ -370,7 +456,7 @@ extension WorkspaceSession {
         scan: @escaping @MainActor (String, String, Int, SourceMatchDirection) async -> SourceSearch.Match? = WorkspaceSession.scanAdjacentSource
     ) -> Task<Void, Never>? {
         guard let recent = currentRepeatedSearch, let tab = tabs.selectedTab else { return nil }
-        // The sheet shows only a prefix, even when the initial scan collected every match.
+        // Repeat Find also accepts bounded reports from other navigation paths.
         let completeMatches = recent.results.allMatches
         let matches = completeMatches ?? recent.results.matches
         if let index = matches.firstIndex(where: { $0.id == recent.location }) {
@@ -453,14 +539,14 @@ extension WorkspaceSession {
               pendingSourceReplacement == nil, !sourceSearchHasMarkedText,
               let report = sourceSearchReport, report.id == reportID,
               let source = tabs.selectedTab?.document.source, SourceSearch.canUseReplacement(text) else { return false }
-        let matches: [SourceSearch.Match]
+        let matches: [NSRange]
         switch scope {
         case .match(let matchID):
-            guard let match = report.results.matches.first(where: { $0.id == matchID }) else { return false }
+            guard let match = report.results.highlights.range(at: matchID) else { return false }
             matches = [match]
         case .all:
             guard let complete = report.results.allMatches else { return false }
-            matches = complete
+            matches = complete.map(\.range)
         }
         guard let edit = Self.makeSourceReplacement(request: request, source: source, matches: matches, text: text) else {
             return false
@@ -476,7 +562,7 @@ extension WorkspaceSession {
     }
 
     private static func makeSourceReplacement(
-        request: SourceNavigationRequest, source: String, matches: [SourceSearch.Match], text: String
+        request: SourceNavigationRequest, source: String, matches: [NSRange], text: String
     ) -> SourceReplacement? {
         guard let first = matches.first else { return nil }
         let units = source.utf16
@@ -485,8 +571,7 @@ extension WorkspaceSession {
         var start: String.Index?
         var replacement = ""
         var changed = false
-        for match in matches {
-            let range = match.range
+        for range in matches {
             guard range.location >= offset, range.length > 0,
                   let lowerUnit = units.index(cursor, offsetBy: range.location - offset, limitedBy: units.endIndex),
                   let upperUnit = units.index(lowerUnit, offsetBy: range.length, limitedBy: units.endIndex),
@@ -509,7 +594,7 @@ extension WorkspaceSession {
         result.append(contentsOf: replacement)
         result.append(contentsOf: source[cursor...])
         guard result.utf8.count <= SelectedTextFile.byteLimit else { return nil }
-        let span = NSRange(location: first.range.location, length: offset - first.range.location)
+        let span = NSRange(location: first.location, length: offset - first.location)
         return SourceReplacement(request: request, source: source, range: span, text: replacement, result: result)
     }
 

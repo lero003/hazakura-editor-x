@@ -10,6 +10,41 @@ extension WorkspaceSession {
         let revision: UInt64
     }
 
+    struct PaneJump: Identifiable {
+        let id = UUID()
+        let documentID: UUID
+        let revision: UInt64
+        let offset: Int
+    }
+
+    private var writingPosition: PaneJump? {
+        guard let window, !isPreviewOnly, let tab = tabs.selectedTab,
+              let offset = TextKitEditor.captureSelectionStart(in: window, documentID: tab.id,
+                                                              source: tab.document.source) else { return nil }
+        return PaneJump(documentID: tab.id, revision: tab.document.revision, offset: offset)
+    }
+
+    var canShowWritingPosition: Bool {
+        canPreviewMarkdown && !isPreviewOnly && markdownPreviewRevision != nil && paneComparisonReport == nil
+    }
+
+    func requestWritingPosition() {
+        guard canShowWritingPosition else { return }
+        previewFindID = nil
+        paneJump = writingPosition
+    }
+
+    func preparePreviewTransition(to mode: WorkspaceDisplayMode) {
+        if mode == .editorOnly { paneJump = nil }
+        else if !isPreviewOnly, paneComparisonReport == nil { paneJump = writingPosition }
+    }
+
+    func pendingPaneJump(for revision: MarkdownPreviewRevision) -> PaneJump? {
+        guard let jump = paneJump, markdownPreviewRevision == revision,
+              jump.documentID == revision.documentID, jump.revision == revision.revision else { return nil }
+        return jump
+    }
+
     struct MarkdownPaneReadingPosition: Equatable {
         let revision: MarkdownPreviewRevision
         let blockIndex: Int
@@ -21,7 +56,7 @@ extension WorkspaceSession {
         let revision: UInt64
         let title: String
         let source: String
-        let readingResume: MarkdownReadingResume
+        var readingResume: MarkdownReadingResume
         let language: WorkspaceMenuLanguage
         var isHTMLDocument = false
         var workspaceImageTargetID: UUID? = nil
@@ -231,7 +266,10 @@ extension WorkspaceSession {
     }
 
     func requestMarkdownPreview() {
-        guard let snapshot = captureMarkdownPreview(language: savedMenuLanguage) else { return }
+        guard var snapshot = captureMarkdownPreview(language: savedMenuLanguage) else { return }
+        if !previewWasLastActive, let position = writingPosition {
+            snapshot.readingResume = .sourceOffset(position.offset)
+        }
         sourceReveal = nil
         present(.markdown(snapshot))
     }

@@ -233,7 +233,8 @@ struct MarkdownPreviewView: View {
         do {
             let projection = try await MarkdownPreview.renderForReader(
                 source, includesSiblingImages: workspaceImage != nil,
-                preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: onOpenLink != nil
+                preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: onOpenLink != nil,
+                includesSourceOffsets: readingResume.needsSourceOffsets
             )
             guard !Task.isCancelled, !isClosing, isCurrent() else { return }
             switch projection {

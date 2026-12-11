@@ -52,6 +52,13 @@ struct WorkspaceMarkdownPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.paper)
+        .simultaneousGesture(TapGesture().onEnded { session.previewWasLastActive = true })
+        .onChange(of: session.paneJump?.id) { _, id in
+            if id != nil { refreshInitialPreviewIfNeeded() }
+        }
+        .onChange(of: session.previewFindID) { _, id in
+            if id != nil { refreshInitialPreviewIfNeeded() }
+        }
         .onChange(of: followsEdits) {
             session.discardWorkspaceImage()
             refreshInitialPreviewIfNeeded()

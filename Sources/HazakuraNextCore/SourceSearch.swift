@@ -7,7 +7,44 @@ package enum SourceSearch {
         package var id: Int { range.location }
     }
 
+    /// Sorted, non-overlapping UTF-16 offsets. The 16 MiB source budget fits in UInt32.
+    /// Keep line metadata bounded even when every character matches.
+    package struct Highlights: RandomAccessCollection, Sendable, Equatable {
+        package fileprivate(set) var offsets: [UInt32] = []
+        fileprivate let length: Int
+        package var startIndex: Int { 0 }
+        package var endIndex: Int { offsets.count }
+        package subscript(index: Int) -> NSRange {
+            NSRange(location: Int(offsets[index]), length: length)
+        }
+
+        package func lowerBound(_ location: Int) -> Int {
+            var low = 0, high = endIndex
+            while low < high {
+                let mid = (low + high) / 2
+                if Int(offsets[mid]) < location { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
+        package func initialIndex(from cursor: Int) -> Int? {
+            guard !isEmpty else { return nil }
+            let index = lowerBound(cursor)
+            return index == endIndex ? startIndex : index
+        }
+
+        package func intersecting(_ viewport: Range<Int>) -> Slice<Self> {
+            self[lowerBound(viewport.lowerBound - length + 1)..<lowerBound(viewport.upperBound)]
+        }
+
+        package func range(at location: Int) -> NSRange? {
+            let index = lowerBound(location)
+            return index < endIndex && self[index].location == location ? self[index] : nil
+        }
+    }
+
     package struct Results: Sendable, Equatable {
+        package let highlights: Highlights
         package let matches: [Match]
         package let hasMore: Bool
         // Only collected on request for the displayed matches, never the extra replacement matches.
@@ -40,19 +77,26 @@ package enum SourceSearch {
 
     /// Searches a read-only snapshot. Returns nil for invalid input or cancellation.
     package static func search(_ query: String, in source: String, collectingForReplacement: Bool = false,
-                               collectingDisplayRanges: Bool = false) -> Results? {
+                               collectingDisplayRanges: Bool = false, collectingHighlights: Bool = false) -> Results? {
         let limit = collectingForReplacement ? replacementLimit : matchLimit
+        var highlights = Highlights(length: query.utf16.count)
+        var overflow = false
         var matches: [Match] = []
         var displayUTF8Ranges: [Range<Int>] = []
         guard let exhausted = visitMatches(query, in: source, visit: { match, utf8Range in
-            if matches.count == limit { return false }
+            if collectingHighlights { highlights.offsets.append(UInt32(match.id)) }
+            if matches.count == limit {
+                overflow = true
+                return collectingHighlights
+            }
+            if !collectingHighlights, matches.count < matchLimit { highlights.offsets.append(UInt32(match.id)) }
             if collectingDisplayRanges, matches.count < matchLimit { displayUTF8Ranges.append(utf8Range) }
             matches.append(match)
             return true
         }) else { return nil }
         let listed = matches.count > matchLimit ? Array(matches.prefix(matchLimit)) : matches
-        return Results(matches: listed, hasMore: !exhausted || matches.count > matchLimit,
-                       displayUTF8Ranges: displayUTF8Ranges, allMatches: exhausted ? matches : nil)
+        return Results(highlights: highlights, matches: listed, hasMore: !exhausted || overflow || matches.count > matchLimit,
+                       displayUTF8Ranges: displayUTF8Ranges, allMatches: exhausted && !overflow ? matches : nil)
     }
 
     /// Find a different match on the same snapshot, wrapping only at the actual end.

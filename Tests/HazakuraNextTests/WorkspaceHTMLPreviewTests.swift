@@ -143,6 +143,16 @@ struct WorkspaceHTMLPreviewTests {
             """, arguments: [:], in: nil, contentWorld: .defaultClient)
         #expect(result as? Bool == true)
         #expect(web.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
+        let finder = HTMLPreviewFinder()
+        finder.attach(web)
+        for (query, expected) in [("説明", true), ("summary", false)] {
+            finder.find(query)
+            let limit = clock.now.advanced(by: .seconds(5))
+            while finder.found == nil, clock.now < limit { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(finder.found == expected)
+        }
+        finder.find("")
+        #expect(finder.found == nil)
     }
 
     @Test func includesOnlyDisplayMarkupAndSeparateImageReferences() throws {

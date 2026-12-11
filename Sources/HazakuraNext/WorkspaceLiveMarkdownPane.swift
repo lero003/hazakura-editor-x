@@ -172,6 +172,11 @@ private struct WorkspaceMarkdownResultView: View {
     @Binding var readerPosition: WorkspaceSession.MarkdownPaneReadingPosition?
     @Environment(\.hazakuraTheme) private var theme
     @State private var visibleBlock: Int?
+    @State private var find = PreviewFind()
+    @State private var htmlFinder = HTMLPreviewFinder()
+    private var visibleFind: PreviewFind {
+        session.previewFindID == nil ? PreviewFind() : find
+    }
 
     var body: some View {
         switch result {
@@ -181,54 +186,45 @@ private struct WorkspaceMarkdownResultView: View {
                            symbol: "doc.text")
         case .rendered(let blocks) where isHTMLDocument && blocks.count == 1:
             if let html = blocks[0].paneHTML {
-                WorkspaceHTMLFragmentView(fragment: html, revision: revision, session: session,
-                                          points: textSize, isFullDocument: true)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    findBar(blocks, html: htmlFinder)
+                    WorkspaceHTMLFragmentView(fragment: html, revision: revision, session: session,
+                                              points: textSize, isFullDocument: true)
+                        .environment(\.htmlPreviewFinder, htmlFinder)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 previewMessage(language.title("表示する本文がありません。", "There is no text to display.",
                                               "ひょうじするほんぶんがありません。"),
                                symbol: "doc.text")
             }
         case .rendered(let blocks):
-            GeometryReader { geometry in
-                let largestTable = blocks.lazy.compactMap(\.nativePaneTable).map(\.rows.count).max() ?? 0
-                let hasTallTable = largestTable > 64
-                let columnWidth = min(740, max(1, geometry.size.width - 52))
-                let horizontalInset = max(26, (geometry.size.width - columnWidth) / 2)
-                let tableViewport = max(1, geometry.size.width - 2 * horizontalInset)
-                // Only very tall tables rely on the outer scroll view for horizontal scrolling
-                // so normal tables stay self-contained without shifting surrounding prose.
-                ScrollView(hasTallTable ? [.horizontal, .vertical] : .vertical) {
-                    Group {
-                        if largestTable > 32 {
-                            // The table itself loads rows lazily. Measure the surrounding
-                            // blocks so jumping to the bottom lands on the last paragraph.
-                            VStack(alignment: .leading, spacing: 0) {
-                                blockRows(blocks, columnWidth: columnWidth, tableViewport: tableViewport)
-                            }
-                            .scrollTargetLayout()
+            ScrollViewReader { proxy in
+                renderedDocument(blocks)
+                    .task(id: session.pendingPaneJump(for: revision)?.id) {
+                        guard let jump = session.pendingPaneJump(for: revision) else { return }
+                        // Wait for the new layout before scrolling. Consume once, never on user scroll.
+                        await Task.yield()
+                        guard !Task.isCancelled, session.pendingPaneJump(for: revision)?.id == jump.id else { return }
+                        session.paneJump = nil
+                        let index = MarkdownReadingResume.block(at: jump.offset, in: blocks)
+                            ?? blocks.firstIndex { !$0.isHiddenInWorkspacePane }
+                        if let index { proxy.scrollTo(index, anchor: .top) }
+                    }
+                    .onChange(of: visibleFind.active.map { _ in visibleFind.index }) {
+                        guard let target = visibleFind.active else { return }
+                        if let cell = target.cell, let table = blocks[target.block].table,
+                           let columns = table.rows.first?.count, columns > 0 {
+                            let row = cell / columns
+                            let anchor = UnitPoint(x: 0.5, y: (CGFloat(row) + 0.5) / CGFloat(table.rows.count))
+                            proxy.scrollTo(target.block, anchor: anchor)
                         } else {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                blockRows(blocks, columnWidth: columnWidth, tableViewport: tableViewport)
-                            }
-                            .scrollTargetLayout()
+                            proxy.scrollTo(target.block, anchor: visibleFind.scrollAnchor)
                         }
                     }
-                    .padding(.horizontal, horizontalInset)
-                    .padding(.top, 26)
-                    .padding(.bottom, 48)
-                    .textSelection(.enabled)
-                }
-                // Reader only needs to know what is visible. A two-way scroll position
-                // can keep requesting layout when an edit moves the tracked block.
-                // Even a small visible slice counts for a table taller than the viewport.
-                .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.001) { visible in
-                    visibleBlock = visible.min()
-                }
-                .onChange(of: readingPosition(in: blocks.indices), initial: true) { _, position in
-                    guard session.markdownPreviewRevision == revision, session.paneComparisonReport == nil else { return }
-                    readerPosition = position
-                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                findBar(blocks)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if session.hasWorkspaceFigureForExport(for: revision) {
@@ -261,6 +257,63 @@ private struct WorkspaceMarkdownResultView: View {
         }
     }
 
+    @ViewBuilder
+    private func findBar(_ blocks: [MarkdownPreview.Block], html: HTMLPreviewFinder? = nil) -> some View {
+        if let id = session.previewFindID, revision == session.markdownPreviewRevision {
+            PreviewFindBar(session: session, blocks: blocks, language: language, result: $find, html: html)
+                .id(id)
+        }
+    }
+
+    private func renderedDocument(_ blocks: [MarkdownPreview.Block]) -> some View {
+        GeometryReader { geometry in
+            let largestTable = blocks.lazy.compactMap(\.nativePaneTable).map(\.rows.count).max() ?? 0
+            let hasTallTable = largestTable > 64
+            let columnWidth = min(740, max(1, geometry.size.width - 52))
+            let horizontalInset = max(26, (geometry.size.width - columnWidth) / 2)
+            let tableViewport = max(1, geometry.size.width - 2 * horizontalInset)
+            // Only very tall tables rely on the outer scroll view for horizontal scrolling
+            // so normal tables stay self-contained without shifting surrounding prose.
+            ScrollView(hasTallTable ? [.horizontal, .vertical] : .vertical) {
+                Group {
+                    if largestTable > 32 {
+                        // The table itself loads rows lazily. Measure the surrounding
+                        // blocks so jumping to the bottom lands on the last paragraph.
+                        VStack(alignment: .leading, spacing: 0) {
+                            blockRows(blocks, columnWidth: columnWidth, tableViewport: tableViewport)
+                        }
+                        .scrollTargetLayout()
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            blockRows(blocks, columnWidth: columnWidth, tableViewport: tableViewport)
+                        }
+                        .scrollTargetLayout()
+                    }
+                }
+                .padding(.horizontal, horizontalInset)
+                .padding(.top, 26)
+                .padding(.bottom, 48)
+                .textSelection(.enabled)
+            }
+            .overlay(alignment: .trailing) {
+                if visibleFind.count > 0 { SearchMarkerStrip(markers: visibleFind.markers) }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { session.previewWasLastActive = true }
+            }
+            // Reader only needs to know what is visible. A two-way scroll position
+            // can keep requesting layout when an edit moves the tracked block.
+            // Even a small visible slice counts for a table taller than the viewport.
+            .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.001) { visible in
+                visibleBlock = visible.min()
+            }
+            .onChange(of: readingPosition(in: blocks.indices), initial: true) { _, position in
+                guard session.markdownPreviewRevision == revision, session.paneComparisonReport == nil else { return }
+                readerPosition = position
+            }
+        }
+    }
+
     private func blockRows(_ blocks: [MarkdownPreview.Block], columnWidth: CGFloat, tableViewport: CGFloat) -> some View {
         let visibleIndices = blocks.indices.filter { !blocks[$0].isHiddenInWorkspacePane }
         return ForEach(Array(visibleIndices.enumerated()), id: \.element) { offset, index in
@@ -270,7 +323,11 @@ private struct WorkspaceMarkdownResultView: View {
             let isTallTable = (block.nativePaneTable?.rows.count ?? 0) > 64
             WorkspaceMarkdownBlockRow(block: block, blockIndex: index, revision: revision,
                                       session: session, language: language, textSize: textSize,
-                                      width: isTable ? tableViewport : columnWidth)
+                                      width: isTable ? tableViewport : columnWidth, find: visibleFind)
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    session.editPreviewBlock(block, revision: revision)
+                })
+                .id(index)
                 .frame(width: isTallTable ? nil : columnWidth, alignment: .leading)
                 .padding(.top, MarkdownPreviewBlockSpacing.topSpacing(before: block, previous: previous))
         }
@@ -327,11 +384,12 @@ private struct WorkspaceMarkdownBlockRow: View {
     let language: WorkspaceMenuLanguage
     let textSize: CGFloat
     let width: CGFloat
+    let find: PreviewFind
 
     var body: some View {
         let fallback = MarkdownPreviewBlockView(block: block, panePoints: textSize, paneWidth: width,
                                               onOpenLink: { url in session.openPreviewLink(url, from: revision.documentID) },
-                                              language: language)
+                                              language: language, find: find, blockIndex: blockIndex)
         if let html = block.paneHTML {
             WorkspaceHTMLFragmentView(fragment: html, revision: revision, session: session, points: textSize)
         } else if let run = block.runs.first, let destination = run.imageDestination,
@@ -427,7 +485,7 @@ private extension WorkspaceSession.MarkdownPreviewSnapshot {
     func renderForPane(preservesSoftBreaks: Bool) async throws -> MarkdownPreview.Result {
         try await MarkdownPreview.renderForWorkspacePreview(
             source, isHTMLDocument: isHTMLDocument,
-            preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: true
+            preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: true, includesSourceOffsets: true
         )
     }
 }

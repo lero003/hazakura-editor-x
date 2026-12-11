@@ -59,6 +59,13 @@ struct WorkspaceEditors: View {
                 ) { source in
                     session.applyCommittedSource(source, to: id)
                 }
+                .trackingCommittedChanges { changes, source in
+                    session.prepareNavigationHistory(for: id, changes: changes, source: source)
+                }
+                .onEditorInteraction {
+                    session.previewWasLastActive = false
+                    if session.previewFindID != nil, !session.sourceSearchHasMarkedText { session.previewFindID = nil }
+                }
                 .restoringInitialPosition { [source = tab.document.source] in
                     session.takeInitialEditorPosition(for: id, source: source)
                 }
@@ -97,6 +104,11 @@ struct WorkspaceEditors: View {
                                 .foregroundStyle(theme.faintText)
                         }
                         .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if isSelected, let markers = session.sourceMarkers {
+                        SearchMarkerStrip(markers: markers)
                     }
                 }
                 .opacity(isSelected ? 1 : 0)

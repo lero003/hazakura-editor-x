@@ -267,12 +267,18 @@ extension WorkspaceSession {
             if workspacePreviewPresentationID == nil { workspacePreviewPresentationID = UUID() }
             return nil
         }
+        paneJump = nil
+        previewWasLastActive = false
+        previewFindID = nil
         workspacePreviewPresentationID = nil
         discardWorkspaceImage()
         return invalidatePaneComparison()
     }
 
     func retireMarkdownPanePresentation() {
+        paneJump = nil
+        previewWasLastActive = false
+        previewFindID = nil
         // An explicit close/reopen can happen before SwiftUI reports a layout change.
         if workspacePreviewPresentationID != nil { workspacePreviewPresentationID = UUID() }
         discardWorkspaceImage()
