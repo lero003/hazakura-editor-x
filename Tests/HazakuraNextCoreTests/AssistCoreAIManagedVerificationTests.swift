@@ -5,6 +5,7 @@ import Foundation
 import System
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedVerificationTests {
     private static let packID = "hazakura-coreai-gemma4-e4b-v2"

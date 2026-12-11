@@ -33,13 +33,8 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     private let appearanceStore: AppearancePreferenceStore?
     private let recentWorkspaceStore: RecentWorkspaceStore?
     let savedVersionHistoryStore: SavedVersionHistoryStore?
-    private let assistSystemCoordinator: AssistGenerationCoordinator?
-    private let coreAIManagementAccess: CoreAIModelManagement.Access?
-    private var supportsCoreAIManagement: Bool {
-        supportsSystemAssist && assistSystemCoordinator?.hasCoreAI == true && coreAIManagementAccess != nil
-    }
-    private var workspaceAssist: WorkspaceAssistController?
-    private var supportsSystemAssist: Bool { assistSystemCoordinator != nil && recovery != nil && !recoveryUnavailable }
+    private let extensionConfiguration: WorkspaceExtensionConfiguration?
+    private var canRecoverEdits: Bool { recovery != nil && !recoveryUnavailable }
     private let windowTitle: String
     private let applicationName: String
     private let presentExit: PresentExit
@@ -53,8 +48,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         appearanceStore: AppearancePreferenceStore? = nil,
         recentWorkspaceStore: RecentWorkspaceStore? = nil,
         savedVersionHistoryStore: SavedVersionHistoryStore? = nil,
-        assistSystemCoordinator: AssistGenerationCoordinator? = nil,
-        coreAIManagementAccess: CoreAIModelManagement.Access? = nil,
+        extensionConfiguration: WorkspaceExtensionConfiguration? = WorkspaceExtensionComposition.development,
         windowTitle: String = "Hazakura Editor X — 開発用",
         applicationName: String = "Hazakura Editor X",
         showsDevelopmentMenu: Bool = true,
@@ -78,8 +72,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         } else {
             self.savedVersionHistoryStore = Self.developmentHistoryStore()
         }
-        self.assistSystemCoordinator = isDirectRelease ? nil : assistSystemCoordinator
-        self.coreAIManagementAccess = isDirectRelease ? nil : coreAIManagementAccess
+        self.extensionConfiguration = isDirectRelease ? nil : extensionConfiguration
         self.windowTitle = windowTitle
         self.applicationName = applicationName
         let includesRecovery = recovery != nil
@@ -91,13 +84,9 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     private static func developmentHistoryStore() -> SavedVersionHistoryStore? {
-        #if HAZAKURA_DIRECT_RELEASE
-        return nil
-        #else
-        guard Bundle.main.bundleIdentifier == AssistCoreAIXPCServiceListener.hostID,
+        guard Bundle.main.bundleIdentifier == EditorApplicationIdentity.developmentBundleID,
               let directory = try? SavedVersionHistoryStore.defaultDirectory() else { return nil }
         return SavedVersionHistoryStore(directory: directory)
-        #endif
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -172,8 +161,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         let session = WorkspaceSession(source: source, recovery: recovery, recoveryUnavailable: recoveryUnavailable,
                                        bookCompositionStore: bookCompositionStore, appearanceStore: appearanceStore,
                                        recentWorkspaceStore: recentWorkspaceStore,
-                                       assistSystemCoordinator: assistSystemCoordinator,
-                                       coreAIManagementAccess: supportsCoreAIManagement ? coreAIManagementAccess : nil,
+                                       extensionConfiguration: extensionConfiguration,
                                        savedVersionHistoryStore: savedVersionHistoryStore,
                                        isDirectRelease: isDirectRelease,
                                        onMenuLanguageChange: { [weak self] in self?.installMenus() })
@@ -186,10 +174,6 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         self.window = window
         self.session = session
         session.window = window
-        if supportsSystemAssist {
-            workspaceAssist = WorkspaceAssistController(session: session)
-            session.localAssistController = workspaceAssist
-        }
         session.restoreAppearance()
         window.delegate = self
         window.isReleasedWhenClosed = false
@@ -212,7 +196,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard sender === window, let session, presentedExit == nil else { return false }
-        if let notice = session.assistCloseNotice {
+        if let notice = session.unconfirmedEditCloseNotice {
             session.exitNotice = notice
             return false
         }
@@ -236,8 +220,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
 
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) === window else { return }
-        workspaceAssist?.abandon()
-        workspaceAssist = nil
+        session?.writingExtension?.abandon()
         session?.invalidateTabDiscard()
         session?.rememberWorkspaceTabsOnExit()
         session?.clearFolderCatalog()
@@ -255,7 +238,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
             return presentedExit.destination == .application ? .terminateLater : .terminateCancel
         }
         guard let window, let session else { return .terminateNow }
-        if let notice = session.assistCloseNotice {
+        if let notice = session.unconfirmedEditCloseNotice {
             session.exitNotice = notice
             return .terminateCancel
         }
@@ -277,7 +260,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     }
 
     private func hideWorkspaceWindow(_ window: NSWindow) {
-        workspaceAssist?.stop()
+        session?.writingExtension?.stop()
         window.orderOut(nil)
     }
 
@@ -329,11 +312,11 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
                 return
             }
             let accepted = exitGate.resolve(ticket, discard: discard, tabs: session.tabs,
-                                            busy: session.isBusy || session.hasNativeMarkedText || session.hasUnconfirmedAssistEdit)
+                                            busy: session.isBusy || session.hasNativeMarkedText || session.hasUnconfirmedReviewedEdit)
             guard accepted, recovery != nil else {
                 presentedExit = nil
                 if discard && !accepted {
-                    session.exitNotice = session.assistCloseNotice ?? "原稿の状態が変わったため、閉じませんでした。操作をやり直してください。"
+                    session.exitNotice = session.unconfirmedEditCloseNotice ?? "原稿の状態が変わったため、閉じませんでした。操作をやり直してください。"
                 }
                 finish(accepted)
                 return
@@ -541,39 +524,9 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         addCommand(language.title("次の一致へ", "Find Next", "つぎのいっちへ"), #selector(findNextSourceMatch(_:)), "g", to: edit)
         addCommand(language.title("前の一致へ", "Find Previous", "まえのいっちへ"), #selector(findPreviousSourceMatch(_:)), "g", to: edit, modifiers: [.command, .shift])
         addCommand(language.workspaceSourceSearchTitle, #selector(searchWorkspaceSource(_:)), "f", to: edit, modifiers: [.command, .shift])
-        if supportsSystemAssist {
+        if let commands = extensionConfiguration?.editCommands(language, canRecoverEdits), !commands.isEmpty {
             edit.addItem(.separator())
-            let hasCoreAI = assistSystemCoordinator?.hasCoreAI == true
-            let systemTitle = hasCoreAI
-                ? language.title("選択範囲を System で整える", "Refine Selection with System", "えらんだぶんを System でととのえる")
-                : language.title("選択範囲を自然な文に整える（オンデバイス）", "Refine Selection (On Device)", "えらんだぶんをしぜんにととのえる（おんでばいす）")
-            addCommand(systemTitle, #selector(requestSystemAssist(_:)), "", to: edit)
-            let conciseSystemTitle = hasCoreAI
-                ? language.title("選択範囲を System で短く整える", "Shorten Selection with System", "えらんだぶんを System でみじかくととのえる")
-                : language.title("選択範囲を短く整える（オンデバイス）", "Shorten Selection (On Device)", "えらんだぶんをみじかくととのえる（おんでばいす）")
-            addCommand(conciseSystemTitle, #selector(requestConciseSystemAssist(_:)), "", to: edit)
-            let systemInstructionTitle = hasCoreAI
-                ? language.title("選択範囲を System で整える（指示を入力）…", "Refine Selection with Custom Instructions (System)…",
-                                 "えらんだぶんを System でととのえる（しじをいれる）…")
-                : language.title("選択範囲を指示に沿って整える（オンデバイス）…", "Refine Selection with Custom Instructions (On Device)…",
-                                 "えらんだぶんをしじにそってととのえる（おんでばいす）…")
-            addCommand(systemInstructionTitle, #selector(requestSystemInstruction(_:)), "", to: edit)
-            if hasCoreAI {
-                addCommand(language.title("選択範囲を Core AI で整える（Gemma 4 E4B v2）",
-                                          "Refine Selection with Core AI (Gemma 4 E4B v2)",
-                                          "えらんだぶんを Core AI でととのえる（Gemma 4 E4B v2）"),
-                           #selector(requestCoreAIAssist(_:)), "", to: edit)
-                addCommand(language.title("選択範囲を Core AI で整える（指示を入力）…",
-                                          "Refine Selection with Custom Instructions (Core AI)…",
-                                          "えらんだぶんを Core AI でととのえる（しじをいれる）…"),
-                           #selector(requestCoreAIInstruction(_:)), "", to: edit)
-            }
-            addCommand(language.title("候補の生成を中止", "Stop Generating Suggestion", "こうほをつくるのをやめる"), #selector(stopSystemAssist(_:)), "", to: edit)
-            addCommand(language.title("直近の採用差分…", "Last Applied Diff…", "さいごにさいようしたさぶん…"), #selector(showAppliedAssistReview(_:)), "", to: edit)
-        }
-        if supportsCoreAIManagement {
-            addCommand(language.title("Core AIモデルを管理…", "Manage Core AI Model…", "Core AIもでるをかんり…"),
-                       #selector(openCoreAIManagement(_:)), "", to: edit)
+            addExtensionCommands(commands, to: edit)
         }
         let view = addMenu(language.title("表示", "View", "ひょうじ"), to: bar)
         addCommand(language.title("コマンドを検索…", "Find a Command…", "こまんどをさがす…"), #selector(openCommandPalette(_:)), "p", to: view, modifiers: [.command, .shift])
@@ -605,7 +558,9 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
                    #selector(moveSelectedTabRight(_:)), "", to: view)
         if showsDevelopmentMenu {
             let development = addMenu(language.title("開発用", "Development", "かいはつよう"), to: bar)
-            addCommand(language.title("提案差分の表示サンプル…", "Suggestion Diff Sample…", "ていあんさぶんのひょうじさんぷる…"), #selector(showAssistReviewSample(_:)), "", to: development)
+            if let commands = extensionConfiguration?.developmentCommands(language) {
+                addExtensionCommands(commands, to: development)
+            }
         }
         let help = addMenu(language.title("ヘルプ", "Help", "へるぷ"), to: bar)
         for topic in EditorHelpTopic.allCases {
@@ -814,37 +769,22 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
               let session = menuSession, session.window === window else { return }
         session.setAppearance(choice)
     }
-    @objc private func openCoreAIManagement(_ sender: Any?) { menuSession?.requestCoreAIManagement() }
     @objc private func openAppearanceSettings(_ sender: Any?) { menuSession?.requestAppearanceSettings() }
-    @objc private func showAssistReviewSample(_ sender: Any?) { menuSession?.requestAssistReviewSample() }
-    @objc private func requestSystemAssist(_ sender: Any?) {
-        guard menuSession != nil else { return }
-        workspaceAssist?.request()
+
+    private func addExtensionCommands(_ commands: [WorkspaceExtensionCommand], to menu: NSMenu) {
+        for command in commands {
+            let item = menu.addItem(withTitle: command.title, action: #selector(runExtensionCommand(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+        }
     }
-    @objc private func requestConciseSystemAssist(_ sender: Any?) {
-        guard menuSession != nil else { return }
-        workspaceAssist?.requestConciseSystemRewrite()
+
+    @objc private func runExtensionCommand(_ item: NSMenuItem) {
+        guard let session = menuSession, let command = item.representedObject as? WorkspaceExtensionCommand,
+              command.isEnabled(session) else { return }
+        command.perform(session)
     }
-    @objc private func requestSystemInstruction(_ sender: Any?) {
-        guard menuSession != nil, let workspaceAssist, workspaceAssist.canRequest else { return }
-        workspaceAssist.requestInstruction()
-    }
-    @objc private func requestCoreAIAssist(_ sender: Any?) {
-        guard menuSession != nil else { return }
-        workspaceAssist?.request(backend: .coreAI(.gemma4E4BProviderV2))
-    }
-    @objc private func requestCoreAIInstruction(_ sender: Any?) {
-        guard menuSession != nil else { return }
-        workspaceAssist?.requestInstruction(backend: .coreAI(.gemma4E4BProviderV2))
-    }
-    @objc private func showAppliedAssistReview(_ sender: Any?) {
-        guard workspaceAssist?.canPresentAppliedReview == true else { return }
-        menuSession?.requestAppliedAssistReview()
-    }
-    @objc private func stopSystemAssist(_ sender: Any?) {
-        guard menuSession != nil else { return }
-        workspaceAssist?.stop()
-    }
+
     @objc private func undo(_ sender: Any?) { activeUndoManager?.undo() }
     @objc private func redo(_ sender: Any?) { activeUndoManager?.redo() }
 
@@ -883,7 +823,10 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         }
         return switch item.action {
         case #selector(openCommandPalette(_:)): menuSession?.canStartPresentationAction == true
-        case #selector(openCoreAIManagement(_:)): menuSession?.canRequestCoreAIManagement == true
+        case #selector(runExtensionCommand(_:)):
+            if let session = menuSession, let command = item.representedObject as? WorkspaceExtensionCommand {
+                command.isEnabled(session)
+            } else { false }
         case #selector(openAppearanceSettings(_:)): menuSession?.canRequestAppearanceSettings == true
         case #selector(openImagePreview(_:)): menuSession?.canOpenImagePreview == true
         case #selector(boldSelectedMarkdown(_:)), #selector(italicizeSelectedMarkdown(_:)), #selector(makeSelectedMarkdownInlineCode(_:)):
@@ -926,13 +869,6 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         case #selector(previewMarkdown(_:)): menuSession?.canPreviewMarkdown == true
         case #selector(previewBook(_:)): menuSession?.canPreviewBook == true
         case #selector(previewWorkspaceBook(_:)): menuSession?.canPreviewWorkspaceBook == true
-        case #selector(showAssistReviewSample(_:)): menuSession?.canOpenAssistReviewSample == true
-        case #selector(requestSystemAssist(_:)), #selector(requestConciseSystemAssist(_:)), #selector(requestSystemInstruction(_:)):
-            menuSession != nil && workspaceAssist?.canRequest == true
-        case #selector(requestCoreAIAssist(_:)), #selector(requestCoreAIInstruction(_:)):
-            menuSession != nil && workspaceAssist?.canRequest(backend: .coreAI(.gemma4E4BProviderV2)) == true
-        case #selector(stopSystemAssist(_:)): menuSession != nil && workspaceAssist?.canStop == true
-        case #selector(showAppliedAssistReview(_:)): workspaceAssist?.canPresentAppliedReview == true && menuSession?.canShowAppliedAssistReview == true
         case #selector(undo(_:)): activeUndoManager?.canUndo == true
         case #selector(redo(_:)): activeUndoManager?.canRedo == true
         default: true

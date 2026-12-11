@@ -25,7 +25,7 @@ package enum SelectedFileBytes {
     }
 
     /// Returns a digest, measured length, and observed version, never the file's contents.
-    static func hashLocalFile(from url: URL, byteLimit: Int) throws -> (
+    package static func hashLocalFile(from url: URL, byteLimit: Int) throws -> (
         byteCount: Int, digest: SHA256.Digest, version: SelectedTextFile.Version
     ) {
         try withSelectedDescriptor(from: url) { fd, before, revalidate in
@@ -38,7 +38,7 @@ package enum SelectedFileBytes {
 
     /// The caller owns a freshly opened descriptor. This checks the opened
     /// file, not a path or the pack membership claimed by the resolver.
-    static func hashManagedFile(
+    package static func hashManagedFile(
         _ fd: Int32, exactSize: Int, expectedVersion: SelectedTextFile.Version? = nil,
         consuming consume: (UnsafeRawBufferPointer) throws -> Void = { _ in }
     ) throws -> SHA256.Digest? {
@@ -74,7 +74,7 @@ package enum SelectedFileBytes {
     }
 
     /// Leaves the caller's materialization policy unchanged for managed readers.
-    static func withSelectedDescriptor<Result>(
+    package static func withSelectedDescriptor<Result>(
         from url: URL, beforeOpen: () throws -> Void = {},
         _ body: (Int32, stat, (SelectedTextFile.Version) throws -> Void) throws -> Result
     ) throws -> Result {

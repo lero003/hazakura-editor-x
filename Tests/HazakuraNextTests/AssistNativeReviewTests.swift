@@ -1,8 +1,10 @@
+@testable import HazakuraNextAssistUI
 import AppKit
 import Darwin
 import Foundation
 @testable import HazakuraNext
 import HazakuraNextCore
+import HazakuraNextAssist
 @testable import HazakuraNextEditor
 import Testing
 
@@ -18,7 +20,7 @@ struct AssistNativeReviewTests {
         let layout = try #require(fixture.editor.textLayoutManager)
         let undoManager = try #require(fixture.editor.undoManager)
         fixture.editor.setSelectedRange(range)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: before,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: before,
                                              selection: fixture.editor.selectedRange())
         let openingCallbackCount = fixture.commits.callbackCount
         await #expect(throws: AssistGenerationResponse.Failure.interrupted) {
@@ -37,7 +39,7 @@ struct AssistNativeReviewTests {
             response: AssistGenerationResponse(requestID: request.id, result: .success(after))
         )
         #expect(fixture.flow.review == nil)
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: fixture.editor.string)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string)
         #expect(fixture.editor.string.utf8.elementsEqual(before.utf8))
         #expect(fixture.session.tabs.recoveryDrafts.isEmpty)
         // Moving the caret does not retarget the review; the original selection is pinned.
@@ -82,12 +84,12 @@ struct AssistNativeReviewTests {
         defer { fixture.window.contentView = nil }
         let selection = NSRange(location: prefix.utf16.count, length: before.utf16.count)
         fixture.editor.setSelectedRange(selection)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: fixture.editor.string,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string,
                                              selection: fixture.editor.selectedRange())
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success(after))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: fixture.editor.string)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string)
         if dropsNativeCallback { fixture.commits.dropNext = { _ in } }
 
         let receipt = try AssistNativeReview.approve(reviewID: review.id, flow: fixture.flow, session: fixture.session,
@@ -124,11 +126,11 @@ struct AssistNativeReviewTests {
         defer { fixture.window.contentView = nil }
         let source = fixture.editor.string
         let selection = NSRange(location: 0, length: source.utf16.count)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source, selection: selection)
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source, selection: selection)
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: source)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: source)
 
         fixture.session.newTab()
         let otherID = try #require(fixture.session.tabs.selectedID)
@@ -146,12 +148,12 @@ struct AssistNativeReviewTests {
         let fixture = try Fixture(source: "原稿")
         defer { fixture.window.contentView = nil }
         let source = fixture.editor.string
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source,
                                              selection: NSRange(location: 0, length: source.utf16.count))
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: source)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: source)
         fixture.window.reportsKey = false
 
         #expect(throws: AssistNativeReview.ApplyError.editorUnavailable) {
@@ -172,12 +174,12 @@ struct AssistNativeReviewTests {
         let fixture = try Fixture(source: "原稿")
         defer { fixture.window.contentView = nil }
         let source = fixture.editor.string
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source,
                                              selection: NSRange(location: 0, length: source.utf16.count))
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: source)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: source)
         fixture.session.requestOpen()
         #expect(fixture.session.isBusy)
 
@@ -197,12 +199,12 @@ struct AssistNativeReviewTests {
         let source = fixture.editor.string
         let range = NSRange(location: 0, length: source.utf16.count)
         fixture.editor.setSelectedRange(range)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source,
                                              selection: fixture.editor.selectedRange())
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: source)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: source)
         let delegate = EditProbeDelegate()
         fixture.editor.delegate = delegate
         defer { fixture.editor.delegate = nil }
@@ -228,11 +230,11 @@ struct AssistNativeReviewTests {
         defer { fixture.window.contentView = nil }
         let source = fixture.editor.string
         let range = NSRange(location: 0, length: source.utf16.count)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source, selection: range)
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source, selection: range)
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: source)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: source)
 
         #expect(throws: AssistNativeReview.ApplyError.editorUnavailable) {
             _ = try AssistNativeReview.approve(reviewID: review.id, flow: fixture.flow, session: fixture.session,
@@ -259,12 +261,12 @@ struct AssistNativeReviewTests {
         let undo = try #require(fixture.editor.undoManager)
         let selection = NSRange(location: prefix.utf16.count, length: original.utf16.count)
         fixture.editor.setSelectedRange(selection)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: fixture.editor.string,
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string,
                                              selection: fixture.editor.selectedRange())
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success(candidate))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: fixture.editor.string)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string)
         fixture.editor.setSelectedRange(NSRange(location: 1, length: 0))
         var selectionAfterNativeEdit: NSRange?
         fixture.commits.dropNext = { published in
@@ -325,11 +327,11 @@ struct AssistNativeReviewTests {
             fixture.window.contentView = nil
         }
         let selection = NSRange(location: 0, length: source.utf16.count)
-        let request = try fixture.flow.begin(tabs: fixture.session.tabs, editorSource: source, selection: selection)
+        let request = try fixture.flow.begin(snapshot: .init(fixture.session.tabs), editorSource: source, selection: selection)
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success(candidate))
         )
-        try fixture.flow.present(review, tabs: fixture.session.tabs, editorSource: fixture.editor.string)
+        try fixture.flow.present(review, snapshot: .init(fixture.session.tabs), editorSource: fixture.editor.string)
         fixture.commits.dropNext = { published in
             #expect(published.utf8.elementsEqual(candidate.utf8))
             #expect(fixture.editor.string.utf8.elementsEqual(candidate.utf8))
@@ -540,7 +542,7 @@ struct AssistNativeReviewTests {
                                            origin: .workspace, expectedEditor: fixture.editor)
         }
         #expect(fixture.flow.review == nil)
-        #expect(!fixture.session.hasUnconfirmedAssistEdit)
+        #expect(!fixture.session.hasUnconfirmedReviewedEdit)
         #expect(!undo.canUndo)
         #expect(fixture.editor.selectedRange() == selection)
         #expect(fixture.editor.string.utf8.elementsEqual(source.utf8))
@@ -589,20 +591,20 @@ struct AssistNativeReviewTests {
         #expect(fixture.session.tabs.selectedTab?.document.source.utf8.elementsEqual(source.utf8) == true)
         #expect(fixture.session.tabs.selectedTab?.document.revision == 0)
         #expect(session.tabs.recoveryDrafts.isEmpty)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         await recovery.waitForCurrentWorker()
         #expect(await recorder.writes.isEmpty)
 
         // A duplicate publication of the old model bytes is not proof that the native buffer recovered.
         session.applyCommittedSource(source, to: fixture.documentID)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
 
         session.selectTab(siblingID)
         try #require(session.tabs.selectedID == siblingID)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         session.selectTab(fixture.documentID)
         try #require(session.tabs.selectedID == fixture.documentID)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         #expect(session.prepareTabClose() == nil)
         #expect(session.tabs.selectedID == fixture.documentID) // Clean tabs also return nil when actually closed.
         #expect(session.reserveExitDiscard() == nil)
@@ -613,7 +615,7 @@ struct AssistNativeReviewTests {
         #expect(fixture.editor.string.utf8.elementsEqual(source.utf8))
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(source.utf8) == true)
         #expect(session.tabs.selectedTab?.document.revision == 0)
-        #expect(session.hasUnconfirmedAssistEdit == false)
+        #expect(session.hasUnconfirmedReviewedEdit == false)
         #expect(fixture.commits.callbackCount == 2)
         #expect(undo.canUndo == false)
         #expect(undo.canRedo)
@@ -636,7 +638,7 @@ struct AssistNativeReviewTests {
         fixture.commits.dropNext = { published in
             // Deliver the normal commit, then invalidate the post-edit focus check.
             session.applyCommittedSource(published, to: fixture.documentID)
-            #expect(session.hasUnconfirmedAssistEdit)
+            #expect(session.hasUnconfirmedReviewedEdit)
             #expect(session.prepareTabClose() == nil)
             #expect(session.reserveExitDiscard() == nil)
             #expect(fixture.window.makeFirstResponder(nil))
@@ -652,7 +654,7 @@ struct AssistNativeReviewTests {
         #expect(fixture.editor.string.utf8.elementsEqual(candidate.utf8))
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(candidate.utf8) == true)
         #expect(session.tabs.selectedTab?.document.revision == 1)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         #expect(session.prepareTabClose() == nil)
         #expect(session.reserveExitDiscard() == nil)
 
@@ -662,17 +664,17 @@ struct AssistNativeReviewTests {
 
         try #require(fixture.window.makeFirstResponder(fixture.editor))
         try #require(fixture.window.firstResponder === fixture.editor)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         // Repeating the adopted bytes after refocus does not verify the refused transaction.
         session.applyCommittedSource(candidate, to: fixture.documentID)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         try #require(fixture.editor.undoManager === undo && undo.canUndo)
         undo.undo()
         #expect(fixture.commits.callbackCount == 2)
         #expect(fixture.editor.string.utf8.elementsEqual(source.utf8))
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(source.utf8) == true)
         #expect(session.tabs.selectedTab?.document.revision == 2)
-        #expect(session.hasUnconfirmedAssistEdit == false)
+        #expect(session.hasUnconfirmedReviewedEdit == false)
         let undone = RecoveryDraft(id: applied.id, revision: 2, source: source)
         await recovery.waitForCurrentWorker()
         #expect(await recorder.writes == [applied, undone])
@@ -755,11 +757,11 @@ struct AssistNativeReviewTests {
 
         func presentReplacement(_ candidate: String, in selection: NSRange) async throws -> AssistProposalFlow.Review {
             editor.setSelectedRange(selection)
-            let request = try flow.begin(tabs: session.tabs, editorSource: editor.string, selection: editor.selectedRange())
+            let request = try flow.begin(snapshot: session.assistSelection, editorSource: editor.string, selection: editor.selectedRange())
             let review = try await request.prepareReview(
                 response: AssistGenerationResponse(requestID: request.id, result: .success(candidate))
             )
-            try flow.present(review, tabs: session.tabs, editorSource: editor.string)
+            try flow.present(review, snapshot: session.assistSelection, editorSource: editor.string)
             return review
         }
 

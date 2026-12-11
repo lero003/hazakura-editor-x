@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import AppKit
 import Foundation
 import HazakuraNextEditor

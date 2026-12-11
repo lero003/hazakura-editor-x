@@ -50,7 +50,7 @@ struct HazakuraNextApp {
         #else
         switch mode {
         case .assistDemo:
-            run(delegate: AssistReviewDemoDelegate())
+            run(delegate: WorkspaceExtensionComposition.makeDemo())
         case .sandboxPreview:
             run(delegate: makeSandboxPreviewDelegate())
         case .sandboxSavePreview:
@@ -195,14 +195,6 @@ struct HazakuraNextApp {
         let history = SavedVersionHistoryStore(directory: home.appending(
             path: "HazakuraEditorXSavedVersionHistory", directoryHint: .isDirectory))
         let domain = lane.rawValue + ".workspace"
-        #if HAZAKURA_DIRECT_RELEASE
-        let assist: AssistGenerationCoordinator? = nil
-        let management: CoreAIModelManagement.Access? = nil
-        #else
-        let assist = lane == .direct ? nil : AssistGenerationCoordinator(
-            backends: .init(system: { await AssistSystemBackend.generate($0) }, coreAI: nil))
-        let management: CoreAIModelManagement.Access? = nil
-        #endif
         let delegate = ScratchApplicationDelegate(
             source: lane == .deviceQA ? sample : "", recovery: recovery,
             bookCompositionStore: BookCompositionStore(suiteName: domain + ".book-composition"),
@@ -210,7 +202,7 @@ struct HazakuraNextApp {
             recentWorkspaceStore: hasEntitlement("com.apple.security.files.bookmarks.app-scope")
                 ? RecentWorkspaceStore(suiteName: domain + ".recent-workspace", scope: .appScoped) : nil,
             savedVersionHistoryStore: history,
-            assistSystemCoordinator: assist, coreAIManagementAccess: management,
+            extensionConfiguration: WorkspaceExtensionComposition.configurationForCandidate(isDirect: lane == .direct),
             windowTitle: title, applicationName: "Hazakura Editor X", showsDevelopmentMenu: false,
             isDirectRelease: lane == .direct
         )
@@ -228,17 +220,15 @@ struct HazakuraNextApp {
             let directory = try DraftRecoveryStore.defaultDirectory()
             let lease = try DraftRecoveryStore.claimApplicationSession(in: directory)
             let recovery = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: directory))
-            let isNormalBundle = Bundle.main.bundleIdentifier == AssistCoreAIXPCServiceListener.hostID
+            let isNormalBundle = Bundle.main.bundleIdentifier == EditorApplicationIdentity.developmentBundleID
             let bookStore = isNormalBundle ? BookCompositionStore.development() : nil
             let appearanceStore = isNormalBundle ? AppearancePreferenceStore.development() : nil
             let recentWorkspaceStore = isNormalBundle && !hasSandboxEntitlement()
                 ? RecentWorkspaceStore(suiteName: "dev.hazakura.editor-x.dev.recent-workspace", scope: .local) : nil
-            let coreAI = CoreAIHostConfiguration.integrationForRunningHost()
-            let assistCoordinator = makeDevelopmentAssistCoordinator(bundleID: Bundle.main.bundleIdentifier) { coreAI?.generate }
             withExtendedLifetime(lease) {
                 run(source: source, recovery: recovery, bookCompositionStore: bookStore, appearanceStore: appearanceStore,
-                    recentWorkspaceStore: recentWorkspaceStore, assistSystemCoordinator: assistCoordinator,
-                    coreAIManagementAccess: coreAI?.management)
+                    recentWorkspaceStore: recentWorkspaceStore,
+                    extensionConfiguration: WorkspaceExtensionComposition.configurationForRunningHost())
             }
         } catch DraftRecoveryStore.StoreError.lockContended {
             // Launch Services brings the running app forward. If invoked directly, a second
@@ -249,24 +239,16 @@ struct HazakuraNextApp {
         }
     }
 
-    @MainActor static func makeDevelopmentAssistCoordinator(
-        bundleID: String?, configuredCoreAI: () -> AssistGenerationBackends.CoreAI?
-    ) -> AssistGenerationCoordinator? {
-        guard bundleID == AssistCoreAIXPCServiceListener.hostID else { return nil }
-        return AssistGenerationCoordinator(backends: .init(system: { await AssistSystemBackend.generate($0) },
-                                                           coreAI: configuredCoreAI()))
-    }
-
     @MainActor private static func run(
         source: String, recovery: RecoveryCheckpointQueue?, recoveryUnavailable: Bool = false,
         bookCompositionStore: BookCompositionStore? = nil, appearanceStore: AppearancePreferenceStore? = nil,
-        recentWorkspaceStore: RecentWorkspaceStore? = nil, assistSystemCoordinator: AssistGenerationCoordinator? = nil,
-        coreAIManagementAccess: CoreAIModelManagement.Access? = nil
+        recentWorkspaceStore: RecentWorkspaceStore? = nil,
+        extensionConfiguration: WorkspaceExtensionConfiguration? = WorkspaceExtensionComposition.development
     ) {
         run(delegate: ScratchApplicationDelegate(source: source, recovery: recovery, recoveryUnavailable: recoveryUnavailable,
                                                  bookCompositionStore: bookCompositionStore, appearanceStore: appearanceStore,
-                                                 recentWorkspaceStore: recentWorkspaceStore, assistSystemCoordinator: assistSystemCoordinator,
-                                                 coreAIManagementAccess: coreAIManagementAccess))
+                                                 recentWorkspaceStore: recentWorkspaceStore,
+                                                 extensionConfiguration: extensionConfiguration))
     }
     #endif
 

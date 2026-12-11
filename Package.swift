@@ -10,7 +10,7 @@ let serviceProducts: [Product] = assembleCoreAIService ? [
     .executable(name: "HazakuraNextCoreAIService", targets: ["HazakuraNextCoreAIService"]),
 ] : []
 let serviceTargets: [Target] = assembleCoreAIService ? [
-    .executableTarget(name: "HazakuraNextCoreAIService", dependencies: ["HazakuraNextCore"]),
+    .executableTarget(name: "HazakuraNextCoreAIService", dependencies: ["HazakuraNextCore", "HazakuraNextAssist"]),
 ] : []
 // Test-only executable; never part of the runtime lane or the default editor graph.
 let sandboxProbeName = "HazakuraNextCoreAISandboxProbe"
@@ -19,20 +19,19 @@ let sandboxProbeProducts: [Product] = enableSandboxProbe ? [
     .executable(name: sandboxProbeName, targets: [sandboxProbeName]),
 ] : []
 let sandboxProbeTargets: [Target] = enableSandboxProbe ? [
-    .executableTarget(name: sandboxProbeName, dependencies: ["HazakuraNextCore"]),
+    .executableTarget(name: sandboxProbeName, dependencies: ["HazakuraNextCore", "HazakuraNextAssist"]),
 ] : []
 let directReleaseBuild = ProcessInfo.processInfo.environment["HAZAKURA_NEXT_DIRECT_RELEASE_BUILD"] == "1"
+let assistTarget: Target = .target(name: "HazakuraNextAssist", dependencies: ["HazakuraNextCore"])
+let assistUITarget: Target = .target(
+    name: "HazakuraNextAssistUI", dependencies: ["HazakuraNextCore", "HazakuraNextEditor", "HazakuraNextAssist"]
+)
 let editorTargets: [Target] = [
-    .target(name: "HazakuraNextCore", exclude: directReleaseBuild ? [
-        "AssistCoreAIHostOperations.swift", "AssistCoreAIManagedPack.swift", "AssistCoreAIServiceExecution.swift",
-        "AssistCoreAIXPCClient.swift", "AssistCoreAIXPCExecutionOwner.swift", "AssistCoreAIXPCServiceListener.swift",
-        "AssistCoreAIXPCServiceSession.swift",
-    ] : []),
+    .target(name: "HazakuraNextCore"),
     .target(name: "HazakuraNextEditor", dependencies: ["HazakuraNextCore"]),
     .executableTarget(
         name: "HazakuraNext",
-        dependencies: ["HazakuraNextCore", "HazakuraNextEditor"],
-        exclude: directReleaseBuild ? ["AssistSystemBackend.swift", "CoreAIHostConfiguration.swift"] : [],
+        dependencies: ["HazakuraNextCore", "HazakuraNextEditor"] + (directReleaseBuild ? [] : ["HazakuraNextAssist", "HazakuraNextAssistUI"]),
         swiftSettings: directReleaseBuild ? [.define("HAZAKURA_DIRECT_RELEASE")] : []
     ),
 ]
@@ -56,16 +55,18 @@ let package = directReleaseBuild ? Package(
     ],
     targets: [
         .target(name: "HazakuraNextCore"),
+        assistTarget,
         .target(
             name: "HazakuraNextCoreAIRuntime",
-            dependencies: ["HazakuraNextCore", .product(name: "CoreAIKit", package: "coreai-kit")]
+            dependencies: ["HazakuraNextCore", "HazakuraNextAssist", .product(name: "CoreAIKit", package: "coreai-kit")]
         ),
-        .executableTarget(name: "HazakuraNextCoreAIWorker", dependencies: ["HazakuraNextCore", "HazakuraNextCoreAIRuntime"]),
+        .executableTarget(name: "HazakuraNextCoreAIWorker", dependencies: ["HazakuraNextCore", "HazakuraNextAssist", "HazakuraNextCoreAIRuntime"]),
         .testTarget(
             name: "HazakuraNextCoreAIRuntimeTests",
             dependencies: [
                 "HazakuraNextCoreAIRuntime",
                 "HazakuraNextCore",
+                "HazakuraNextAssist",
                 .product(name: "CoreAIKit", package: "coreai-kit"),
             ]
         ),
@@ -80,18 +81,18 @@ let package = directReleaseBuild ? Package(
         .executable(name: "HazakuraNextCoreAIProbeHost", targets: ["HazakuraNextCoreAIProbeHost"]),
         .executable(name: "HazakuraNextCoreAIProbeService", targets: ["HazakuraNextCoreAIProbeService"]),
     ] + sandboxProbeProducts,
-    targets: editorTargets + [
+    targets: editorTargets + [assistTarget, assistUITarget,
         .executableTarget(name: "HazakuraNextModelProbe"),
         .executableTarget(name: "HazakuraNextLayoutProbe", dependencies: ["HazakuraNextCore", "HazakuraNextEditor"]),
-        .executableTarget(name: "HazakuraNextCoreAIProbeHost", dependencies: ["HazakuraNextCore"]),
-        .executableTarget(name: "HazakuraNextCoreAIProbeService", dependencies: ["HazakuraNextCore"]),
+        .executableTarget(name: "HazakuraNextCoreAIProbeHost", dependencies: ["HazakuraNextCore", "HazakuraNextAssist"]),
+        .executableTarget(name: "HazakuraNextCoreAIProbeService", dependencies: ["HazakuraNextCore", "HazakuraNextAssist"]),
         .testTarget(name: "HazakuraNextLayoutProbeTests", dependencies: ["HazakuraNextLayoutProbe"]),
         .testTarget(name: "HazakuraNextModelProbeTests", dependencies: ["HazakuraNextModelProbe"]),
         .testTarget(
-            name: "HazakuraNextCoreTests", dependencies: ["HazakuraNextCore"],
+            name: "HazakuraNextCoreTests", dependencies: ["HazakuraNextCore", "HazakuraNextAssist"],
             resources: [.copy("Fixtures/Gemma4E4BV2Descriptor.json")]
         ),
         .testTarget(name: "HazakuraNextEditorTests", dependencies: ["HazakuraNextEditor"]),
-        .testTarget(name: "HazakuraNextTests", dependencies: ["HazakuraNext", "HazakuraNextCore"]),
+        .testTarget(name: "HazakuraNextTests", dependencies: ["HazakuraNext", "HazakuraNextCore", "HazakuraNextAssist", "HazakuraNextAssistUI"]),
     ] + sandboxProbeTargets
 )

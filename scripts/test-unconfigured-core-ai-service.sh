@@ -70,11 +70,15 @@ compile+=(-package-name HazakuraNextCoreAIRuntime)
     -emit-module -emit-module-path HazakuraNextCore.swiftmodule \
     -emit-library -static -whole-module-optimization -o libHazakuraNextCore.a \
     "$project/Sources/HazakuraNextCore/"*.swift
+"${compile[@]}" -parse-as-library -module-name HazakuraNextAssist -I "$work" \
+    -emit-module -emit-module-path HazakuraNextAssist.swiftmodule \
+    -emit-library -static -whole-module-optimization -o libHazakuraNextAssist.a \
+    "$project/Sources/HazakuraNextAssist/"*.swift
 
 # Check what Foundation sees at the exact two executable paths before testing main.
 /bin/cat > BundleIdentity.swift <<'SWIFT'
 import Foundation
-import HazakuraNextCore
+import HazakuraNextAssist
 
 let expected = CommandLine.arguments[1]
 let identifier = Bundle.main.bundleIdentifier
@@ -83,7 +87,7 @@ let matches = expected.isEmpty
     : identifier == expected && expected == AssistCoreAIXPCServiceListener.serviceID
 exit(matches ? 0 : 1)
 SWIFT
-"${compile[@]}" -I "$work" BundleIdentity.swift libHazakuraNextCore.a -o "$raw"
+"${compile[@]}" -I "$work" BundleIdentity.swift libHazakuraNextAssist.a libHazakuraNextCore.a -o "$raw"
 /bin/cp "$raw" "$bundled"
 /bin/cat > check-exit.py <<'PY'
 import os
@@ -132,7 +136,7 @@ PY
 "${python[@]}" check-exit.py identity "$raw" "$bundled" "$service_id"
 
 "${compile[@]}" -parse-as-library -module-name "$service" -I "$work" -o "$raw" \
-    "$project/Sources/$service/CoreAIServiceMain.swift" libHazakuraNextCore.a
+    "$project/Sources/$service/CoreAIServiceMain.swift" libHazakuraNextAssist.a libHazakuraNextCore.a
 /bin/cp "$raw" "$bundled"
 "${python[@]}" check-exit.py service "$raw" "$bundled" "$service_id"
 printf 'Unconfigured Core AI service: EX_CONFIG (78) with no output in all 3 direct launches.\n'

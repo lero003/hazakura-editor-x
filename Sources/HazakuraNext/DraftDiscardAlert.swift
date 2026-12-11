@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import AppKit
 
 /// Presentation only. Each caller owns the revalidation and any recovery cleanup.

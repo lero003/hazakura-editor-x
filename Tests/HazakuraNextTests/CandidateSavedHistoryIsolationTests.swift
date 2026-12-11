@@ -42,7 +42,7 @@ struct CandidateSavedHistoryIsolationTests {
         defer { window.close() }
         let session = try #require(launch.delegate.session)
         #expect(session.assistSystemCoordinator == nil)
-        #expect(session.canRequestCoreAIManagement == false)
+        #expect(session.writingExtension == nil)
         let edit = try #require(launch.delegate.makeMainMenu().item(withTitle: "編集")?.submenu)
         #expect(edit.item(withTitle: "選択範囲を自然な文に整える（オンデバイス）") == nil)
         #expect(edit.item(withTitle: "Core AIモデルを管理…") == nil)

@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 private final class ExternalGemmaProbeBundleMarker: NSObject {}
 

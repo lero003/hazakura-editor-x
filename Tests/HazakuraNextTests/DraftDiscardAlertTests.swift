@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import AppKit
 @testable import HazakuraNext
 import Testing

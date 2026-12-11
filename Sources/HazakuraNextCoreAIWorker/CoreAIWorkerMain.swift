@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import HazakuraNextCore
+import HazakuraNextAssist
 import HazakuraNextCoreAIRuntime
 
 /// One fixed job per process. The future service sets the working directory to

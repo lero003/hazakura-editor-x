@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import Foundation
 
 /// Explicit presentation choices for the normal development app, isolated from manuscripts and system settings.

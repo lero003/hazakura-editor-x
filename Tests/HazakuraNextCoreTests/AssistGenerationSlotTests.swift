@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 
 @MainActor
@@ -169,7 +170,7 @@ struct AssistGenerationSlotTests {
         let source = "原稿本文"
         let tabs = ScratchTabs(source: source)
         let selection = NSRange(location: 0, length: source.utf16.count)
-        return try AssistProposalFlow().begin(tabs: tabs, editorSource: source, selection: selection).generationRequest()
+        return try AssistProposalFlow().begin(snapshot: .init(tabs), editorSource: source, selection: selection).generationRequest()
     }
 
     private func expectBusyStart(

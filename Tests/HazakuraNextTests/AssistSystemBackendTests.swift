@@ -1,7 +1,9 @@
+@testable import HazakuraNextAssistUI
 import Foundation
 import FoundationModels
 @testable import HazakuraNext
 import HazakuraNextCore
+import HazakuraNextAssist
 import Testing
 
 @MainActor
@@ -24,7 +26,7 @@ struct AssistSystemBackendTests {
         try #require(selectedTarget)
         let flow = AssistProposalFlow()
         let request = try flow.begin(
-            tabs: tabs, editorSource: source,
+            snapshot: .init(tabs), editorSource: source,
             selection: NSRange(location: prefix.utf16.count, length: selected.utf16.count)
         ).generationRequest(backend: .systemDefault, instruction: instruction)
 
@@ -248,7 +250,7 @@ struct AssistSystemBackendTests {
         let tabs = ScratchTabs(source: source)
         let flow = AssistProposalFlow()
         let selection = NSRange(location: 0, length: source.utf16.count)
-        return try flow.begin(tabs: tabs, editorSource: source, selection: selection).generationRequest(backend: backend)
+        return try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection).generationRequest(backend: backend)
     }
 
     private enum SyntheticResponderError: Error { case rejected }

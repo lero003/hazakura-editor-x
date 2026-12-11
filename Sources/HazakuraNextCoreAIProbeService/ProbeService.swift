@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import HazakuraNextCore
+import HazakuraNextAssist
 
 @main
 struct ProbeService {

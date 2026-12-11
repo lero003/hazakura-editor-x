@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedDescriptorTests {
     @Test func pinnedDescriptorMatches() throws {

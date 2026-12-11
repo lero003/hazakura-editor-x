@@ -43,7 +43,7 @@ struct LocalImageFileAccessProbe {
         let prefix = "p0-local-media."
         guard parts.count >= 5, parts[0].isEmpty,
               !path.utf8.contains(0), parts.dropFirst().allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-              parts.suffix(4).prefix(2).elementsEqual(["next", ".build"]), parts.last == "apfs",
+              parts.suffix(4).prefix(2).elementsEqual(["hazakura-editor-x", ".build"]), parts.last == "apfs",
               parts[parts.count - 2].hasPrefix(prefix) else { throw Failure.arguments }
         let nonce = parts[parts.count - 2].dropFirst(prefix.count).utf8
         let workPath = parts.dropLast().joined(separator: "/")

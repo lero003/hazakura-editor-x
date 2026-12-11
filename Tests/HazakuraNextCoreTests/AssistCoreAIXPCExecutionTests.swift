@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 import XPC
 
@@ -162,7 +163,7 @@ struct AssistCoreAIXPCExecutionTests {
 
     @MainActor private func makeRequest() throws -> AssistGenerationRequest {
         let source = "合成原稿"
-        return try AssistProposalFlow().begin(tabs: ScratchTabs(source: source), editorSource: source,
+        return try AssistProposalFlow().begin(snapshot: .init(ScratchTabs(source: source)), editorSource: source,
                                                selection: NSRange(location: 0, length: source.utf16.count))
             .generationRequest(backend: .coreAI(.gemma4E4BProviderV2))
     }

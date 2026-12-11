@@ -1,5 +1,6 @@
 import Foundation
 import HazakuraNextCore
+import HazakuraNextAssist
 import Testing
 @testable import HazakuraNextCoreAIRuntime
 

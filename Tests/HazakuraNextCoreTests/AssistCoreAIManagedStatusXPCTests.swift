@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 import XPC
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedStatusXPCTests {
     @Test func statusMessagesBindTheRequestAndSessionWithoutCarryingText() {

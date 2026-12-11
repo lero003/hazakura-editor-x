@@ -614,11 +614,11 @@ struct UnconfirmedAssistOutputFixture {
     }
 
     func markUnconfirmed(sourceLocation: SourceLocation = #_sourceLocation) throws {
-        try #require(session.beginAssistCommit(documentID: documentID, editor: editor, sourceBeforeEdit: committed),
+        try #require(session.beginReviewedEditCommit(documentID: documentID, editor: editor, sourceBeforeEdit: committed),
                      sourceLocation: sourceLocation)
         editor.string = candidate
-        session.finishAssistCommit(confirmed: false)
-        try #require(session.hasUnconfirmedAssistEdit, sourceLocation: sourceLocation)
+        session.finishReviewedEditCommit(confirmed: false)
+        try #require(session.hasUnconfirmedReviewedEdit, sourceLocation: sourceLocation)
     }
 
     func expectProtectedEditUnchanged(sourceLocation: SourceLocation = #_sourceLocation) {
@@ -626,7 +626,7 @@ struct UnconfirmedAssistOutputFixture {
         #expect(document?.source.utf8.elementsEqual(committed.utf8) == true, sourceLocation: sourceLocation)
         #expect(document?.revision == revision, sourceLocation: sourceLocation)
         #expect(editor.string.utf8.elementsEqual(candidate.utf8), sourceLocation: sourceLocation)
-        #expect(session.hasUnconfirmedAssistEdit, sourceLocation: sourceLocation)
+        #expect(session.hasUnconfirmedReviewedEdit, sourceLocation: sourceLocation)
     }
 }
 

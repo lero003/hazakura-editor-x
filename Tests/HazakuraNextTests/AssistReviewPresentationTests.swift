@@ -1,3 +1,4 @@
+@testable import HazakuraNextAssistUI
 @testable import HazakuraNext
 import HazakuraNextCore
 import Testing

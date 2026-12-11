@@ -1,3 +1,4 @@
+@testable import HazakuraNextAssistUI
 import AppKit
 import Foundation
 @testable import HazakuraNext
@@ -10,11 +11,11 @@ struct AssistReviewSampleTests {
         let source = "この編集中の原稿は検証に使わない"
         let session = WorkspaceSession(source: source)
         let documentID = try #require(session.tabs.selectedID)
-        session.requestAssistReviewSample()
-        let ticket = try #require(session.assistReviewSample)
+        session.assistIntegration?.requestAssistReviewSample()
+        let ticket = try #require(session.assistIntegration?.assistReviewSample)
         let review = try await AssistReviewSample.prepare()
 
-        #expect(session.assistReviewSample?.id == ticket.id)
+        #expect(session.assistIntegration?.assistReviewSample?.id == ticket.id)
         #expect(review.before.utf8.elementsEqual("表記: が \r\n余白:\t残す\n不可視: A\u{200B}B\r末尾\n".utf8))
         #expect(review.after.utf8.elementsEqual("表記: か\u{3099}\n余白: 残す\n不可視: AB\r末尾".utf8))
         let endings = review.rows.filter { $0.kind != .unchanged }.map(\.ending)
@@ -47,18 +48,18 @@ struct AssistReviewSampleTests {
         let session = WorkspaceSession(source: "合成原稿")
         let documentID = try #require(session.tabs.selectedID)
         session.tabs.setComposing(true, in: documentID)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample == nil)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample == nil)
 
         session.tabs.setComposing(false, in: documentID)
         session.requestMarkdownPreview()
         let previewID = try #require(session.markdownPreview?.id)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample == nil)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample == nil)
         session.dismissMarkdownPreview(previewID)
 
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample != nil)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample != nil)
         #expect(session.isBusy)
         #expect(!session.canEditSource)
         session.requestMarkdownPreview()
@@ -86,9 +87,9 @@ struct AssistReviewSampleTests {
         let selectedRange = editor.selectedRange()
         let markedRange = editor.markedRange()
 
-        #expect(!session.canOpenAssistReviewSample)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample == nil)
+        #expect(session.assistIntegration?.canOpenAssistReviewSample != true)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample == nil)
         #expect(session.canEditSource)
         #expect(window.firstResponder === editor)
         #expect(editor.selectedRange() == selectedRange && editor.markedRange() == markedRange)
@@ -96,11 +97,11 @@ struct AssistReviewSampleTests {
 
         editor.unmarkText()
         editor.string = source
-        #expect(session.canOpenAssistReviewSample)
-        #expect(session.assistReviewSample == nil)
-        session.requestAssistReviewSample()
-        let sample = try #require(session.assistReviewSample)
-        session.dismissAssistReviewSample(sample.id)
+        #expect(session.assistIntegration?.canOpenAssistReviewSample == true)
+        #expect(session.assistIntegration?.assistReviewSample == nil)
+        session.assistIntegration?.requestAssistReviewSample()
+        let sample = try #require(session.assistIntegration?.assistReviewSample)
+        session.assistIntegration?.dismissAssistReviewSample(sample.id)
         #expect(session.tabs.selectedID == documentID)
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(source.utf8) == true)
         #expect(session.tabs.recoveryDrafts == drafts)
@@ -121,14 +122,14 @@ struct AssistReviewSampleTests {
         session.dismissMarkdownPreview(preview.id)
         try #require(!session.isBusy && window.attachedSheet === sheet)
 
-        #expect(!session.canOpenAssistReviewSample)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample == nil)
+        #expect(session.assistIntegration?.canOpenAssistReviewSample != true)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample == nil)
         window.simulatedSheet = nil
-        #expect(session.canOpenAssistReviewSample)
-        #expect(session.assistReviewSample == nil)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample != nil)
+        #expect(session.assistIntegration?.canOpenAssistReviewSample == true)
+        #expect(session.assistIntegration?.assistReviewSample == nil)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample != nil)
     }
 
     private final class SheetStateWindow: NSWindow {
@@ -138,20 +139,20 @@ struct AssistReviewSampleTests {
 
     @Test func theOldSheetCannotDismissAReopenedSample() throws {
         let session = WorkspaceSession(source: "合成原稿")
-        session.requestAssistReviewSample()
-        let first = try #require(session.assistReviewSample?.id)
-        session.requestAssistReviewSample()
-        #expect(session.assistReviewSample?.id == first)
-        session.dismissAssistReviewSample(first)
+        session.assistIntegration?.requestAssistReviewSample()
+        let first = try #require(session.assistIntegration?.assistReviewSample?.id)
+        session.assistIntegration?.requestAssistReviewSample()
+        #expect(session.assistIntegration?.assistReviewSample?.id == first)
+        session.assistIntegration?.dismissAssistReviewSample(first)
         #expect(!session.isBusy)
 
-        session.requestAssistReviewSample()
-        let second = try #require(session.assistReviewSample?.id)
+        session.assistIntegration?.requestAssistReviewSample()
+        let second = try #require(session.assistIntegration?.assistReviewSample?.id)
         #expect(second != first)
-        session.dismissAssistReviewSample(first)
-        #expect(session.assistReviewSample?.id == second)
-        session.dismissAssistReviewSample(second)
-        #expect(session.assistReviewSample == nil)
+        session.assistIntegration?.dismissAssistReviewSample(first)
+        #expect(session.assistIntegration?.assistReviewSample?.id == second)
+        session.assistIntegration?.dismissAssistReviewSample(second)
+        #expect(session.assistIntegration?.assistReviewSample == nil)
         #expect(session.canEditSource)
     }
 }

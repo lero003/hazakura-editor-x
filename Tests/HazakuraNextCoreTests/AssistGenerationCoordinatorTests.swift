@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 
 @MainActor
@@ -218,7 +219,7 @@ struct AssistGenerationCoordinatorTests {
     private func makeRequest(source: String, backend: AssistGenerationRequest.Backend = .syntheticFixture) throws -> AssistGenerationRequest {
         let tabs = ScratchTabs(source: source)
         let selection = NSRange(location: 0, length: source.utf16.count)
-        return try AssistProposalFlow().begin(tabs: tabs, editorSource: source, selection: selection)
+        return try AssistProposalFlow().begin(snapshot: .init(tabs), editorSource: source, selection: selection)
             .generationRequest(backend: backend)
     }
 

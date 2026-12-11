@@ -92,7 +92,7 @@ scratch="$run/scratch"
 mkdir -p "$package/Sources" "$package/Tests"
 cp "$project/Package.swift" "$package/Package.swift"
 cp "$lock" "$package/Package.resolved"
-cp -RP "$project/Sources/HazakuraNextCore" "$project/Sources/$runtime" "$project/Sources/$worker" "$package/Sources/"
+cp -RP "$project/Sources/HazakuraNextCore" "$project/Sources/HazakuraNextAssist" "$project/Sources/$runtime" "$project/Sources/$worker" "$package/Sources/"
 cp -RP "$project/Tests/${runtime}Tests" "$package/Tests/"
 
 unset HAZAKURA_NEXT_CORE_AI_SERVICE_ASSEMBLY

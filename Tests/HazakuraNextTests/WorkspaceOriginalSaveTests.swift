@@ -652,7 +652,7 @@ struct WorkspaceOriginalSaveTests {
         session.requestOriginalSaveCopy(noticeID)
         let copy = try #require(session.saveCopyRequest)
         #expect(copy.documentID == tab.id && copy.source.utf8.elementsEqual(latestSource.utf8))
-        #expect(copy.isAssistRescue == false && session.firstSaveRequest == nil)
+        #expect(copy.isEditRescue == false && session.firstSaveRequest == nil)
         #expect(session.tabs.selectedID == tab.id, "Requesting a copy must leave the original tab open.")
         session.cancelSaveCopy(copy.id)
 

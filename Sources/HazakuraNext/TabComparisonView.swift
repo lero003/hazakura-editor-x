@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import SwiftUI
 
 struct TabComparisonView: View {

@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import HazakuraNextCore
+import HazakuraNextAssist
 
 @main
 struct CoreAIServiceMain {

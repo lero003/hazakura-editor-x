@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import SwiftUI
 
 struct AppearanceSettingsView: View {
@@ -17,7 +18,7 @@ struct AppearanceSettingsView: View {
     @State private var hiddenSidePanes: Set<WorkspaceSession.SidePane>
     @State private var menuLanguage: WorkspaceMenuLanguage
     @State private var showsCurrentPreview: Bool
-    @State private var management: CoreAIModelManagement?
+    @State private var extensionSheet: WorkspaceExtensionSheet?
     @State private var resettingPreferences = false
     @State private var saveRejected = false
 
@@ -58,7 +59,7 @@ struct AppearanceSettingsView: View {
                 header
                 Spacer()
                 Picker(ui("設定の分類"), selection: $section) {
-                    ForEach(Section.allCases.filter { $0 != .assist || !session.isDirectRelease }, id: \.self) {
+                    ForEach(Section.allCases.filter { $0 != .assist || session.writingExtension != nil }, id: \.self) {
                         Text(ui($0.rawValue)).tag($0)
                     }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -76,9 +77,7 @@ struct AppearanceSettingsView: View {
                         displaySection
                     case .storage: storageSection
                     case .assist:
-                        #if !HAZAKURA_DIRECT_RELEASE
-                        assistSection
-                        #endif
+                        if let extensionSettings { extensionSection(extensionSettings) }
                     case .media: imageSection
                     }
                     if saveRejected {
@@ -99,16 +98,10 @@ struct AppearanceSettingsView: View {
         .foregroundStyle(theme.text)
         .environment(\.hazakuraTheme, theme)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: choice)
-        .sheet(isPresented: Binding(get: { management != nil }, set: { open in
-            if !open { management?.invalidate(); management = nil }
-        })) {
-            if let management {
-                CoreAIModelManagementView(management: management, language: menuLanguage) {
-                    management.invalidate()
-                    self.management = nil
-                }
-            }
+        .sheet(item: extensionSheetBinding) { sheet in
+            WorkspaceExtensionSheetContent(sheet: sheet) { dismissExtensionSheet(sheet) }
         }
+        .onDisappear { if let extensionSheet { dismissExtensionSheet(extensionSheet) } }
     }
 
     private var storageSection: some View {
@@ -120,34 +113,35 @@ struct AppearanceSettingsView: View {
         }
     }
 
-    #if !HAZAKURA_DIRECT_RELEASE
-    private var assistSection: some View {
-        settingsCard(title: "Local Assist") {
-            toggleRow(ui("Local Assist を使用する"), isOn: $writing.localAssistEnabled)
-            toggleRow(ui("推敲候補の差分を開いて表示"), isOn: $writing.assistDiffExpanded)
-            settingsNote(systemModelStatus)
-            if session.assistSystemCoordinator?.hasCoreAI == true {
-                toggleRow(ui("Gemma 4 E4B でローカル推敲する"), isOn: $writing.coreAIEnabled)
-                settingsNote(ui("初回は「モデルを管理…」でモデルを取得します。設定を保存した後、本文を選択してツールバーの「推敲」をクリックしてください。"))
-                Button(ui("モデルを管理…")) { management = session.modelManagementForSettings(request.id) }
-            } else {
-                settingsNote(ui("Gemma 4 E4B の推敲には、Appleシリコン、macOS 27.2以降、モデル配信に対応したビルドが必要です。"))
+    private var extensionSheetBinding: Binding<WorkspaceExtensionSheet?> {
+        let presented = extensionSheet
+        return Binding(get: { extensionSheet }, set: { replacement in
+            if replacement == nil, let presented { dismissExtensionSheet(presented) }
+        })
+    }
+
+    private func dismissExtensionSheet(_ sheet: WorkspaceExtensionSheet) {
+        guard extensionSheet?.id == sheet.id else { return }
+        sheet.dismiss()
+        extensionSheet = nil
+    }
+
+    private var extensionSettings: WorkspaceExtensionSettings? {
+        session.writingExtension?.settings($writing, language: menuLanguage, requestID: request.id)
+    }
+
+    private func extensionSection(_ settings: WorkspaceExtensionSettings) -> some View {
+        settingsCard(title: settings.title) {
+            ForEach(Array(settings.rows.enumerated()), id: \.offset) { _, row in
+                switch row {
+                case .toggle(let title, let value): toggleRow(title, isOn: value)
+                case .note(let note): settingsNote(note)
+                case .command(let title, let perform):
+                    Button(title) { extensionSheet = perform() }
+                }
             }
         }
     }
-
-    private var systemModelStatus: String {
-        guard session.assistSystemCoordinator != nil else { return ui("このビルドではシステムの推敲を利用できません。") }
-        return switch AssistSystemBackend.status() {
-        case .available: ui("Apple Intelligence の推敲を利用できます。")
-        case .deviceNotEligible: ui("このMacは Apple Intelligence の対象外です。")
-        case .appleIntelligenceNotEnabled: ui("Apple Intelligence はシステム設定でオフになっています。")
-        case .modelNotReady: ui("システムのモデルを準備中です。")
-        case .localeUnsupported: ui("現在の言語はシステムのモデルに対応していません。")
-        case .unavailable: ui("現在システムのモデルを利用できません。")
-        }
-    }
-    #endif
 
     private var imageSection: some View {
         settingsCard(title: ui("原稿の画像")) {

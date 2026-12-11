@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIHostOperationsTests {
     @Test(.timeLimit(.minutes(1)))

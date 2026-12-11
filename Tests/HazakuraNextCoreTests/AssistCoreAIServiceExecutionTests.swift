@@ -4,6 +4,7 @@ import Foundation
 import System
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIServiceExecutionTests {
     @Test

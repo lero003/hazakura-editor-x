@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import HazakuraNextCore
+import HazakuraNextAssist
 import MachO
 
 /// Only the opt-in harness installs this binary, once under each executable name.

@@ -543,15 +543,15 @@ struct ScratchExitTests {
         let session = try #require(delegate.session)
         let id = try #require(session.tabs.selectedID)
         let editor = try installTextView(in: window)
-        try #require(session.beginAssistCommit(documentID: id, editor: editor, sourceBeforeEdit: "# 原稿"))
+        try #require(session.beginReviewedEditCommit(documentID: id, editor: editor, sourceBeforeEdit: "# 原稿"))
         editor.string = "編集面にだけある本文"
-        session.finishAssistCommit(confirmed: false)
+        session.finishReviewedEditCommit(confirmed: false)
 
         #expect(!delegate.windowShouldClose(window))
         #expect(delegate.applicationShouldTerminate(.shared) == .terminateCancel)
         #expect(probe.prompts.isEmpty)
         #expect(probe.replies.isEmpty)
-        #expect(session.exitNotice == session.assistCloseNotice)
+        #expect(session.exitNotice == session.unconfirmedEditCloseNotice)
         #expect(session.tabs.selectedTab?.document.revision == 0)
         #expect(editor.string == "編集面にだけある本文")
 
@@ -579,14 +579,14 @@ struct ScratchExitTests {
             #expect(!delegate.windowShouldClose(window))
         }
         let prompt = try #require(probe.prompts.first)
-        try #require(session.beginAssistCommit(documentID: id, editor: editor, sourceBeforeEdit: "確定済み"))
-        session.finishAssistCommit(confirmed: false)
+        try #require(session.beginReviewedEditCommit(documentID: id, editor: editor, sourceBeforeEdit: "確定済み"))
+        session.finishReviewedEditCommit(confirmed: false)
         prompt.finish(true)
 
         #expect(delegate.session === session)
         #expect(probe.replies == (isQuit ? [false] : []))
         #expect(session.tabs.selectedTab?.document.source == "確定済み")
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
     }
 
     @Test func nativeMarkedTextBlocksCleanWindowCloseAndQuitBeforeModelNotification() throws {

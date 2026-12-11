@@ -42,7 +42,7 @@ enum ManuscriptCommand: Int, CaseIterable {
 
 extension WorkspaceSession {
     var canOfferDictation: Bool {
-        canOfferTabBarActions && canEditSource && !hasUnconfirmedAssistEdit && !isPreviewOnly
+        canOfferTabBarActions && canEditSource && !hasUnconfirmedReviewedEdit && !isPreviewOnly
             && tabs.selectedTab?.isReadOnly == false
     }
 
@@ -75,7 +75,7 @@ extension WorkspaceSession {
     func canRunManuscriptCommand(_ command: ManuscriptCommand) -> Bool {
         if command == .dictation { return canOfferDictation && canChangeTab }
         if command == .typewriter { return canStartPresentationAction && tabs.selectedID != nil }
-        guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit, let window, window.isKeyWindow, window.isVisible,
+        guard canChangeTab, canEditSource, !hasUnconfirmedReviewedEdit, let window, window.isKeyWindow, window.isVisible,
               let tab = tabs.selectedTab, !tab.isReadOnly else { return false }
         if command == .sameText || command == .replaceSame {
             return TextKitEditor.hasReviewedSelection(in: window, documentID: tab.id)
@@ -212,7 +212,7 @@ extension WorkspaceSession {
             replacementRange: edit.range, selectionInReplacement: edit.selectionInReplacement,
             onLimitExceeded: { self.reportNativeEditLimit($0, for: tab.id) }, stillCurrent: {
                 self.window === window && window.isVisible && window.isKeyWindow && self.canChangeTab && self.canEditSource
-                    && !self.hasUnconfirmedAssistEdit && self.tabs.selectedID == tab.id
+                    && !self.hasUnconfirmedReviewedEdit && self.tabs.selectedID == tab.id
                     && self.tabs.selectedTab?.document.revision == tab.document.revision
             })
     }

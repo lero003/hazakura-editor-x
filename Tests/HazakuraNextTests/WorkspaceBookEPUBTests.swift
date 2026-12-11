@@ -144,15 +144,15 @@ struct WorkspaceBookEPUBTests {
             renderBookEPUB: { sources, _, _ in
                 #expect(sources.map(\.id) == [second, first])
                 await MainActor.run {
-                    #expect(session.beginAssistCommit(documentID: first, editor: editor, sourceBeforeEdit: "A"))
-                    session.finishAssistCommit(confirmed: false)
+                    #expect(session.beginReviewedEditCommit(documentID: first, editor: editor, sourceBeforeEdit: "A"))
+                    session.finishReviewedEditCommit(confirmed: false)
                 }
                 return Data()
             }
         ))
         #expect(session.exportRequest == nil)
         #expect(session.fileNotice?.contains("確認") == true)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
         #expect(session.tabs.selectedID == second)
 
         session.requestBookPreview()
@@ -171,8 +171,8 @@ struct WorkspaceBookEPUBTests {
         session.newTab()
         let second = try #require(session.tabs.selectedID)
         let editor = NSTextView()
-        try #require(session.beginAssistCommit(documentID: excluded, editor: editor, sourceBeforeEdit: "選択外"))
-        session.finishAssistCommit(confirmed: false)
+        try #require(session.beginReviewedEditCommit(documentID: excluded, editor: editor, sourceBeforeEdit: "選択外"))
+        session.finishReviewedEditCommit(confirmed: false)
 
         let request = try stage(session, orderedTabIDs: [first, second])
         try confirmAndPick(request, in: session)
@@ -189,7 +189,7 @@ struct WorkspaceBookEPUBTests {
                 }
             ))
         }
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
     }
 
     @Test(arguments: [false, true])

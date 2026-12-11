@@ -1,3 +1,4 @@
+import HazakuraNextCore
 import SwiftUI
 
 /// The two presets offered by the standalone Reader.

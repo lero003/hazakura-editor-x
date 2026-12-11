@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedPayloadTests {
     @Test func pinnedDescriptorAloneIsNotAPinnedPayload() async throws {

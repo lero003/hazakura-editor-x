@@ -9,6 +9,23 @@ version=0.0.0
 build=1
 revision="$(git -C "$project" rev-parse --verify HEAD)"
 
+# Inspect the compile graph as well as the finished bundle. SwiftPM can link
+# target code into the app binary without adding a separate bundle entry.
+HAZAKURA_NEXT_DIRECT_RELEASE_BUILD=1 HAZAKURA_NEXT_CORE_AI_RUNTIME_BUILD=1 \
+    HAZAKURA_NEXT_CORE_AI_SERVICE_ASSEMBLY=1 HAZAKURA_NEXT_CORE_AI_SANDBOX_PROBE=1 \
+    /usr/bin/xcrun swift package --package-path "$project" dump-package > "$output/package.json"
+/usr/bin/python3 -I -B -S - "$output/package.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    package = json.load(manifest)
+ai_targets = [target["name"] for target in package["targets"]
+              if target["name"].startswith(("HazakuraNextAssist", "HazakuraNextCoreAI"))]
+if ai_targets or package["dependencies"]:
+    sys.exit(f"Unexpected AI targets or external dependencies in direct release: {ai_targets}")
+PY
+
 # Deliberately pollute the caller's Store/Core AI flags. The direct assembly must ignore them.
 folder="$(HAZAKURA_NEXT_CORE_AI_RUNTIME_BUILD=1 HAZAKURA_NEXT_CORE_AI_SERVICE_ASSEMBLY=1 \
     HAZAKURA_NEXT_CORE_AI_SANDBOX_PROBE=1 /bin/bash "$project/scripts/build-direct-release.sh" \

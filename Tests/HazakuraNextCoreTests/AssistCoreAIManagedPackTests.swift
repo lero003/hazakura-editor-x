@@ -1,6 +1,7 @@
 import BackgroundAssets
 import Testing
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedPackTests {
     @Test func doesNotQueryOnAnUnsupportedHost() async throws {

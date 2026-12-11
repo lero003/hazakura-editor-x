@@ -1,6 +1,8 @@
+@testable import HazakuraNextAssistUI
 import AppKit
 @testable import HazakuraNext
 import HazakuraNextCore
+import HazakuraNextAssist
 @testable import HazakuraNextEditor
 import Synchronization
 import Testing
@@ -153,7 +155,7 @@ struct AssistReviewHandoffTests {
         let undo = try #require(fixture.editor.undoManager)
         let (handoff, review, sheet) = try await fixture.openSystemReview()
         fixture.expectUnchanged()
-        #expect(!fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
         try #require(handoff.approve(reviewID: review.id, in: sheet))
         try #require(fixture.window.attachedSheet === sheet)
         #expect(try handoff.sheetDidEnd(reviewID: review.id, sheet: sheet, response: .OK) == nil)
@@ -173,18 +175,18 @@ struct AssistReviewHandoffTests {
         #expect(receipt.documentID == fixture.documentID)
         #expect(receipt.selection == Fixture.selection)
         #expect(receipt.appliedRevision == 1)
-        try #require(fixture.session.canShowAppliedAssistReview)
-        fixture.session.requestAppliedAssistReview()
-        let record = try #require(fixture.session.appliedAssistReview)
+        try #require(fixture.session.assistIntegration?.canShowAppliedAssistReview == true)
+        fixture.session.assistIntegration?.requestAppliedAssistReview()
+        let record = try #require(fixture.session.assistIntegration?.appliedAssistReview)
         #expect(record.receipt.reviewID == review.id)
         #expect(record.receipt.before.utf8.elementsEqual("古い文".utf8))
         #expect(record.receipt.after.utf8.elementsEqual(candidate.utf8))
-        #expect(!fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
         #expect(!fixture.session.canSaveCopy)
-        fixture.session.dismissAppliedAssistReview(UUID())
-        #expect(fixture.session.appliedAssistReview?.id == record.id)
-        fixture.session.dismissAppliedAssistReview(record.id)
-        #expect(fixture.session.appliedAssistReview == nil)
+        fixture.session.assistIntegration?.dismissAppliedAssistReview(UUID())
+        #expect(fixture.session.assistIntegration?.appliedAssistReview?.id == record.id)
+        fixture.session.assistIntegration?.dismissAppliedAssistReview(record.id)
+        #expect(fixture.session.assistIntegration?.appliedAssistReview == nil)
         #expect(fixture.editor.string.utf8.elementsEqual(expected.utf8))
         #expect(fixture.session.tabs.selectedTab?.document.source.utf8.elementsEqual(expected.utf8) == true)
         #expect(fixture.session.tabs.selectedTab?.document.revision == 1)
@@ -208,20 +210,20 @@ struct AssistReviewHandoffTests {
         #expect(recovery.hasCheckpointed(restored))
 
         // A historical receipt survives Undo, but is never shown from a different tab or window.
-        fixture.session.requestAppliedAssistReview()
-        let reopened = try #require(fixture.session.appliedAssistReview)
+        fixture.session.assistIntegration?.requestAppliedAssistReview()
+        let reopened = try #require(fixture.session.assistIntegration?.appliedAssistReview)
         #expect(reopened.receipt.reviewID == record.receipt.reviewID)
         #expect(reopened.id != record.id)
-        fixture.session.dismissAppliedAssistReview(record.id)
-        #expect(fixture.session.appliedAssistReview?.id == reopened.id)
+        fixture.session.assistIntegration?.dismissAppliedAssistReview(record.id)
+        #expect(fixture.session.assistIntegration?.appliedAssistReview?.id == reopened.id)
         try #require(fixture.session.tabs.newTab() != nil)
-        #expect(fixture.session.appliedAssistReview == nil)
-        #expect(!fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.appliedAssistReview == nil)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
         fixture.session.tabs.select(fixture.documentID)
-        #expect(fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview == true)
         fixture.session.window = nil
         fixture.session.window = fixture.window
-        #expect(!fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
     }
 
     enum NonAdoptingWorkspaceDismissal: CaseIterable, Sendable {
@@ -247,7 +249,7 @@ struct AssistReviewHandoffTests {
         fixture.endSimulatedSheet()
         try #require(fixture.window.attachedSheet == nil && fixture.window.firstResponder === fixture.editor)
         #expect(try handoff.sheetDidEnd(reviewID: review.id, sheet: sheet, response: response) == nil)
-        #expect(!fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview != true)
         // A subsequent .OK cannot replay a consumed dismissal.
         #expect(try handoff.sheetDidEnd(reviewID: review.id, sheet: sheet, response: .OK) == nil)
         fixture.expectUnchanged()
@@ -563,7 +565,8 @@ struct AssistReviewHandoffTests {
         options.coreAIEnabled = useCoreAI
         preferences.saveWritingOptions(options)
         let delegate = ScratchApplicationDelegate(source: Fixture.source, recovery: CheckpointRecorder().makeQueue(),
-                                                  appearanceStore: preferences, assistSystemCoordinator: AssistGenerationCoordinator(backends: backends))
+                                                  appearanceStore: preferences,
+                                                  extensionConfiguration: .assist(coordinator: AssistGenerationCoordinator(backends: backends)))
         let fixture = try Fixture(delegate: delegate)
         let host = fixture.window
         let presentations = AsyncStream<Void>.makeStream()
@@ -605,7 +608,7 @@ struct AssistReviewHandoffTests {
 
         await drainControllerCompletion()
         #expect(delegate.validateMenuItem(appliedDiff))
-        #expect(fixture.session.canShowAppliedAssistReview)
+        #expect(fixture.session.assistIntegration?.canShowAppliedAssistReview == true)
         #expect(fixture.session.tabs.selectedTab?.document.revision == 1)
     }
 
@@ -1127,7 +1130,7 @@ struct AssistReviewHandoffTests {
                 window.contentViewController = nil
             } else {
                 session = WorkspaceSession(source: Self.source, recovery: recovery, recoveryUnavailable: recoveryUnavailable,
-                                           appearanceStore: appearanceStore, assistSystemCoordinator: assistSystemCoordinator)
+                                           appearanceStore: appearanceStore, extensionConfiguration: .assist(coordinator: assistSystemCoordinator))
                 session.window = window
             }
             let id = try #require(session.tabs.selectedID)

@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import HazakuraNextCore
+import HazakuraNextAssist
 
 /// Fixed E4B v2 rewrite inside the isolated runtime. This is not an execution
 /// owner: a reply does not authorize stage cleanup or releasing the shared slot.

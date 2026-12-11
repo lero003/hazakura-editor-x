@@ -1,7 +1,9 @@
+@testable import HazakuraNextAssistUI
 import Foundation
 import Testing
 @testable import HazakuraNext
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 @MainActor
 struct CoreAIExternalModelManagementTests {

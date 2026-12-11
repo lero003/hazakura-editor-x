@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 import XPC
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedMutationXPCTests {
     typealias Wire = AssistCoreAIXPCMessage

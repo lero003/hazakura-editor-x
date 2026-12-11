@@ -2,6 +2,7 @@ import BackgroundAssets
 import CoreAIKit
 import Foundation
 import HazakuraNextCore
+import HazakuraNextAssist
 
 /// An isolated load-only entry point. There is no model cache, prompt, network
 /// fallback, or way to return the staged URL or model to the caller.

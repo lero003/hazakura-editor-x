@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 
 @MainActor
@@ -11,7 +12,7 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let flow = AssistProposalFlow()
         let range = NSRange(location: prefix.utf16.count, length: selected.utf16.count)
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         let instruction = String(repeating: "文", count: 681) + "\t\r\nx "
         try #require(instruction.utf8.count == 2_048)
         #expect(AssistProposalFlow.instructionByteLimit == 2_048)
@@ -42,7 +43,7 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let range = NSRange(location: 0, length: source.utf16.count)
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
 
         #expect(AssistProposalFlow.validatesInstruction(instruction) == false)
         #expect(throws: AssistProposalFlow.FlowError.invalidInstruction) {
@@ -57,7 +58,7 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let range = NSRange(location: "冒頭\r\n".utf16.count, length: "旧い本文".utf16.count)
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         let generation = try request.generationRequest()
         #expect(generation.selectedSource == "旧い本文")
         #expect(generation.instruction.isEmpty)
@@ -68,11 +69,11 @@ struct AssistProposalFlowTests {
         )
         #expect(flow.review == nil)
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.approve(reviewID: reviewed.id, tabs: tabs, editorSource: source) { _ in
+            try flow.approve(reviewID: reviewed.id, snapshot: .init(tabs), editorSource: source) { _ in
                 Issue.record("An unpublished proposal must not have an effect.")
             }
         }
-        try flow.present(reviewed, tabs: tabs, editorSource: source)
+        try flow.present(reviewed, snapshot: .init(tabs), editorSource: source)
         #expect(flow.review?.id == reviewed.id)
         #expect(reviewed.before == "旧い本文")
         #expect(reviewed.after == "新しい本文")
@@ -80,7 +81,7 @@ struct AssistProposalFlowTests {
         #expect(tabs.selectedTab?.document.source == source)
 
         var calls = 0
-        try flow.approve(reviewID: reviewed.id, tabs: tabs, editorSource: source) { edit in
+        try flow.approve(reviewID: reviewed.id, snapshot: .init(tabs), editorSource: source) { edit in
             calls += 1
             #expect(edit.selection == range)
             #expect(edit.replacement == "新しい本文")
@@ -91,7 +92,7 @@ struct AssistProposalFlowTests {
         #expect(calls == 1)
         #expect(flow.review == nil)
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.approve(reviewID: reviewed.id, tabs: tabs, editorSource: source) { _ in
+            try flow.approve(reviewID: reviewed.id, snapshot: .init(tabs), editorSource: source) { _ in
                 Issue.record("A second action must not have an effect.")
             }
         }
@@ -103,12 +104,12 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let range = NSRange(location: 0, length: source.utf16.count)
         let flow = AssistProposalFlow()
-        let old = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let old = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         #expect(throws: AssistProposalFlow.FlowError.busy) {
-            _ = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+            _ = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         }
         flow.discard(requestID: old.id)
-        let next = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let next = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         // The candidate itself is invalid, but the response ID must be checked first.
         await #expect(throws: AssistProposalFlow.FlowError.mismatchedResponse) {
             _ = try await next.prepareReview(
@@ -124,21 +125,21 @@ struct AssistProposalFlowTests {
             response: AssistGenerationResponse(requestID: old.id, result: .success("古い提案"))
         )
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.present(late, tabs: tabs, editorSource: source)
+            try flow.present(late, snapshot: .init(tabs), editorSource: source)
         }
         flow.discard(requestID: old.id)
         let current = try await next.prepareReview(
             response: AssistGenerationResponse(requestID: next.id, result: .success("現在の提案"))
         )
-        try flow.present(current, tabs: tabs, editorSource: source)
+        try flow.present(current, snapshot: .init(tabs), editorSource: source)
         let competitor = try await next.prepareReview(
             response: AssistGenerationResponse(requestID: next.id, result: .success("同じ要求の別候補"))
         )
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.present(competitor, tabs: tabs, editorSource: source)
+            try flow.present(competitor, snapshot: .init(tabs), editorSource: source)
         }
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.approve(reviewID: competitor.id, tabs: tabs, editorSource: source) { _ in
+            try flow.approve(reviewID: competitor.id, snapshot: .init(tabs), editorSource: source) { _ in
                 Issue.record("A different candidate must not approve the displayed proposal.")
             }
         }
@@ -153,7 +154,7 @@ struct AssistProposalFlowTests {
         let documentID = try #require(tabs.selectedID)
         let flow = AssistProposalFlow()
         let range = NSRange(location: 0, length: source.utf16.count)
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         let result = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
@@ -161,10 +162,10 @@ struct AssistProposalFlowTests {
         tabs.applyCommittedSource("編集中", to: documentID)
         tabs.applyCommittedSource(source, to: documentID)
         #expect(throws: AssistProposalFlow.FlowError.staleTarget) {
-            try flow.present(result, tabs: tabs, editorSource: source)
+            try flow.present(result, snapshot: .init(tabs), editorSource: source)
         }
         #expect(flow.review == nil)
-        let restarted = try flow.begin(tabs: tabs, editorSource: source, selection: range)
+        let restarted = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: range)
         #expect(restarted.id != request.id)
     }
 
@@ -175,11 +176,11 @@ struct AssistProposalFlowTests {
         let documentID = try #require(tabs.selectedID)
         let selection = NSRange(location: 0, length: source.utf16.count)
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
         let reviewed = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try flow.present(reviewed, tabs: tabs, editorSource: source)
+        try flow.present(reviewed, snapshot: .init(tabs), editorSource: source)
         var nativeSource = source
         switch change {
         case "nativeBytes": nativeSource = "が原稿"
@@ -187,7 +188,7 @@ struct AssistProposalFlowTests {
         default: tabs.setComposing(true, in: documentID)
         }
         #expect(throws: AssistProposalFlow.FlowError.staleTarget) {
-            try flow.approve(reviewID: reviewed.id, tabs: tabs, editorSource: nativeSource) { _ in
+            try flow.approve(reviewID: reviewed.id, snapshot: .init(tabs), editorSource: nativeSource) { _ in
                 Issue.record("A stale review must not have an effect.")
             }
         }
@@ -202,7 +203,7 @@ struct AssistProposalFlowTests {
             let flow = AssistProposalFlow()
             let tabs = ScratchTabs(source: before)
             let range = NSRange(location: 0, length: before.utf16.count)
-            let request = try flow.begin(tabs: tabs, editorSource: before, selection: range)
+            let request = try flow.begin(snapshot: .init(tabs), editorSource: before, selection: range)
             await #expect(throws: AssistProposalFlow.FlowError.unreviewable) {
                 _ = try await request.prepareReview(
                     response: AssistGenerationResponse(requestID: request.id, result: .success(after))
@@ -218,17 +219,17 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let selection = NSRange(location: 0, length: source.utf16.count)
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
         let review = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
-        try flow.present(review, tabs: tabs, editorSource: source)
+        try flow.present(review, snapshot: .init(tabs), editorSource: source)
 
         #expect(throws: Rejected.nativeBuffer) {
-            try flow.approve(reviewID: review.id, tabs: tabs, editorSource: source) { _ in
+            try flow.approve(reviewID: review.id, snapshot: .init(tabs), editorSource: source) { _ in
                 #expect(flow.review == nil)
                 do {
-                    _ = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+                    _ = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
                     Issue.record("The synchronous adapter must not start a second request.")
                 } catch AssistProposalFlow.FlowError.busy {
                     // The window still owns the approval operation until the adapter returns.
@@ -239,11 +240,11 @@ struct AssistProposalFlowTests {
             }
         }
         #expect(throws: AssistProposalFlow.FlowError.inactive) {
-            try flow.approve(reviewID: review.id, tabs: tabs, editorSource: source) { _ in
+            try flow.approve(reviewID: review.id, snapshot: .init(tabs), editorSource: source) { _ in
                 Issue.record("A rejected edit needs a new review.")
             }
         }
-        let restarted = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+        let restarted = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
         #expect(restarted.id != request.id)
     }
 
@@ -252,24 +253,24 @@ struct AssistProposalFlowTests {
         let tabs = ScratchTabs(source: source)
         let selection = NSRange(location: 0, length: source.utf16.count)
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+        let request = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
         let reviewed = try await request.prepareReview(
             response: AssistGenerationResponse(requestID: request.id, result: .success("提案"))
         )
         let presentation = Task { @MainActor in
-            try flow.present(reviewed, tabs: tabs, editorSource: source)
+            try flow.present(reviewed, snapshot: .init(tabs), editorSource: source)
         }
         presentation.cancel()
         await #expect(throws: CancellationError.self) { try await presentation.value }
         #expect(flow.review == nil)
-        let next = try flow.begin(tabs: tabs, editorSource: source, selection: selection)
+        let next = try flow.begin(snapshot: .init(tabs), editorSource: source, selection: selection)
         #expect(next.id != request.id)
     }
 
     @Test func cancelledTaskDoesNotBuildAReview() async throws {
         let source = "原稿"
         let flow = AssistProposalFlow()
-        let request = try flow.begin(tabs: ScratchTabs(source: source), editorSource: source,
+        let request = try flow.begin(snapshot: .init(ScratchTabs(source: source)), editorSource: source,
                                      selection: NSRange(location: 0, length: 2))
         await withThrowingTaskGroup(of: AssistProposalFlow.Review.self) { group in
             group.cancelAll()

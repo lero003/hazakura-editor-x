@@ -24,7 +24,7 @@ struct ScratchWorkspaceView: View {
     @State private var rescueCloseAlert: NSAlert?
     @State private var sidebarTrashPrompt: SidebarTrashPrompt?
     @State private var statusCountResult: (id: StatusCountID, summary: StatusSourceSummary)?
-    @State private var showsAssistGuide = false
+    @State private var showsWritingToolGuide = false
     @State private var workspaceWidth: CGFloat?
 
     @MainActor
@@ -54,7 +54,7 @@ struct ScratchWorkspaceView: View {
     private enum SavePurpose {
         case firstSave(WorkspaceSession.FirstSaveRequest)
         case copy(WorkspaceSession.SaveCopyRequest)
-        case assistRescue
+        case editRescue
         case export(WorkspaceSession.ExportFormat, WorkspaceMenuLanguage)
         case bookEPUB(WorkspaceMenuLanguage)
         case bookPDF(WorkspaceMenuLanguage)
@@ -97,8 +97,10 @@ struct ScratchWorkspaceView: View {
         let tabComparisonID = session.tabComparisonRequestID
         return VStack(alignment: .leading, spacing: 0) {
             primaryChrome
-            if showsAssistGuide, let assist = session.localAssistController {
-                localAssistGuide(assist)
+            if showsWritingToolGuide, let tool = session.writingExtension?.tool {
+                tool.guide($showsWritingToolGuide) { title, action in
+                    AnyView(Button(title, action: action).workspaceControlDisabled(!session.canRequestAppearanceSettings))
+                }
             }
             GeometryReader { geometry in
                 let layout = session.workspacePaneLayout(width: geometry.size.width)
@@ -298,7 +300,7 @@ struct ScratchWorkspaceView: View {
             if let saveID {
                 defer { session.cancelSaveCopy(saveID) }
                 guard session.prepareSaveCopyDestination(saveID), let request = session.saveCopyRequest else { return }
-                let purpose: SavePurpose = request.isAssistRescue ? .assistRescue : .copy(request)
+                let purpose: SavePurpose = request.isEditRescue ? .editRescue : .copy(request)
                 await withSelectedDestination(for: purpose) { destination in
                     defer { withExtendedLifetime(destination) {} }
                     await session.writeRequestedCopy(saveID, to: destination.url)
@@ -306,7 +308,7 @@ struct ScratchWorkspaceView: View {
             }
         }
         .task(id: rescueClosePrompt?.id) { [rescueClosePrompt] in
-            if let rescueClosePrompt { await confirmAssistRescueClose(rescueClosePrompt) }
+            if let rescueClosePrompt { await confirmEditRescueClose(rescueClosePrompt) }
         }
         .task(id: exportID) {
             if let exportID {
@@ -364,9 +366,7 @@ struct ScratchWorkspaceView: View {
             session.cancelSourceNavigation()
             if let id = session.bookPreviewRequest?.id { session.dismissBookPreview(id) }
             if let id = session.appearanceSettingsRequest?.id { session.dismissAppearanceSettings(id) }
-            if let id = session.coreAIManagementRequest?.id { session.dismissCoreAIManagement(id) }
-            if let id = session.assistReviewSample?.id { session.dismissAssistReviewSample(id) }
-            if let id = session.appliedAssistReview?.id { session.dismissAppliedAssistReview(id) }
+            session.writingExtension?.dismissPresentedSheets()
             if let id = session.exportRequest?.id { session.cancelExport(id) }
             let alertWindow = rescueCloseAlert?.window
             rescueClosePrompt = nil
@@ -414,18 +414,6 @@ struct ScratchWorkspaceView: View {
         }
     }
 
-    private func attachingCoreAIManagementSheet<Content: View>(to content: Content) -> some View {
-        let id = session.coreAIManagementRequest?.id
-        return content.sheet(item: Binding(get: { session.coreAIManagementRequest }, set: { request in
-            if request == nil, let id { session.dismissCoreAIManagement(id) }
-        })) { request in
-            CoreAIModelManagementView(management: request.management, language: request.language) {
-                session.dismissCoreAIManagement(request.id)
-            }
-            .hazakuraSheet(choice: session.paletteChoice)
-        }
-    }
-
     private func attachingImagePreview<Content: View>(to content: Content) -> some View {
         let requestID = session.imagePreviewRequest?.id
         let reportID = session.imagePreviewReport?.id
@@ -463,10 +451,9 @@ struct ScratchWorkspaceView: View {
         let bookID = session.bookPreviewRequest?.id
         let workspaceBookID = session.workspaceBookRequest?.id
         let epubMetadataID = session.epubMetadataRequestID
-        let assistSampleID = session.assistReviewSample?.id
-        let appliedAssistReviewID = session.appliedAssistReview?.id
+        let extensionSheet = session.writingExtension?.sheet
 
-        let withWorkspaceSheets = attachingQuickOpenSheet(to: attachingCoreAIManagementSheet(to: attachingFolderCatalogSheet(to: content)))
+        let withWorkspaceSheets = attachingQuickOpenSheet(to: attachingFolderCatalogSheet(to: content))
         let withComparisonSheets = attachingSavedHistorySheet(to: withWorkspaceSheets)
         return attachingImagePreview(to: withComparisonSheets)
         .sheet(item: Binding(get: { session.lineJumpRequest }, set: { request in
@@ -528,16 +515,10 @@ struct ScratchWorkspaceView: View {
                               isCurrent: { session.epubMetadataRequestID == request.id })
                 .hazakuraSheet(choice: session.paletteChoice)
         }
-        .sheet(item: Binding(get: { session.assistReviewSample }, set: { sample in
-            if sample == nil, let assistSampleID { session.dismissAssistReviewSample(assistSampleID) }
-        })) { _ in
-            AssistReviewSampleView()
-                .hazakuraSheet(choice: session.paletteChoice)
-        }
-        .sheet(item: Binding(get: { session.appliedAssistReview }, set: { review in
-            if review == nil, let appliedAssistReviewID { session.dismissAppliedAssistReview(appliedAssistReviewID) }
-        })) { review in
-            AppliedAssistReviewView(receipt: review.receipt)
+        .sheet(item: Binding(get: { session.writingExtension?.sheet }, set: { sheet in
+            if sheet == nil { extensionSheet?.dismiss() }
+        })) { sheet in
+            WorkspaceExtensionSheetContent(sheet: sheet)
                 .hazakuraSheet(choice: session.paletteChoice)
         }
         .sheet(isPresented: Binding(get: { session.showsRecovery }, set: { session.showsRecovery = $0 })) {
@@ -716,20 +697,20 @@ struct ScratchWorkspaceView: View {
         session.performOriginalSaveConflictAction(action, conflictID: conflictID)
     }
 
-    private var assistRescueActions: some View {
+    private var editRescueActions: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("Assist採用後の本文を確認できていません。元に戻すか、救出用のコピーを保存してください。",
+            Label("編集後の本文をまだ確認できていません。元に戻すか、救出用のコピーを保存してください。",
                   systemImage: "exclamationmark.triangle")
             HStack {
                 Button("本文の救出コピーを保存…") {
                     guard let window = session.window, window.isVisible, window.isKeyWindow else { return }
-                    session.requestAssistRescueCopy()
+                    session.requestEditRescueCopy()
                 }
-                if session.hasAssistRescueReceipt {
+                if session.hasEditRescueReceipt {
                     Button("救出内容を確認して閉じる…") {
                         guard rescueClosePrompt == nil, let window = session.window,
                               window.isVisible, window.isKeyWindow else { return }
-                        guard let receiptID = session.currentAssistRescueReceiptID() else {
+                        guard let receiptID = session.currentEditRescueReceiptID() else {
                             session.exitNotice = "救出後の本文を照合できません。変換を確定または取り消し、必要なら救出コピーを保存し直してください。"
                             return
                         }
@@ -737,19 +718,19 @@ struct ScratchWorkspaceView: View {
                     }
                 }
             }
-            .disabled(!session.canOfferAssistRescue || rescueClosePrompt != nil)
+            .disabled(!session.canOfferEditRescue || rescueClosePrompt != nil)
         }
     }
 
-    private func confirmAssistRescueClose(_ prompt: RescueClosePrompt) async {
+    private func confirmEditRescueClose(_ prompt: RescueClosePrompt) async {
         defer {
             if rescueClosePrompt?.id == prompt.id { rescueClosePrompt = nil }
         }
         guard !Task.isCancelled, rescueClosePrompt?.id == prompt.id, rescueCloseAlert == nil,
               let window = session.window, ObjectIdentifier(window) == prompt.windowID,
               window.isVisible, window.isKeyWindow,
-              session.currentAssistRescueReceiptID() == prompt.receiptID,
-              let title = session.assistRescueTargetTitle else { return }
+              session.currentEditRescueReceiptID() == prompt.receiptID,
+              let title = session.editRescueTargetTitle else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "「\(title)」のタブを閉じますか？"
@@ -777,7 +758,7 @@ struct ScratchWorkspaceView: View {
             session.exitNotice = "確認画面の終了を確かめられなかったため、タブは閉じていません。"
             return
         }
-        session.completeAssistRescueCloseConfirmation(prompt.receiptID, approved: approved)
+        session.completeEditRescueCloseConfirmation(prompt.receiptID, approved: approved)
     }
 
     private func pendingExportActions(_ request: WorkspaceSession.ExportRequest) -> some View {
@@ -1391,7 +1372,7 @@ struct ScratchWorkspaceView: View {
             panel.nameFieldStringValue = "原稿-コピー.md"
             panel.allowedContentTypes = []
             panel.isExtensionHidden = false
-        case .assistRescue:
+        case .editRescue:
             panel.title = "本文の救出コピーを保存"
             panel.message = "保持中の本文をBOM付きUTF-8で保存します。既存ファイルは置き換えません。保存してもタブは閉じません。"
             panel.prompt = "救出コピーを保存"
@@ -1548,8 +1529,8 @@ struct ScratchWorkspaceView: View {
                 viewModeSwitch
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
-                    if let assist = session.localAssistController {
-                        localAssistButton(assist)
+                    if let tool = session.writingExtension?.tool {
+                        writingToolButton(tool)
                     }
                     primaryActions
                 }
@@ -1684,49 +1665,16 @@ struct ScratchWorkspaceView: View {
         .help(help)
     }
 
-    private func localAssistButton(_ assist: WorkspaceAssistController) -> some View {
-        let language = session.savedMenuLanguage
-        let enabled = session.writingOptions.localAssistEnabled
-        return Button {
-            if !enabled, session.canRequestAppearanceSettings {
-                session.requestAppearanceSettings(opensAssist: true)
-            } else {
-                showsAssistGuide = !assist.openPanel()
-            }
+    private func writingToolButton(_ tool: WorkspaceExtensionTool) -> some View {
+        Button {
+            if let visible = tool.activate() { showsWritingToolGuide = visible }
         } label: {
-            Label(language.title("推敲", "Assist", "すいこう"), systemImage: "sparkles")
+            Label(tool.title, systemImage: "sparkles")
         }
         .buttonStyle(.glass)
         .controlSize(.small)
-        .accessibilityLabel("Local Assist")
-        .help(language.title("Local Assist で選択範囲を推敲", "Refine the selection with Local Assist", "えらんだぶんをととのえる"))
-    }
-
-    private func localAssistGuide(_ assist: WorkspaceAssistController) -> some View {
-        let language = session.savedMenuLanguage
-        return HStack(spacing: 10) {
-            Image(systemName: "sparkles").accessibilityHidden(true)
-            if assist.canStop {
-                Button(language.title("候補の生成を中止", "Stop generating", "こうほづくりをやめる")) {
-                    showsAssistGuide = false
-                    assist.stop()
-                }
-            } else {
-                Text(language.title("本文を選択して「推敲」をクリックしてください。",
-                                    "Select text and click Assist.", "ほんぶんをえらんで、すいこうをおしてください。"))
-            }
-            Spacer()
-            Button(language.title("推敲の設定…", "Assist Settings…", "すいこうのせってい…")) {
-                showsAssistGuide = false
-                session.requestAppearanceSettings(opensAssist: true)
-            }
-            .workspaceControlDisabled(!session.canRequestAppearanceSettings)
-            Button { showsAssistGuide = false } label: { Image(systemName: "xmark") }
-                .accessibilityLabel(language.title("閉じる", "Close", "とじる"))
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 5)
+        .accessibilityLabel(tool.accessibilityLabel)
+        .help(tool.help)
     }
 
     private var primaryActions: some View {
@@ -1822,8 +1770,8 @@ struct ScratchWorkspaceView: View {
         let hasDetails = imagePreviewNotice != nil
             || session.selectedOriginalSaveWarning != nil
             || session.selectedOriginalSaveConflict != nil
-            || session.assistSystemNotice != nil
-            || session.hasUnconfirmedAssistEdit
+            || session.writingExtension?.notice != nil
+            || session.hasUnconfirmedReviewedEdit
             || session.recoveryUnavailable
             || session.recovery?.failure != nil
         if !message.isEmpty || hasDetails {
@@ -1880,17 +1828,17 @@ struct ScratchWorkspaceView: View {
                         .disabled(!session.canOfferTabBarActions)
                     }
                 }
-                if let assistNotice = session.assistSystemNotice {
+                if let assistNotice = session.writingExtension?.notice {
                     HStack {
                         noticeRow(assistNotice, symbol: "text.badge.checkmark", tint: theme.accent)
                         let close = session.savedMenuLanguage.title("推敲メッセージを閉じる", "Dismiss proofreading message", "おしらせをとじる")
                         HazakuraIconButton(systemImage: "xmark", label: close, help: close) {
-                            session.assistSystemNotice = nil
+                            session.writingExtension?.notice = nil
                         }
                     }
                 }
-                if session.hasUnconfirmedAssistEdit {
-                    assistRescueActions
+                if session.hasUnconfirmedReviewedEdit {
+                    editRescueActions
                 }
                 if session.recoveryUnavailable {
                     noticeRow("復旧用の保存先を利用できません。この起動中の原稿は退避されません。",

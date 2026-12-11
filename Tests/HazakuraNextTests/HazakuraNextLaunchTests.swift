@@ -1,7 +1,9 @@
+@testable import HazakuraNextAssistUI
 import AppKit
 import Darwin
 @testable import HazakuraNext
 import HazakuraNextCore
+import HazakuraNextAssist
 import Testing
 
 struct HazakuraNextLaunchTests {
@@ -17,7 +19,7 @@ struct HazakuraNextLaunchTests {
             Issue.record("Launch must not run inference.")
             return nil
         }
-        let coordinator = try #require(HazakuraNextApp.makeDevelopmentAssistCoordinator(
+        let coordinator = try #require(WorkspaceExtensionComposition.makeDevelopmentAssistCoordinator(
             bundleID: AssistCoreAIXPCServiceListener.hostID,
             configuredCoreAI: { provided ? endpoint : nil }
         ))
@@ -27,7 +29,7 @@ struct HazakuraNextLaunchTests {
     @MainActor
     @Test(arguments: [nil, "dev.hazakura.editor-x.sandbox-preview.dev", "dev.hazakura.editor-x.sandbox-save-preview.dev", "dev.hazakura.editor-x.assist-demo.dev"] as [String?])
     func nonstandardLaunchesDoNotLookUpCoreAIConfiguration(bundleID: String?) {
-        let coordinator = HazakuraNextApp.makeDevelopmentAssistCoordinator(bundleID: bundleID, configuredCoreAI: {
+        let coordinator = WorkspaceExtensionComposition.makeDevelopmentAssistCoordinator(bundleID: bundleID, configuredCoreAI: {
             Issue.record("An isolated launch must not inspect the inference service.")
             return nil
         })
@@ -129,10 +131,10 @@ struct HazakuraNextLaunchTests {
             return nil
         }))
         let inputs: [(ScratchApplicationDelegate, system: Bool, coreAI: Bool)] = [
-            (.init(source: "試験", recovery: recovery, assistSystemCoordinator: generation), true, false),
-            (.init(source: "試験", recovery: recovery, assistSystemCoordinator: configured), true, true),
-            (.init(source: "試験", recovery: recovery, recoveryUnavailable: true, assistSystemCoordinator: configured), false, false),
-            (.init(source: "試験", assistSystemCoordinator: configured), false, false),
+            (.init(source: "試験", recovery: recovery, extensionConfiguration: .assist(coordinator: generation)), true, false),
+            (.init(source: "試験", recovery: recovery, extensionConfiguration: .assist(coordinator: configured)), true, true),
+            (.init(source: "試験", recovery: recovery, recoveryUnavailable: true, extensionConfiguration: .assist(coordinator: configured)), false, false),
+            (.init(source: "試験", extensionConfiguration: .assist(coordinator: configured)), false, false),
             (.init(source: "試験", recovery: recovery), false, false),
             (HazakuraNextApp.makeSandboxPreviewDelegate(), false, false)
         ]
@@ -169,10 +171,10 @@ struct HazakuraNextLaunchTests {
             return .unconfigured
         })
         let inputs: [(ScratchApplicationDelegate, Bool)] = [
-            (.init(source: "試験", recovery: recovery, assistSystemCoordinator: configured, coreAIManagementAccess: access), true),
-            (.init(source: "試験", recovery: recovery, assistSystemCoordinator: configured), false),
-            (.init(source: "試験", recovery: recovery, assistSystemCoordinator: systemOnly, coreAIManagementAccess: access), false),
-            (.init(source: "試験", assistSystemCoordinator: configured, coreAIManagementAccess: access), false)
+            (.init(source: "試験", recovery: recovery, extensionConfiguration: .assist(coordinator: configured, management: access)), true),
+            (.init(source: "試験", recovery: recovery, extensionConfiguration: .assist(coordinator: configured)), false),
+            (.init(source: "試験", recovery: recovery, extensionConfiguration: .assist(coordinator: systemOnly, management: access)), false),
+            (.init(source: "試験", extensionConfiguration: .assist(coordinator: configured, management: access)), false)
         ]
         for (delegate, expected) in inputs {
             let edit = try #require(delegate.makeMainMenu().item(withTitle: "編集")?.submenu)
@@ -180,15 +182,15 @@ struct HazakuraNextLaunchTests {
             let window = delegate.prepareWindow()
             defer { window.close() }
             let session = try #require(delegate.session)
-            #expect(session.canRequestCoreAIManagement == expected)
-            session.requestCoreAIManagement()
-            #expect((session.coreAIManagementRequest != nil) == expected)
+            #expect((session.assistIntegration?.canRequestCoreAIManagement == true) == expected)
+            session.assistIntegration?.requestCoreAIManagement()
+            #expect((session.assistIntegration?.coreAIManagementRequest != nil) == expected)
             if expected {
-                let request = try #require(session.coreAIManagementRequest)
+                let request = try #require(session.assistIntegration?.coreAIManagementRequest)
                 #expect(session.isBusy)
                 session.window = nil
                 #expect(!session.isBusy)
-                #expect(session.coreAIManagementRequest == nil)
+                #expect(session.assistIntegration?.coreAIManagementRequest == nil)
                 #expect(!request.management.canInspect)
             }
         }

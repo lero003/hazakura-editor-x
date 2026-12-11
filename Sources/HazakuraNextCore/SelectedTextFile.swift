@@ -67,7 +67,7 @@ public struct SelectedTextFile: Sendable {
         private let size: off_t
         var byteCount: Int { Int(size) }
 
-        init(_ info: stat) {
+        package init(_ info: stat) {
             identity = Identity(device: info.st_dev, inode: info.st_ino)
             generation = info.st_gen
             birthTime = Timestamp(info.st_birthtimespec)

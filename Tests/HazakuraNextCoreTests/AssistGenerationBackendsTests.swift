@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 
 @MainActor
@@ -106,7 +107,7 @@ struct AssistGenerationBackendsTests {
         let selection = "か\u{3099}"
         let source = prefix + selection + "\n送らない後"
         let tabs = ScratchTabs(source: source)
-        return try AssistProposalFlow().begin(tabs: tabs, editorSource: source,
+        return try AssistProposalFlow().begin(snapshot: .init(tabs), editorSource: source,
                                               selection: NSRange(location: prefix.utf16.count, length: selection.utf16.count))
             .generationRequest(backend: backend, instruction: "意味を保つ")
     }

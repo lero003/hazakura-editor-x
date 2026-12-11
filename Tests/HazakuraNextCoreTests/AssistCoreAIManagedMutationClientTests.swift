@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 import XPC
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIManagedMutationClientTests {
     @Test(.timeLimit(.minutes(1)), arguments: [Message.ManagedMutation.acquire, .remove])

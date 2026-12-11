@@ -821,9 +821,9 @@ struct WorkspaceFirstSaveTests {
         editor.unmarkText()
         try #require(session.canSaveAs)
 
-        try #require(session.beginAssistCommit(documentID: opened.id, editor: editor, sourceBeforeEdit: source))
-        session.finishAssistCommit(confirmed: false)
-        #expect(session.hasUnconfirmedAssistEdit)
+        try #require(session.beginReviewedEditCommit(documentID: opened.id, editor: editor, sourceBeforeEdit: source))
+        session.finishReviewedEditCommit(confirmed: false)
+        #expect(session.hasUnconfirmedReviewedEdit)
         #expect(session.canSaveAs == false)
         #expect(session.requestSaveAs() == nil)
     }

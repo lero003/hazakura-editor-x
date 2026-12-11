@@ -1,6 +1,8 @@
+@testable import HazakuraNextAssistUI
 import Foundation
 @testable import HazakuraNext
 import HazakuraNextCore
+import HazakuraNextAssist
 import Testing
 
 struct CoreAIHostConfigurationTests {

@@ -6,6 +6,7 @@ import System
 import Testing
 import XPC
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 
 struct AssistCoreAIExternalXPCExecutionTests {
     private typealias Transfer = AssistCoreAIExternalAssetTransfer

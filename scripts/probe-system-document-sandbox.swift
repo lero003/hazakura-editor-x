@@ -54,7 +54,7 @@ private struct Fixtures {
         let prefix = "system-document-sandbox.".utf8
         let rootName = root.lastPathComponent.utf8
         let suffix = rootName.dropFirst(prefix.count)
-        guard build.lastPathComponent == ".build", build.deletingLastPathComponent().lastPathComponent == "next",
+        guard build.lastPathComponent == ".build", build.deletingLastPathComponent().lastPathComponent == "hazakura-editor-x",
               rootName.starts(with: prefix), suffix.count == 6, suffix.allSatisfy({
                   (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
               }) else { fail(.layoutMismatch) }

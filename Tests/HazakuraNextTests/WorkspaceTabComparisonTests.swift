@@ -273,15 +273,15 @@ struct WorkspaceTabComparisonTests {
         try #require(session.canCompareTabs)
         let protectedID = onSelectedTab ? second : first
         let committed = onSelectedTab ? "" : "最初の確定本文"
-        try #require(session.beginAssistCommit(documentID: protectedID, editor: NSTextView(), sourceBeforeEdit: committed))
-        session.finishAssistCommit(confirmed: false)
-        try #require(session.hasUnconfirmedAssistEdit)
+        try #require(session.beginReviewedEditCommit(documentID: protectedID, editor: NSTextView(), sourceBeforeEdit: committed))
+        session.finishReviewedEditCommit(confirmed: false)
+        try #require(session.hasUnconfirmedReviewedEdit)
 
         #expect(session.canCompareTabs == false)
         session.requestTabComparison(with: first)
         #expect(session.tabComparisonRequestID == nil)
         #expect(session.tabComparisonReport == nil)
-        #expect(session.hasUnconfirmedAssistEdit)
+        #expect(session.hasUnconfirmedReviewedEdit)
     }
 
     enum Change: CaseIterable { case editBefore, editAfter, startComposing, dismiss }

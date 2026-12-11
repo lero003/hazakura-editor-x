@@ -11,7 +11,7 @@ final class WorkspaceSession {
         let id = UUID()
         fileprivate enum Basis {
             case document(revision: UInt64)
-            case assistRescue(commitID: UUID)
+            case editRescue(commitID: UUID)
         }
 
         let documentID: UUID
@@ -20,8 +20,8 @@ final class WorkspaceSession {
         let encoding: SelectedTextFile.Encoding
         let language: WorkspaceMenuLanguage
 
-        var isAssistRescue: Bool {
-            if case .assistRescue = basis { return true }
+        var isEditRescue: Bool {
+            if case .editRescue = basis { return true }
             return false
         }
     }
@@ -474,11 +474,9 @@ final class WorkspaceSession {
                 savedHistoryPanel = nil
                 reviewedSavedHistoryRestore = nil
                 pendingSavedHistoryRestore = nil
-                activeAssistReview?.cancel()
+                writingExtension?.windowChanged()
                 tabComparisonRequest = nil
                 tabComparisonReport = nil
-                latestAppliedAssist = nil
-                appliedAssistReview = nil
                 pendingSourceReplacement = nil
                 recentSourceMatches = nil
                 lastSourceQueryByTab.removeAll()
@@ -489,7 +487,6 @@ final class WorkspaceSession {
                 queuedImageReports.removeAll()
                 imagePreviewReport = nil
                 imagePreviewNotice = nil
-                if let id = coreAIManagementRequest?.id { dismissCoreAIManagement(id) }
                 if let id = cancellableOriginalSaveID { cancelOriginalSave(id) }
                 firstSaveWindowGeneration = UUID()
                 if let id = firstSaveRequest?.id { cancelFirstSave(id) }
@@ -510,70 +507,60 @@ final class WorkspaceSession {
             }
         }
     }
-    @ObservationIgnored private weak var activeAssistReview: AssistReviewHandoff?
 
-    private struct AssistRescueReceipt {
+    private struct EditRescueReceipt {
         let id: UUID
         let source: String
     }
 
-    private struct AssistCommit {
+    private struct ReviewedEditCommit {
         let id = UUID()
         let documentID: UUID
         let sourceBeforeEdit: String
         // Keep the exact buffer alive if focus changes or its view is removed.
         let editor: NSTextView
         var isApplying = true
-        var rescueReceipt: AssistRescueReceipt?
+        var rescueReceipt: EditRescueReceipt?
     }
-    private var assistCommit: AssistCommit?
-    var hasUnconfirmedAssistEdit: Bool { assistCommit != nil }
-    var canOfferAssistRescue: Bool { assistCommit?.isApplying == false && !isBusy && !tabs.isComposing }
-    var hasAssistRescueReceipt: Bool { assistCommit?.rescueReceipt != nil }
-    var assistRescueTargetTitle: String? {
-        guard let id = assistCommit?.documentID, let tab = tabs.tabs.first(where: { $0.id == id }) else { return nil }
+    private var reviewedEditCommit: ReviewedEditCommit?
+    var hasUnconfirmedReviewedEdit: Bool { reviewedEditCommit != nil }
+    var canOfferEditRescue: Bool { reviewedEditCommit?.isApplying == false && !isBusy && !tabs.isComposing }
+    var hasEditRescueReceipt: Bool { reviewedEditCommit?.rescueReceipt != nil }
+    var editRescueTargetTitle: String? {
+        guard let id = reviewedEditCommit?.documentID, let tab = tabs.tabs.first(where: { $0.id == id }) else { return nil }
         return Self.title(for: tab)
     }
     private var canOutputSelectedSource: Bool {
         guard let id = tabs.selectedID else { return false }
-        return assistCommit?.documentID != id
+        return reviewedEditCommit?.documentID != id
     }
-    var assistCloseNotice: String? {
-        hasUnconfirmedAssistEdit ? "候補を反映した本文をまだ確認できないため、閉じられません。対象の原稿に戻り、元に戻す操作をお試しください。" : nil
+    var unconfirmedEditCloseNotice: String? {
+        hasUnconfirmedReviewedEdit ? "編集後の本文をまだ確認できないため、閉じられません。対象の原稿に戻り、元に戻す操作をお試しください。" : nil
     }
 
-    func beginAssistCommit(documentID: UUID, editor: NSTextView, sourceBeforeEdit: String) -> Bool {
-        guard assistCommit == nil else { return false }
-        assistCommit = AssistCommit(documentID: documentID, sourceBeforeEdit: sourceBeforeEdit, editor: editor)
+    func beginReviewedEditCommit(documentID: UUID, editor: NSTextView, sourceBeforeEdit: String) -> Bool {
+        guard reviewedEditCommit == nil else { return false }
+        reviewedEditCommit = ReviewedEditCommit(documentID: documentID, sourceBeforeEdit: sourceBeforeEdit, editor: editor)
         return true
     }
 
-    func finishAssistCommit(confirmed: Bool) {
+    func finishReviewedEditCommit(confirmed: Bool) {
         if confirmed {
-            assistCommit = nil
+            reviewedEditCommit = nil
         } else {
-            assistCommit?.isApplying = false
+            reviewedEditCommit?.isApplying = false
         }
     }
 
-    private func resolveAssistCommitIfMatching(source: String, documentID: UUID) {
-        guard let commit = assistCommit, !commit.isApplying, commit.documentID == documentID,
+    private func resolveReviewedEditCommitIfMatching(source: String, documentID: UUID) {
+        guard let commit = reviewedEditCommit, !commit.isApplying, commit.documentID == documentID,
               let window, commit.editor.window === window, window.firstResponder === commit.editor,
               !commit.editor.hasMarkedText(), !tabs.isComposing, tabs.selectedID == documentID,
               let model = tabs.selectedTab?.document,
               source.utf8.elementsEqual(commit.sourceBeforeEdit.utf8),
               commit.editor.string.utf8.elementsEqual(source.utf8), model.source.utf8.elementsEqual(source.utf8) else { return }
-        if exitNotice == assistCloseNotice { exitNotice = nil }
-        assistCommit = nil
-    }
-
-    func registerAssistReview(_ handoff: AssistReviewHandoff) {
-        activeAssistReview?.cancel()
-        activeAssistReview = handoff
-    }
-
-    func releaseAssistReview(_ handoff: AssistReviewHandoff) {
-        if activeAssistReview === handoff { activeAssistReview = nil }
+        if exitNotice == unconfirmedEditCloseNotice { exitNotice = nil }
+        reviewedEditCommit = nil
     }
 
     // Only newly restored, never-selected tabs are deferred. Once selected, keep the
@@ -609,14 +596,7 @@ final class WorkspaceSession {
                 cancelOriginalComparison(request.id)
             }
             // Check each mutation, so a round trip to another tab cannot revive the request.
-            activeAssistReview?.invalidateIfTargetChanged(in: tabs)
-            if let latestAppliedAssist, !tabs.tabs.contains(where: { $0.id == latestAppliedAssist.documentID }) {
-                self.latestAppliedAssist = nil
-            }
-            if let appliedAssistReview,
-               tabs.selectedID != appliedAssistReview.receipt.documentID || tabs.isComposing {
-                self.appliedAssistReview = nil
-            }
+            writingExtension?.tabsChanged(tabs)
             // Covers all tab mutation paths, including native commits and confirmed discard.
             for id in markdownReadingPositions.keys {
                 if !tabs.tabs.contains(where: { $0.id == id }) {
@@ -974,18 +954,7 @@ final class WorkspaceSession {
     // A closed sheet cannot free the read slot while a descriptor or parser is still in use.
     private var isLoadingWorkspaceBook = false
     private(set) var appearanceSettingsRequest: AppearanceSettingsRequest?
-    private(set) var coreAIManagementRequest: CoreAIManagementRequest?
     private var confirmedBookInput: BookExportInput?
-    private(set) var assistReviewSample: AssistReviewSample?
-
-    struct AppliedAssistReview: Identifiable {
-        let id = UUID()
-        let receipt: AssistNativeReview.Receipt
-    }
-
-    // One confirmed receipt for this window. Not a replay token, journal, or saved baseline.
-    private var latestAppliedAssist: AssistNativeReview.Receipt?
-    private(set) var appliedAssistReview: AppliedAssistReview?
     // Window-local presentation, independent of the selected document and its recovery state.
     private(set) var openDocumentsExpanded: Bool
     func setOpenDocumentsExpanded(_ expanded: Bool) {
@@ -1279,16 +1248,13 @@ final class WorkspaceSession {
     }
     private var isWritingCopy = false
     var exitNotice: String?
-    var assistSystemNotice: String?
     var showsRecovery = false
     private(set) var isDiscarding = false
     let recovery: RecoveryCheckpointQueue?
     let recoveryUnavailable: Bool
     let savedVersionHistoryStore: SavedVersionHistoryStore?
-    weak var localAssistController: WorkspaceAssistController?
-    let assistSystemCoordinator: AssistGenerationCoordinator?
+    private(set) var writingExtension: (any WorkspaceWritingExtension)?
     let isDirectRelease: Bool
-    private let coreAIManagementAccess: CoreAIModelManagement.Access?
     private let bookCompositionStore: BookCompositionStore?
     private let appearanceStore: AppearancePreferenceStore?
     private let recentWorkspaceStore: RecentWorkspaceStore?
@@ -1297,8 +1263,7 @@ final class WorkspaceSession {
     init(source: String, recovery: RecoveryCheckpointQueue? = nil, recoveryUnavailable: Bool = false,
          bookCompositionStore: BookCompositionStore? = nil, appearanceStore: AppearancePreferenceStore? = nil,
          recentWorkspaceStore: RecentWorkspaceStore? = nil,
-         assistSystemCoordinator: AssistGenerationCoordinator? = nil,
-         coreAIManagementAccess: CoreAIModelManagement.Access? = nil,
+         extensionConfiguration: WorkspaceExtensionConfiguration? = WorkspaceExtensionComposition.development,
          savedVersionHistoryStore: SavedVersionHistoryStore? = nil,
          isDirectRelease: Bool = false,
          onMenuLanguageChange: @escaping @MainActor () -> Void = {}) {
@@ -1307,8 +1272,6 @@ final class WorkspaceSession {
         self.recoveryUnavailable = recoveryUnavailable
         self.savedVersionHistoryStore = savedVersionHistoryStore
         self.isDirectRelease = isDirectRelease
-        self.assistSystemCoordinator = isDirectRelease ? nil : assistSystemCoordinator
-        self.coreAIManagementAccess = isDirectRelease ? nil : coreAIManagementAccess
         self.bookCompositionStore = bookCompositionStore
         self.appearanceStore = appearanceStore
         openDocumentsExpanded = appearanceStore?.openDocumentsExpanded ?? true
@@ -1317,6 +1280,7 @@ final class WorkspaceSession {
         recentWorkspace = recentWorkspaceStore?.load()
         self.onMenuLanguageChange = onMenuLanguageChange
         hiddenSidePanes = appearanceStore?.loadHiddenSidePanes() ?? []
+        if !isDirectRelease { writingExtension = extensionConfiguration?.makeExtension(self) }
     }
 
     var comparisonRequestID: UUID? { comparisonRequest?.id }
@@ -1348,8 +1312,8 @@ final class WorkspaceSession {
             pendingSavedHistoryRestore != nil ||
             (!ignoringMarkdownPreview && markdownPreview != nil) || bookPreviewRequest != nil ||
             workspaceBookRequest != nil || isLoadingWorkspaceBook ||
-            assistReviewSample != nil || appliedAssistReview != nil || lineJumpRequest != nil || headingJumpRequest != nil || sourceSearchRequest != nil || okfRequest != nil || appearanceSettingsRequest != nil ||
-            coreAIManagementRequest != nil || showsRecovery || isDiscarding || pendingSourceReplacement != nil
+            writingExtension?.hasPresentedSheet == true || lineJumpRequest != nil || headingJumpRequest != nil || sourceSearchRequest != nil || okfRequest != nil || appearanceSettingsRequest != nil ||
+            showsRecovery || isDiscarding || pendingSourceReplacement != nil
     }
     var canAddTab: Bool { canChangeTab && tabs.canCreateTab }
 
@@ -1368,7 +1332,7 @@ final class WorkspaceSession {
     }
 
     var canCycleTabs: Bool { tabs.tabs.count > 1 && tabs.selectedID != nil && canChangeTab }
-    var canRequestTabClose: Bool { !hasUnconfirmedAssistEdit && tabs.selectedID != nil && canChangeTab }
+    var canRequestTabClose: Bool { !hasUnconfirmedReviewedEdit && tabs.selectedID != nil && canChangeTab }
 
     func requestTabClose(_ target: UUID? = nil) {
         guard let window, window.isVisible, window.isKeyWindow, let id = prepareTabClose(target) else { return }
@@ -1423,7 +1387,7 @@ final class WorkspaceSession {
 
     func canSaveFromTabClose(_ id: UUID) -> Bool {
         guard let request = pendingDiscard, request.id == id, supportsEditableOriginals,
-              !hasExclusiveOperation, !hasUnconfirmedAssistEdit, !hasNativeMarkedText,
+              !hasExclusiveOperation, !hasUnconfirmedReviewedEdit, !hasNativeMarkedText,
               let tab = tabs.selectedTab, !tab.isReadOnly, tabs.draftForDiscard(request.ticket) != nil else { return false }
         return documentSaveRoute(for: tab) != nil
     }
@@ -1465,11 +1429,11 @@ final class WorkspaceSession {
     // A batch must cover every dirty tab. Ask for a new destination when no
     // original grant is attached, but never skip or retry an unverified replacement.
     var exitSaveTargets: [ExitSaveTarget]? {
-        guard supportsEditableOriginals, !isBusy, !hasUnconfirmedAssistEdit,
+        guard supportsEditableOriginals, !isBusy, !hasUnconfirmedReviewedEdit,
               !tabs.isComposing, !hasNativeMarkedText else { return nil }
         let dirtyTabs = tabs.tabs.filter(\.isDirty)
         guard dirtyTabs.allSatisfy({ tab in
-            assistCommit?.documentID != tab.id && documentSaveRoute(for: tab) != nil
+            reviewedEditCommit?.documentID != tab.id && documentSaveRoute(for: tab) != nil
         }) else { return nil }
         return dirtyTabs.map { ExitSaveTarget(id: $0.id, revision: $0.document.revision) }
     }
@@ -1591,36 +1555,13 @@ final class WorkspaceSession {
         !isDiscarding && !hasFolderCatalogOperation && !hasQuickOpenOperation && saveCopyRequest == nil && exportRequest == nil && comparisonRequest == nil &&
             readingComparison == nil && comparisonReport == nil && markdownPreview == nil && bookPreviewRequest == nil &&
             workspaceBookRequest == nil && !isLoadingWorkspaceBook &&
-            assistReviewSample == nil && appliedAssistReview == nil && lineJumpRequest == nil && headingJumpRequest == nil &&
-             sourceSearchRequest == nil && appearanceSettingsRequest == nil &&
-            coreAIManagementRequest == nil
+            writingExtension?.hasPresentedSheet != true && lineJumpRequest == nil && headingJumpRequest == nil &&
+             sourceSearchRequest == nil && appearanceSettingsRequest == nil
     }
     var canStartPresentationAction: Bool {
         !isBusy && window?.attachedSheet == nil && !tabs.isComposing && !hasNativeMarkedText
     }
     var canPreviewMarkdown: Bool { canStartPresentationAction && tabs.selectedTab != nil }
-    var canOpenAssistReviewSample: Bool { canStartPresentationAction }
-    var canShowAppliedAssistReview: Bool {
-        guard let latestAppliedAssist, window != nil, !hasUnconfirmedAssistEdit else { return false }
-        return latestAppliedAssist.documentID == tabs.selectedID && canStartPresentationAction
-    }
-
-    func recordAppliedAssist(_ receipt: AssistNativeReview.Receipt) {
-        guard receipt.origin == .workspace, receipt.confirmation == .nativeCallback,
-              window != nil, let document = tabs.selectedTab?.document,
-              receipt.documentID == document.id, receipt.appliedRevision == document.revision else { return }
-        latestAppliedAssist = receipt
-    }
-
-    func requestAppliedAssistReview() {
-        guard canShowAppliedAssistReview, let latestAppliedAssist else { return }
-        appliedAssistReview = AppliedAssistReview(receipt: latestAppliedAssist)
-    }
-
-    func dismissAppliedAssistReview(_ id: UUID) {
-        guard appliedAssistReview?.id == id else { return }
-        appliedAssistReview = nil
-    }
     var canExport: Bool {
         canOutputSelectedSource && !isBusy && !tabs.isComposing && !hasNativeMarkedText && window?.attachedSheet == nil
     }
@@ -1748,16 +1689,6 @@ final class WorkspaceSession {
                                                  "りんくさきのふぁいるをひらけませんでした。")
             }
         }
-    }
-
-    func requestAssistReviewSample() {
-        guard canOpenAssistReviewSample else { return }
-        assistReviewSample = AssistReviewSample()
-    }
-
-    func dismissAssistReviewSample(_ id: UUID) {
-        guard assistReviewSample?.id == id else { return }
-        assistReviewSample = nil
     }
 
     enum WorkspaceDisplayMode: Int, CaseIterable {
@@ -1924,39 +1855,10 @@ final class WorkspaceSession {
     var canSetAppearance: Bool { window != nil && canStartPresentationAction }
     var canRequestAppearanceSettings: Bool { appearanceStore != nil && canSetAppearance }
 
-    struct CoreAIManagementRequest: Identifiable {
-        let id = UUID()
-        let management: CoreAIModelManagement
-        let language: WorkspaceMenuLanguage
-    }
-
-    func modelManagementForSettings(_ id: UUID) -> CoreAIModelManagement? {
-        guard appearanceSettingsRequest?.id == id, let coreAIManagementAccess,
-              recovery != nil, !recoveryUnavailable, assistSystemCoordinator?.hasCoreAI == true else { return nil }
-        return CoreAIModelManagement(access: coreAIManagementAccess)
-    }
-
-    var canRequestCoreAIManagement: Bool {
-        coreAIManagementAccess != nil && recovery != nil && !recoveryUnavailable &&
-            assistSystemCoordinator?.hasCoreAI == true && canSetAppearance
-    }
-
-    func requestCoreAIManagement() {
-        guard canRequestCoreAIManagement, let coreAIManagementAccess else { return }
-        coreAIManagementRequest = .init(management: CoreAIModelManagement(access: coreAIManagementAccess),
-                                        language: savedMenuLanguage)
-    }
-
-    func dismissCoreAIManagement(_ id: UUID) {
-        guard let request = coreAIManagementRequest, request.id == id else { return }
-        request.management.invalidate()
-        coreAIManagementRequest = nil
-    }
-
     func requestAppearanceSettings(opensAssist: Bool = false) {
         guard canRequestAppearanceSettings, let appearanceStore else { return }
         appearanceSettingsRequest = AppearanceSettingsRequest(
-            opensAssistSettings: opensAssist && !isDirectRelease, initialChoice: appearance, initialReaderTextSize: readerTextSizeDefault,
+            opensAssistSettings: opensAssist && writingExtension != nil, initialChoice: appearance, initialReaderTextSize: readerTextSizeDefault,
             initialHiddenSidePanes: appearanceStore.loadHiddenSidePanes(),
             initialMenuLanguage: appearanceStore.loadMenuLanguage()
         )
@@ -2000,7 +1902,7 @@ final class WorkspaceSession {
             if writing.allowExternalFiles != writingOptions.allowExternalFiles || writing.allowHTTPSImages != writingOptions.allowHTTPSImages {
                 manuscriptImages.reset()
             }
-            localAssistController?.stopIfDisabled(by: writing)
+            writingExtension?.preferencesWillChange(to: writing)
             writingOptions = writing
             appearanceStore.saveWritingOptions(writing)
         }
@@ -2089,7 +1991,7 @@ final class WorkspaceSession {
     }
 
     var canPreviewWorkspaceBook: Bool {
-        canStartPresentationAction && window != nil && sidebarRootAccess != nil && !hasUnconfirmedAssistEdit &&
+        canStartPresentationAction && window != nil && sidebarRootAccess != nil && !hasUnconfirmedReviewedEdit &&
             workspaceDocumentsPresentationID.map(isCurrentDocumentsPresentation) == true &&
             sidebarFolderCatalog.map { !sidebarMutationNeedsRefresh.contains($0.id) } == true &&
             sidebarFolderTrail.first.map {
@@ -2649,7 +2551,7 @@ final class WorkspaceSession {
 
     func moveHeadingSection(_ id: UUID, headingID: Int, up: Bool) -> Bool {
         guard let request = headingJumpRequest, request.id == id, matchesSourceNavigation(request),
-              !sourceSearchHasMarkedText, !hasUnconfirmedAssistEdit, pendingSourceReplacement == nil,
+              !sourceSearchHasMarkedText, !hasUnconfirmedReviewedEdit, pendingSourceReplacement == nil,
               let tab = tabs.selectedTab, !tab.isReadOnly,
               sourceHeadings.contains(where: { $0.id == headingID && (up ? $0.canMoveUp : $0.canMoveDown) }) else { return false }
         let source = tab.document.source
@@ -2844,7 +2746,7 @@ final class WorkspaceSession {
 
     var canReplaceSourceSearchMatch: Bool {
         guard let request = sourceSearchRequest, let tab = tabs.selectedTab else { return false }
-        return !tab.isReadOnly && !hasUnconfirmedAssistEdit && matchesSourceNavigation(request)
+        return !tab.isReadOnly && !hasUnconfirmedReviewedEdit && matchesSourceNavigation(request)
     }
 
     func requestSourceReplacement(_ id: UUID, reportID: UUID, matchID: Int, text: String,
@@ -2934,7 +2836,7 @@ final class WorkspaceSession {
         func targetIsCurrent() -> Bool {
             self.window === window && editor.window === window && window.isVisible && window.isKeyWindow
                 && window.attachedSheet == nil && sourceSearchRequest == nil && canEditSource
-                && !hasUnconfirmedAssistEdit && matchesSourceNavigation(pending.request)
+                && !hasUnconfirmedReviewedEdit && matchesSourceNavigation(pending.request)
                 && tabs.selectedTab?.isReadOnly == false && !editor.hasMarkedText()
         }
         // Focus can synchronously notify observers. Keep the request live until it returns so
@@ -2988,7 +2890,7 @@ final class WorkspaceSession {
     }
 
     var canCompareTabs: Bool {
-        tabs.tabs.count >= 2 && tabs.selectedID != nil && !hasUnconfirmedAssistEdit && canStartPresentationAction
+        tabs.tabs.count >= 2 && tabs.selectedID != nil && !hasUnconfirmedReviewedEdit && canStartPresentationAction
     }
 
     func tabDisplayTitle(for tab: ScratchTabs.Tab, in language: WorkspaceMenuLanguage) -> String {
@@ -3029,7 +2931,7 @@ final class WorkspaceSession {
     }
 
     private func matchesTabComparison(_ pair: TabComparisonPair) -> Bool {
-        !tabs.isComposing && !hasUnconfirmedAssistEdit && tabs.selectedID == pair.beforeID &&
+        !tabs.isComposing && !hasUnconfirmedReviewedEdit && tabs.selectedID == pair.beforeID &&
             tabs.selectedTab?.document.revision == pair.beforeRevision &&
             tabs.tabs.first(where: { $0.id == pair.afterID })?.document.revision == pair.afterRevision
     }
@@ -3216,7 +3118,7 @@ final class WorkspaceSession {
 
     func checkpointAutomaticBackup() async {
         guard writingOptions.automaticBackups, !Task.isCancelled, !isBusy, !tabs.isComposing,
-              !hasNativeMarkedText, !hasUnconfirmedAssistEdit, let store = savedVersionHistoryStore?.automaticArchive,
+              !hasNativeMarkedText, !hasUnconfirmedReviewedEdit, let store = savedVersionHistoryStore?.automaticArchive,
               let tab = tabs.selectedTab, tab.isDirty, !tab.isReadOnly,
               let association = selectedOriginalAccess[tab.id], let version = tab.originalSaveBaseline?.version,
               unverifiedOriginalSaves[tab.id] == nil, backedUpRevisions[tab.id] != tab.document.revision,
@@ -3275,7 +3177,7 @@ final class WorkspaceSession {
     func canRestoreSavedHistory(_ entryID: UUID, for panelID: UUID) -> Bool {
         guard let review = reviewedSavedHistoryRestore, review.panel.id == panelID, review.entry.id == entryID,
               savedHistoryPanel?.id == panelID, activeSavedHistoryOperationID == nil, pendingSavedHistoryRestore == nil,
-              window?.isVisible == true, canEditSource, !hasUnconfirmedAssistEdit,
+              window?.isVisible == true, canEditSource, !hasUnconfirmedReviewedEdit,
               matchesSavedHistoryPanel(review.panel) else { return false }
         return true
     }
@@ -3295,7 +3197,7 @@ final class WorkspaceSession {
               let window, editor.window === window, window.isVisible, window.isKeyWindow, window.attachedSheet == nil else { return }
         func targetIsCurrent() -> Bool {
             self.window === window && editor.window === window && window.isVisible && window.isKeyWindow
-                && window.attachedSheet == nil && savedHistoryPanel == nil && canEditSource && !hasUnconfirmedAssistEdit
+                && window.attachedSheet == nil && savedHistoryPanel == nil && canEditSource && !hasUnconfirmedReviewedEdit
                 && matchesSavedHistoryPanel(restore.panel) && !editor.hasMarkedText()
         }
         // Preserve the reservation while focus moves; a re-entrant observer may retire it.
@@ -3618,7 +3520,7 @@ final class WorkspaceSession {
         quickOpenRequest != nil || quickOpenSelection != nil || activeQuickOpenID != nil || !runningWorkspaceSourceSearches.isEmpty
     }
     var canRequestQuickOpen: Bool {
-        canRequestFolderCatalog && !hasUnconfirmedAssistEdit && sidebarRootAccess != nil && !sidebarFolderTrail.isEmpty &&
+        canRequestFolderCatalog && !hasUnconfirmedReviewedEdit && sidebarRootAccess != nil && !sidebarFolderTrail.isEmpty &&
             workspaceDocumentsPresentationID.map(isCurrentDocumentsPresentation) == true
     }
     var quickOpenHasMarkedText: Bool {
@@ -3644,7 +3546,7 @@ final class WorkspaceSession {
     private func currentQuickOpenRoot(for request: QuickOpenRequest) -> (SelectedOpenAccess, SelectedFolderCatalog)? {
         guard let access = sidebarRootAccess, let root = sidebarFolderTrail.first,
               root.id == request.rootReportID, isCurrentDocumentsPresentation(request.presentationID),
-              folderInputIsCommitted, !hasUnconfirmedAssistEdit else { return nil }
+              folderInputIsCommitted, !hasUnconfirmedReviewedEdit else { return nil }
         return (access, root.catalog)
     }
 
@@ -3873,7 +3775,7 @@ final class WorkspaceSession {
 
     var remembersWorkspace: Bool { recentWorkspaceStore != nil }
     var canRequestRecentWorkspace: Bool {
-        recentWorkspace != nil && canRequestFolderCatalog && !hasUnconfirmedAssistEdit
+        recentWorkspace != nil && canRequestFolderCatalog && !hasUnconfirmedReviewedEdit
     }
 
     func requestRecentWorkspace() {
@@ -3954,7 +3856,7 @@ final class WorkspaceSession {
         var legacyReadFailed = false
         for (index, tab) in saved.tabs.enumerated() where !openedFingerprints.contains(tab.fingerprint) {
             try Task.checkCancellation()
-            guard window === owner, folderInputIsCommitted, !hasUnconfirmedAssistEdit,
+            guard window === owner, folderInputIsCommitted, !hasUnconfirmedReviewedEdit,
                   folderCatalogPresentation(for: requestID) != nil else {
                 throw CancellationError()
             }
@@ -3978,7 +3880,7 @@ final class WorkspaceSession {
             }
         }
         try Task.checkCancellation()
-        guard window === owner, owner.attachedSheet == nil, folderInputIsCommitted, !hasUnconfirmedAssistEdit,
+        guard window === owner, owner.attachedSheet == nil, folderInputIsCommitted, !hasUnconfirmedReviewedEdit,
               folderCatalogPresentation(for: requestID) != nil else { throw CancellationError() }
         // Appending selects the new tab in ScratchTabs. Publish once, so these temporary
         // selections do not create editors or move focus before the final selection.
@@ -5213,7 +5115,7 @@ final class WorkspaceSession {
         // The writer and recovery cleanup both suspend. A receipt for an older
         // revision cannot authorize closing, even if that revision was saved.
         let mayClose = !cleanupFailed && !Task.isCancelled && window?.attachedSheet == nil &&
-            !hasUnconfirmedAssistEdit && !tabs.isComposing && !hasNativeMarkedText &&
+            !hasUnconfirmedReviewedEdit && !tabs.isComposing && !hasNativeMarkedText &&
             tabs.selectedID == tab.id && tab.document.revision == savedRevision && !tab.isDirty
         let notice: String
         switch followUp {
@@ -5570,29 +5472,29 @@ final class WorkspaceSession {
                                           language: savedMenuLanguage)
     }
 
-    private func canReadAssistRescueSource(_ commit: AssistCommit) -> Bool {
+    private func canReadEditRescueSource(_ commit: ReviewedEditCommit) -> Bool {
         !commit.isApplying && tabs.tabs.contains(where: { $0.id == commit.documentID }) &&
             !tabs.isComposing && !hasNativeMarkedText && !commit.editor.hasMarkedText()
     }
 
     /// A successful copy is evidence of publication, not permission to close or proof of the current file contents.
-    func currentAssistRescueReceiptID() -> UUID? {
-        guard !isBusy, window?.attachedSheet == nil, let commit = assistCommit,
-              let receipt = commit.rescueReceipt, canReadAssistRescueSource(commit),
+    func currentEditRescueReceiptID() -> UUID? {
+        guard !isBusy, window?.attachedSheet == nil, let commit = reviewedEditCommit,
+              let receipt = commit.rescueReceipt, canReadEditRescueSource(commit),
               SourceEquality.matches(commit.editor.string, receipt.source) else { return nil }
         return receipt.id
     }
 
     @discardableResult
-    func completeAssistRescueCloseConfirmation(_ receiptID: UUID, approved: Bool) -> Bool {
-        approved && closeAfterAssistRescue(receiptID)
+    func completeEditRescueCloseConfirmation(_ receiptID: UUID, approved: Bool) -> Bool {
+        approved && closeAfterEditRescue(receiptID)
     }
 
     /// Call only after the user confirms closing the tab for this particular rescue copy.
     /// This closes the divergent editing surface, rather than unlocking it for normal editing.
     @discardableResult
-    func closeAfterAssistRescue(_ receiptID: UUID) -> Bool {
-        guard currentAssistRescueReceiptID() == receiptID, let commit = assistCommit,
+    func closeAfterEditRescue(_ receiptID: UUID) -> Bool {
+        guard currentEditRescueReceiptID() == receiptID, let commit = reviewedEditCommit,
               let receipt = commit.rescueReceipt else {
             exitNotice = "救出後に原稿の状態が変わったため、タブは閉じていません。"
             return false
@@ -5605,19 +5507,19 @@ final class WorkspaceSession {
         }
         // On the main actor with no suspension: keep the checkpoint and consume the lock only on close.
         guard tabs.closeAfterRescue(commit.documentID) else { return false }
-        assistCommit = nil
+        reviewedEditCommit = nil
         exitNotice = nil
         return true
     }
 
     /// A deliberate rescue saves the retained editor, not an unverified model revision.
-    func requestAssistRescueCopy() {
+    func requestEditRescueCopy() {
         guard !isBusy, window?.attachedSheet == nil,
-              let commit = assistCommit, canReadAssistRescueSource(commit) else { return }
+              let commit = reviewedEditCommit, canReadEditRescueSource(commit) else { return }
         exitNotice = nil
         fileNotice = nil
         // A separate BOM preserves a leading U+FEFF as part of the rescued body.
-        saveCopyRequest = SaveCopyRequest(documentID: commit.documentID, basis: .assistRescue(commitID: commit.id),
+        saveCopyRequest = SaveCopyRequest(documentID: commit.documentID, basis: .editRescue(commitID: commit.id),
                                           source: commit.editor.string, encoding: .utf8BOM, language: .japanese)
     }
 
@@ -5647,10 +5549,10 @@ final class WorkspaceSession {
                 if tabs.tabs.contains(where: { $0.id == request.documentID }) {
                     copyWrittenRevisions[request.documentID] = revision
                 }
-            case .assistRescue(let commitID):
+            case .editRescue(let commitID):
                 // Writing suspends; do not attach proof of this copy to a different adoption.
-                if assistCommit?.id == commitID {
-                    assistCommit?.rescueReceipt = AssistRescueReceipt(id: request.id, source: request.source)
+                if reviewedEditCommit?.id == commitID {
+                    reviewedEditCommit?.rescueReceipt = EditRescueReceipt(id: request.id, source: request.source)
                 }
                 fileNotice = "救出用のコピーを保存しました。元の原稿と復旧記録は変更していません。"
             }
@@ -5674,8 +5576,8 @@ final class WorkspaceSession {
 
     private func validateSaveCopySource(_ request: SaveCopyRequest) -> Bool {
         switch request.basis {
-        case .assistRescue(let commitID):
-            guard let commit = assistCommit, commit.id == commitID, canReadAssistRescueSource(commit),
+        case .editRescue(let commitID):
+            guard let commit = reviewedEditCommit, commit.id == commitID, canReadEditRescueSource(commit),
                   SourceEquality.matches(commit.editor.string, request.source) else {
                 fileNotice = "救出する本文の状態が変わったため、保存していません。もう一度お試しください。"
                 return false
@@ -5687,11 +5589,11 @@ final class WorkspaceSession {
     }
 
     private func validateDocumentCopy(_ request: SaveCopyRequest, revision: UInt64) -> Bool {
-        guard assistCommit?.documentID != request.documentID else {
+        guard reviewedEditCommit?.documentID != request.documentID else {
             fileNotice = request.language.title(
-                "候補を反映した本文をまだ確認できないため、コピーを保存していません。",
-                "No copy was saved because the text after applying the suggestion is not yet confirmed.",
-                "ていあんをはんえいしたほんぶんをまだかくにんできないため、こぴーはほぞんしていません。"
+                "編集後の本文をまだ確認できないため、コピーを保存していません。",
+                "No copy was saved because the edited text could not yet be verified.",
+                "へんしゅうごのほんぶんをまだかくにんできないため、こぴーはほぞんしていません。"
             )
             return false
         }
@@ -6088,10 +5990,10 @@ final class WorkspaceSession {
     private func validateExportSource(_ request: ExportRequest) -> Bool {
         let language = request.language
         let name = request.format.name
-        if let commit = assistCommit, request.input.includesDocument(commit.documentID) {
-            fileNotice = language.title("候補を反映した本文をまだ確認できないため、\(name)を書き出していません。",
-                                        "\(name) was not exported because the applied suggestion could not yet be verified.",
-                                        "こうほをはんえいしたほんぶんをまだかくにんできないため、\(name)をかきだしていません。")
+        if let commit = reviewedEditCommit, request.input.includesDocument(commit.documentID) {
+            fileNotice = language.title("編集後の本文をまだ確認できないため、\(name)を書き出していません。",
+                                        "\(name) was not exported because the edited text could not yet be verified.",
+                                        "へんしゅうごのほんぶんをまだかくにんできないため、\(name)をかきだしていません。")
             return false
         }
         guard !tabs.isComposing, !hasNativeMarkedText else {
@@ -6230,7 +6132,7 @@ final class WorkspaceSession {
             recovery?.enqueue(draft)
         }
         // Undo can restore bytes already present in the model, without creating a revision.
-        resolveAssistCommitIfMatching(source: source, documentID: id)
+        resolveReviewedEditCommitIfMatching(source: source, documentID: id)
     }
 
     enum RecoveryStatus {
@@ -6338,7 +6240,7 @@ final class WorkspaceSession {
         defer { pendingDiscard = nil }
         guard discard else { return nil }
         let ticket = request.ticket
-        guard !hasUnconfirmedAssistEdit, !hasExclusiveOperation, !hasNativeMarkedText,
+        guard !hasUnconfirmedReviewedEdit, !hasExclusiveOperation, !hasNativeMarkedText,
               let draft = tabs.draftForDiscard(ticket) else {
             exitNotice = "原稿の状態が変わったため、閉じませんでした。操作をやり直してください。"
             return nil
@@ -6352,7 +6254,7 @@ final class WorkspaceSession {
     }
 
     func reserveExitDiscard() -> [RecoveryDraft]? {
-        guard !hasUnconfirmedAssistEdit, !isBusy, !tabs.isComposing, !hasNativeMarkedText else { return nil }
+        guard !hasUnconfirmedReviewedEdit, !isBusy, !tabs.isComposing, !hasNativeMarkedText else { return nil }
         isDiscarding = true
         return tabs.recoveryDrafts
     }
@@ -6367,7 +6269,7 @@ final class WorkspaceSession {
     }
 
     private func finishDiscard(_ confirmed: [RecoveryDraft], then accept: () -> Bool) async -> Bool {
-        if let notice = assistCloseNotice {
+        if let notice = unconfirmedEditCloseNotice {
             exitNotice = notice
             return false
         }
@@ -6378,11 +6280,11 @@ final class WorkspaceSession {
             exitNotice = "復旧記録を整理できなかったため、原稿は閉じていません。もう一度お試しください。"
             return false
         }
-        guard !hasUnconfirmedAssistEdit, accept() else {
+        guard !hasUnconfirmedReviewedEdit, accept() else {
             // If the authorization no longer applies, re-stage any still-open drafts whose
             // older checkpoint may have just been removed. Never discard the new in-memory text.
             for draft in tabs.recoveryDrafts { recovery?.enqueue(draft) }
-            exitNotice = assistCloseNotice ?? "原稿の状態が変わったため、閉じませんでした。操作をやり直してください。"
+            exitNotice = unconfirmedEditCloseNotice ?? "原稿の状態が変わったため、閉じませんでした。操作をやり直してください。"
             return false
         }
         return true
@@ -6397,7 +6299,7 @@ final class WorkspaceSession {
     }
 
     var canDecorateSelectedMarkdown: Bool {
-        guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit,
+        guard canChangeTab, canEditSource, !hasUnconfirmedReviewedEdit,
               let window, window.isVisible, window.isKeyWindow,
               let tab = tabs.selectedTab, !tab.isReadOnly else { return false }
         return TextKitEditor.hasReviewedSelection(in: window, documentID: tab.id)
@@ -6426,14 +6328,14 @@ final class WorkspaceSession {
                                            stillCurrent: {
             // Do not recapture here: TextKit calls this while its edit transaction is active.
             self.window === window && window.isVisible && window.isKeyWindow && self.canChangeTab && self.canEditSource
-                && !self.hasUnconfirmedAssistEdit && self.tabs.selectedID == tab.id
+                && !self.hasUnconfirmedReviewedEdit && self.tabs.selectedID == tab.id
                 && self.tabs.selectedTab?.document.revision == tab.document.revision
                 && self.tabs.selectedTab?.isReadOnly == false
         })
     }
 
     var canContinueMarkdownList: Bool {
-        guard canChangeTab, canEditSource, !hasUnconfirmedAssistEdit,
+        guard canChangeTab, canEditSource, !hasUnconfirmedReviewedEdit,
               let window, window.isVisible, window.isKeyWindow,
               let tab = tabs.selectedTab, !tab.isReadOnly else { return false }
         return TextKitEditor.hasExplicitEditCaret(in: window, documentID: tab.id)
@@ -6458,7 +6360,7 @@ final class WorkspaceSession {
                                             onLimitExceeded: { self.reportNativeEditLimit($0, for: tab.id) },
                                             stillCurrent: {
             self.window === window && window.isVisible && window.isKeyWindow && self.canChangeTab && self.canEditSource
-                && !self.hasUnconfirmedAssistEdit && self.tabs.selectedID == tab.id
+                && !self.hasUnconfirmedReviewedEdit && self.tabs.selectedID == tab.id
                 && self.tabs.selectedTab?.document.revision == tab.document.revision
                 && self.tabs.selectedTab?.isReadOnly == false
         })
@@ -6483,7 +6385,7 @@ final class WorkspaceSession {
                                             onLimitExceeded: { self.reportNativeEditLimit($0, for: tab.id) },
                                             stillCurrent: {
             self.window === window && window.isVisible && window.isKeyWindow && self.canChangeTab && self.canEditSource
-                && !self.hasUnconfirmedAssistEdit && self.tabs.selectedID == tab.id
+                && !self.hasUnconfirmedReviewedEdit && self.tabs.selectedID == tab.id
                 && self.tabs.selectedTab?.document.revision == tab.document.revision
                 && self.tabs.selectedTab?.isReadOnly == false
         })
@@ -6493,7 +6395,7 @@ final class WorkspaceSession {
         guard supportsEditableOriginals, canOpenImagePreview, canEditSource,
               let window, window.isVisible, window.isKeyWindow,
               let editor = window.firstResponder as? NSTextView, editor.isEditable, !editor.isFieldEditor,
-              editor.selectedRanges.count == 1, !hasUnconfirmedAssistEdit,
+              editor.selectedRanges.count == 1, !hasUnconfirmedReviewedEdit,
               let tab = tabs.selectedTab, !tab.isReadOnly, tab.originalSaveBaseline != nil,
               unverifiedOriginalSaves[tab.id] == nil, let association = selectedOriginalAccess[tab.id] else { return false }
         return ["md", "markdown"].contains(association.url.pathExtension.lowercased())
@@ -6516,7 +6418,7 @@ final class WorkspaceSession {
         guard window === owner, target.edit.editor.window === owner, target.edit.editor.isEditable,
               !tabs.isComposing, target.edit.editor.selectedRanges.count == 1,
               target.edit.editor.selectedRange() == target.edit.range, !target.edit.editor.hasMarkedText(),
-              canEditSource, !hasUnconfirmedAssistEdit,
+              canEditSource, !hasUnconfirmedReviewedEdit,
               let tab = tabs.selectedTab, tab.id == target.documentID,
               tab.document.revision == target.revision, !tab.isReadOnly, tab.originalSaveBaseline != nil,
               unverifiedOriginalSaves[tab.id] == nil, let association = target.association,
@@ -6694,7 +6596,7 @@ final class WorkspaceSession {
             cancelFolderCatalog(pending.id)
             if activeFolderReadID == pending.id { activeFolderReadID = nil }
         }
-        guard window != nil, canChangeTab, !hasUnconfirmedAssistEdit else {
+        guard window != nil, canChangeTab, !hasUnconfirmedReviewedEdit else {
             noticeBlockedSystemDocumentOpen()
             return false
         }
@@ -6722,7 +6624,7 @@ final class WorkspaceSession {
         }
         func stillCurrent() -> Bool {
             guard !Task.isCancelled, pendingSystemDocuments?.id == id, window === owner else { return false }
-            guard owner.attachedSheet == nil, folderInputIsCommitted, !hasUnconfirmedAssistEdit else {
+            guard owner.attachedSheet == nil, folderInputIsCommitted, !hasUnconfirmedReviewedEdit else {
                 noticeBlockedSystemDocumentOpen()
                 return false
             }

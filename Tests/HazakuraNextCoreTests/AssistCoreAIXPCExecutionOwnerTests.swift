@@ -1,5 +1,6 @@
 import Foundation
 @testable import HazakuraNextCore
+@testable import HazakuraNextAssist
 import Testing
 
 struct AssistCoreAIXPCExecutionOwnerTests {
