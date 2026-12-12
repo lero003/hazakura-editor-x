@@ -200,7 +200,8 @@ struct SelectedTextCopyWriterTests {
         }
     }
 
-    @Test(arguments: ["deny:delete", "deny:delete_child", "allow,file_inherit:read"])
+    @Test(arguments: ["deny:delete", "deny:delete_child", "allow,file_inherit:read", "allow,directory_inherit:read",
+                      "allow:read,write", "allow:delete_child", "allow:writesecurity", "allow:append"])
     func onlyAcceptsParentACLThatCannotGrantAccessOrPreventStageCleanup(_ rule: String) async throws {
         try await withFixture { folder in
             // The Darwin well-known UUID and group ID for everyone are account-independent.

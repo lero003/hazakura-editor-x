@@ -379,20 +379,26 @@ public enum SelectedTextCopyWriter {
             }
             var kind = ACL_UNDEFINED_TAG
             var flags: acl_flagset_t?
-            var permissions: acl_permset_t?
-            // Retain harmless denies (e.g. macOS's deny-delete on the parent itself).
-            // Reject grants or denies that could be inherited by a stage or bar cleanup.
-            guard let entry, acl_get_tag_type(entry, &kind) == 0, kind == ACL_EXTENDED_DENY,
+            var mask: acl_permset_mask_t = 0
+            guard let entry, acl_get_tag_type(entry, &kind) == 0,
                   acl_get_flagset_np(UnsafeMutableRawPointer(entry), &flags) == 0, let flags,
                   acl_get_flag_np(flags, ACL_ENTRY_FILE_INHERIT) == 0,
                   !createsPrivateDirectory || acl_get_flag_np(flags, ACL_ENTRY_DIRECTORY_INHERIT) == 0,
-                  acl_get_permset(entry, &permissions) == 0, let permissions,
-                  acl_get_perm_np(permissions, ACL_DELETE_CHILD) == 0 else { throw WriteError.accessDenied }
-            if createsPrivateDirectory {
-                var mask: acl_permset_mask_t = 0
-                guard acl_get_permset_mask_np(entry, &mask) == 0, mask & ~knownPermissions == 0 else {
+                  acl_get_permset_mask_np(entry, &mask) == 0 else { throw WriteError.accessDenied }
+            switch kind {
+            case ACL_EXTENDED_DENY:
+                // A deny-delete on the folder itself is common. Cleanup needs delete-child.
+                guard mask & acl_permset_mask_t(ACL_DELETE_CHILD.rawValue) == 0,
+                      !createsPrivateDirectory || mask & ~knownPermissions == 0 else { throw WriteError.accessDenied }
+            case ACL_EXTENDED_ALLOW:
+                // Folder-only listing, traversal and inspection cannot change a
+                // staging entry or grant access to the unpublished contents.
+                let readOnly = acl_permset_mask_t(ACL_LIST_DIRECTORY.rawValue | ACL_SEARCH.rawValue |
+                    ACL_READ_ATTRIBUTES.rawValue | ACL_READ_EXTATTRIBUTES.rawValue | ACL_READ_SECURITY.rawValue)
+                guard acl_get_flag_np(flags, ACL_ENTRY_DIRECTORY_INHERIT) == 0, mask & ~readOnly == 0 else {
                     throw WriteError.accessDenied
                 }
+            default: throw WriteError.accessDenied
             }
             index = ACL_NEXT_ENTRY
         }

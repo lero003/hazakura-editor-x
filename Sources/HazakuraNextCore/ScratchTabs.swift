@@ -27,6 +27,13 @@ public struct ScratchTabs {
         public var id: UUID { document.id }
         public var isReadOnly: Bool { selectedFile != nil }
 
+        /// A separate UTF-8 marker keeps a leading U+FEFF in the body on reopen.
+        /// Only for new files without an explicit encoding choice.
+        package var defaultNewFileEncoding: SelectedTextFile.Encoding {
+            let inherited = originalSaveBaseline?.format.encoding ?? copyOrigin?.format.encoding ?? .utf8
+            return inherited == .utf8 && document.source.unicodeScalars.first?.value == 0xFEFF ? .utf8BOM : inherited
+        }
+
         /// Only the read-only projection, including a comparison snapshot.
         public var selectedFile: SelectedTextFile? {
             guard case let .readOnly(snapshot) = file else { return nil }
@@ -173,13 +180,9 @@ public struct ScratchTabs {
         let priorOriginal = tab.originalSaveBaseline
         guard replacingBinding == (priorOriginal != nil) else { return nil }
         let source = tab.document.source
-        // A body-leading U+FEFF needs a separate marker to survive reopening.
-        let inheritedEncoding = priorOriginal?.format.encoding ?? tab.copyOrigin?.format.encoding ?? .utf8
-        let encoding: SelectedTextFile.Encoding = inheritedEncoding == .utf8 && source.unicodeScalars.first?.value == 0xFEFF
-            ? .utf8BOM : inheritedEncoding
         let restoredSnapshot = tab.restoredFrom.map { RecoveryDraft(id: $0.id, revision: $0.revision, source: source) }
         return FirstSaveAttempt(documentID: id, revision: tab.document.revision, source: source,
-                                encoding: encoding, draft: tab.recoveryDraft, restoredSnapshot: restoredSnapshot,
+                                encoding: tab.defaultNewFileEncoding, draft: tab.recoveryDraft, restoredSnapshot: restoredSnapshot,
                                 priorOriginal: priorOriginal, recoveryID: recoveryID)
     }
 

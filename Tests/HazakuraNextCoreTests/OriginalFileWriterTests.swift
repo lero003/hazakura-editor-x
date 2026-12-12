@@ -176,6 +176,53 @@ struct OriginalFileWriterTests {
         }
     }
 
+    enum TimestampChange: CaseIterable { case timestampOnly, sameSizeEdit, replacement }
+
+    @Test(arguments: TimestampChange.allCases)
+    func newerModificationTimeRequiresTheSameObjectAndExactBytes(_ change: TimestampChange) async throws {
+        try await withOriginal { url, baseline in
+            var bytes = baseline.originalBytes
+            switch change {
+            case .timestampOnly: break
+            case .sameSizeEdit:
+                bytes = Data("\u{FEFF}外部\r\n".utf8)
+                try #require(bytes.count == baseline.originalBytes.count)
+                try bytes.write(to: url)
+            case .replacement:
+                try bytes.write(to: url, options: .atomic)
+            }
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            let time = try #require(attributes[.modificationDate] as? Date)
+            try FileManager.default.setAttributes([.modificationDate: time.addingTimeInterval(60)], ofItemAtPath: url.path)
+            let observed = try await SelectedTextFile.read(from: url)
+            try #require(observed.version != baseline.version)
+            try #require(observed.version.identifiesSameObject(as: baseline.version) == (change != .replacement))
+
+            let outcome = try await OriginalFileWriter.save(source: "編集後", baseline: baseline, at: url)
+            if change == .timestampOnly {
+                guard case let .saved(saved) = outcome else { Issue.record("Timestamp alone blocked saving"); return }
+                #expect(saved.originalBytes == Data("\u{FEFF}編集後".utf8))
+            } else {
+                guard case .conflict = outcome else { Issue.record("Expected a conflict"); return }
+                #expect(try Data(contentsOf: url) == bytes)
+            }
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
+        }
+    }
+
+    @Test func modificationTimeChangingDuringStagingStillStopsTheSave() async throws {
+        try await withOriginal { url, baseline in
+            let result = try OriginalFileWriter.save(source: "変更", baseline: baseline, at: url, beforeFinalCheck: {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                let time = try #require(attributes[.modificationDate] as? Date)
+                try FileManager.default.setAttributes([.modificationDate: time.addingTimeInterval(60)], ofItemAtPath: url.path)
+            }, afterReplacement: { Issue.record("Unexpected exchange") })
+            guard case .conflict = result else { Issue.record("Expected a conflict during staging"); return }
+            #expect(try Data(contentsOf: url) == baseline.originalBytes)
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
+        }
+    }
+
     @Test func rejectsDiskChangesBeforeCommitAndDoesNotLeaveStage() async throws {
         try await withOriginal { url, baseline in
             let external = Data("別の原稿\r\n".utf8)
@@ -480,6 +527,26 @@ struct OriginalFileWriterTests {
         }
     }
 
+    @Test func folderOnlyReadPermissionDoesNotBlockOrSpreadToOriginalOrCopy() async throws {
+        try await withOriginal { url, baseline in
+            let parent = url.deletingLastPathComponent()
+            try Self.setACL(["allow:read,readattr,readextattr,readsecurity,execute"], at: parent)
+            let parentACL = try Self.observedACL(at: parent)
+            let result = try await OriginalFileWriter.save(source: "変更", baseline: baseline, at: url)
+            guard case let .saved(saved) = result else { Issue.record("Expected a verified save"); return }
+            let copy = parent.appending(path: "copy.md")
+            try await SelectedTextCopyWriter.write(source: saved.source, encoding: saved.format.encoding, to: copy)
+            #expect(try Data(contentsOf: copy) == saved.originalBytes)
+            #expect(try Self.observedACL(at: parent) == parentACL)
+            for file in [url, copy] {
+                let acl = acl_get_file(file.path, ACL_TYPE_EXTENDED)
+                let error = errno
+                defer { if let acl { _ = acl_free(UnsafeMutableRawPointer(acl)) } }
+                #expect(acl == nil && error == ENOENT)
+            }
+        }
+    }
+
     @Test func aDirectoryInheritingACLIsRejectedBeforeCreatingAStageDirectory() async throws {
         try await withOriginal { url, baseline in
             let parent = url.deletingLastPathComponent()
@@ -643,6 +710,36 @@ struct OriginalFileWriterTests {
         #expect(OriginalFileWriter.canInheritQuarantine(from: nil, onNewFile: download))
         #expect(!OriginalFileWriter.canInheritQuarantine(from: download, onNewFile: later))
         #expect(!OriginalFileWriter.canInheritQuarantine(from: Data([255]), onNewFile: later))
+    }
+
+    @Test(arguments: ["2082", "2086"], ["0082", "0086"])
+    func syncedEditorDocumentPinsBothQuarantineRecordsAcrossExchange(_ originalFlags: String, _ nativeFlags: String) throws {
+        let original = Data("\(originalFlags);65000001;HazakuraNext;".utf8)
+        let native = Data("\(nativeFlags);65000002;HazakuraNext;".utf8)
+        let exchange = try #require(OriginalFileWriter.editorQuarantineExchange(original: original, staged: native, originalMode: 0o600))
+        #expect(exchange.published == Data("20\(nativeFlags.suffix(2));65000002;HazakuraNext;".utf8))
+        #expect(exchange.displaced == Data("\(nativeFlags);65000001;HazakuraNext;".utf8))
+        #expect(OriginalFileWriter.canInheritQuarantine(from: original, onNewFile: native) == false)
+        #expect(OriginalFileWriter.editorQuarantineExchange(original: original, staged: native, originalMode: 0o755) == nil)
+        #expect(OriginalFileWriter.editorQuarantineExchange(original: native, staged: original, originalMode: 0o600) == nil)
+    }
+
+    @Test(arguments: [
+        "2082;65000001;HazakuraNext;event", "2082;65000001;Other;", "2082;bad;HazakuraNext;",
+        "2083;65000001;HazakuraNext;", "2182;65000001;HazakuraNext;"
+    ])
+    func otherQuarantineRecordsCannotUseTheEditorExchange(_ record: String) {
+        let native = Data("0086;65000002;HazakuraNext;".utf8)
+        #expect(OriginalFileWriter.editorQuarantineExchange(original: Data(record.utf8), staged: native, originalMode: 0o600) == nil)
+    }
+
+    @Test func syncedEditorDocumentRequiresAnIntactEditorStampOnTheReplacement() {
+        let original = Data("2082;65000001;HazakuraNext;".utf8)
+        let replacements: [Data?] = [nil, Data("0082;65000002;Other;".utf8), Data("0086;65000002;HazakuraNext;event".utf8),
+                                     Data("0000;65000002;HazakuraNext;".utf8)]
+        for replacement in replacements {
+            #expect(OriginalFileWriter.editorQuarantineExchange(original: original, staged: replacement, originalMode: 0o600) == nil)
+        }
     }
 
     @Test func displacedFileMayGainTheLocalQuarantineStampAtExchangeTime() {

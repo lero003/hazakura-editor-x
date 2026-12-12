@@ -47,7 +47,7 @@ extension WorkspaceSession {
         fileNotice = nil
         saveCopyRequest = SaveCopyRequest(documentID: selected.id, basis: .document(revision: selected.document.revision),
                                           source: selected.document.source,
-                                          encoding: encoding ?? selected.originalSaveBaseline?.format.encoding ?? selected.copyOrigin?.format.encoding ?? .utf8,
+                                          encoding: encoding ?? selected.defaultNewFileEncoding,
                                           language: savedMenuLanguage)
     }
 

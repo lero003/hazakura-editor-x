@@ -573,6 +573,12 @@ extension WorkspaceSession {
                 "The file’s metadata changed during saving. Wait a moment, then press ⌘S again.",
                 "ほぞんちゅうに、ふぁいるのじょうほうがかわりました。すこしまってから、もういちど⌘Sでほぞんしてください。"
             ) + " [S04/changing]"
+        case .unsupportedMetadata(.quarantine):
+            return language.title(
+                "macOSの隔離情報を引き継げず、原本を変更しませんでした。「別名で保存…」で編集中の本文を新しいファイルに保存できます。",
+                "The original is unchanged because macOS quarantine information could not be preserved. Choose “Save As…” to save your edits in a new file.",
+                "macOSのかくりじょうほうをひきつげず、もとのふぁいるはかえていません。「べつめいでほぞん…」で、へんしゅうしたぶんをあたらしいふぁいるにのこせます。"
+            ) + " [S04/quarantine]"
         case .unsupportedMetadata(let issue):
             return language.title(
                 "原本の属性やアクセス権を保てないため、保存を止めました。編集中の本文は別名で保存できます。",

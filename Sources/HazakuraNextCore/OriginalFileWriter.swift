@@ -138,7 +138,9 @@ package enum OriginalFileWriter {
             guard opened.st_mode & S_IFMT == S_IFREG else { return nil }
             guard opened.st_flags & UInt32(SF_DATALESS) == 0 else { throw SaveError.materializationUnavailable }
             let version = SelectedTextFile.Version(opened)
-            guard version.matchesContentVersion(of: baseline.version),
+            // Sync can touch mtime without changing the document. Pin the current
+            // version, then require the full baseline bytes before staging.
+            guard version.identifiesSameObject(as: baseline.version), version.byteCount == baseline.originalBytes.count,
                   try matchesInitialOriginal(version, name: destination.leaf, in: parent) else { return nil }
             return (parentInfo, version)
         }
@@ -267,12 +269,14 @@ package enum OriginalFileWriter {
               initialAttributes.finderLabelInfo == nil || initialAttributes.finderLabelInfo == attributes.finderLabelInfo else {
             throw SaveError.unsupportedMetadata(.attributes)
         }
-        // Provenance is issued by the local OS. It is not a portable document property.
-        guard canInheritQuarantine(from: attributes.quarantine, onNewFile: initialAttributes.quarantine) else {
+        let exchange = editorQuarantineExchange(original: attributes.quarantine, staged: initialAttributes.quarantine,
+                                                originalMode: before.st_mode)
+        guard exchange != nil || canInheritQuarantine(from: attributes.quarantine, onNewFile: initialAttributes.quarantine) else {
             throw SaveError.unsupportedMetadata(.quarantine)
         }
         var replacementAttributes = attributes
         replacementAttributes.extra = initialAttributes.extra
+        // Provenance is issued by the local OS. It is not a portable document property.
         replacementAttributes.provenance = initialAttributes.provenance
         replacementAttributes.quarantine = initialAttributes.quarantine
         guard created.st_dev == before.st_dev, created.st_ino != before.st_ino,
@@ -304,9 +308,10 @@ package enum OriginalFileWriter {
               matches(stagedVersion, name: stageLeaf, in: directory) else { return .conflict }
         let latest = try info(original)
         let (latestBytes, latestVersion) = try read(original, before: latest)
-        guard latestVersion.matchesContentVersion(of: baseline.version), latestBytes == baseline.originalBytes,
+        let versionBeforeStaging = SelectedTextFile.Version(before)
+        guard latestVersion.matchesContentVersion(of: versionBeforeStaging), latestBytes == baseline.originalBytes,
               matches(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
-        guard latestVersion == SelectedTextFile.Version(before),
+        guard latestVersion == versionBeforeStaging,
               try supportedAttributes(original, latest, expectedLinks: before.st_nlink) == attributes else {
             throw AttributeSnapshotChanged()
         }
@@ -346,10 +351,12 @@ package enum OriginalFileWriter {
             }
             let displacedAttributes = try supportedAttributes(original, displaced, expectedLinks: displaced.st_nlink)
             var expectedDisplaced = attributes
-            // Moving an unmarked inode into our sandbox-created directory can
-            // stamp it with the same local quarantine flags at exchange time.
-            if acceptsDisplacedStamp(original: attributes.quarantine, observed: displacedAttributes.quarantine,
-                                     native: initialAttributes.quarantine) {
+            if let exchange {
+                // Check both predicted records byte for byte after the swap.
+                replacementAttributes.quarantine = exchange.published
+                expectedDisplaced.quarantine = exchange.displaced
+            } else if acceptsDisplacedStamp(original: attributes.quarantine, observed: displacedAttributes.quarantine,
+                                            native: initialAttributes.quarantine) {
                 expectedDisplaced.quarantine = displacedAttributes.quarantine
             }
             // The OS may add the staging inode's provenance when moving an
@@ -467,6 +474,19 @@ package enum OriginalFileWriter {
         // on different installations. Neither attribute is written or removed.
         let sandboxFlags = [Data("0082".utf8), Data("0086".utf8)]
         return sandboxFlags.contains(Data(old[0])) && sandboxFlags.contains(Data(new[0]))
+    }
+
+    /// For synced Editor X documents macOS can keep 0x2000 at the original
+    /// name during RENAME_SWAP. Each inode retains its own timestamp and agent.
+    /// Predict only this pair of observations. Never write either attribute.
+    static func editorQuarantineExchange(original: Data?, staged: Data?, originalMode: mode_t) -> (published: Data, displaced: Data)? {
+        guard originalMode & 0o111 == 0,
+              let original, let old = localDocumentStamp(original),
+              let staged, let new = localDocumentStamp(staged),
+              old[2].elementsEqual("HazakuraNext".utf8), new[2] == old[2],
+              old[0].elementsEqual("2082".utf8) || old[0].elementsEqual("2086".utf8),
+              new[0].elementsEqual("0082".utf8) || new[0].elementsEqual("0086".utf8) else { return nil }
+        return (original.prefix(2) + staged.dropFirst(2), staged.prefix(4) + original.dropFirst(4))
     }
 
     static func acceptsDisplacedStamp(original: Data?, observed: Data?, native: Data?) -> Bool {

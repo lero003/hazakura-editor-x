@@ -581,7 +581,8 @@ struct WorkspaceOriginalSaveTests {
         }
     }
 
-    @Test func metadataRefusalOffersSaveAsForTheSameTab() async throws {
+    @Test(arguments: [OriginalFileWriter.MetadataIssue.attributes, .quarantine])
+    func metadataRefusalOffersSaveAsForTheSameTab(_ issue: OriginalFileWriter.MetadataIssue) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.writeOriginal()
@@ -593,8 +594,16 @@ struct WorkspaceOriginalSaveTests {
         try await reselect(fixture.file, in: session, tracking: AccessLifetime())
         let tab = try #require(session.tabs.selectedTab)
         session.applyCommittedSource("新しい本文", to: tab.id)
-        await (try #require(session.requestOriginalSave { _, _ in throw OriginalFileWriter.SaveError.unsupportedMetadata(.attributes) })).value
+        await (try #require(session.requestOriginalSave { _, _ in throw OriginalFileWriter.SaveError.unsupportedMetadata(issue) })).value
         let notice = try #require(session.originalSaveAsNotice)
+        if issue == .quarantine {
+            #expect(notice.message.contains("隔離情報"))
+            #expect(notice.message.contains("別名で保存…"))
+            #expect(notice.message.hasSuffix("[S04/quarantine]"))
+            #expect(session.canSaveCopy)
+            let draft = try #require(session.tabs.recoveryDraft(for: tab.id))
+            #expect(try await store.drafts() == [draft])
+        }
         session.requestOriginalSaveAs(UUID())
         #expect(session.firstSaveRequest == nil)
         session.requestOriginalSaveAs(notice.id)

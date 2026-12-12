@@ -9,6 +9,32 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct WorkspaceCopySaveTests {
+    @Test func defaultCopyPreservesLeadingBOMScalarWithoutChangingExplicitUTF8() async throws {
+        let folder = try makeCopyFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = WorkspaceSession(source: "")
+        let id = try #require(session.tabs.selectedID)
+        let source = "\u{FEFF}本文\r\n"
+        session.applyCommittedSource(source, to: id)
+        let drafts = session.tabs.recoveryDrafts
+        session.requestSaveCopy()
+        let request = try #require(session.saveCopyRequest)
+        #expect(request.encoding == .utf8BOM)
+        let copy = folder.appending(path: "copy.md")
+        await session.writeRequestedCopy(request.id, to: copy)
+        let reopened = try await SelectedTextFile.read(from: copy)
+        #expect(reopened.originalBytes == Data(("\u{FEFF}" + source).utf8))
+        #expect(reopened.source.utf8.elementsEqual(source.utf8))
+        #expect(session.tabs.recoveryDrafts == drafts)
+        session.requestSaveCopy(encoding: .utf8)
+        let explicit = try #require(session.saveCopyRequest)
+        #expect(explicit.encoding == .utf8)
+        let rejected = folder.appending(path: "explicit.md")
+        await session.writeRequestedCopy(explicit.id, to: rejected)
+        #expect(session.fileNotice?.contains("U+FEFF") == true)
+        #expect(FileManager.default.fileExists(atPath: rejected.path) == false)
+    }
+
     @Test func explicitSaveFreezesOneSnapshotAndLeavesDraftOpen() async throws {
         let session = WorkspaceSession(source: "下書き")
         let draftID = try #require(session.tabs.selectedID)
