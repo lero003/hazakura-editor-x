@@ -22,7 +22,7 @@ struct MarkdownReaderSearchTests {
         #expect(cells.map(\.cell) == [2, 3])
         #expect(cells.map(\.range.length) == [2, 1])
         let anchor = MarkdownReaderPagePane.searchAnchor(for: try #require(cells.last), in: blocks[3])
-        #expect(anchor.x == 0.75)
+        #expect(anchor.x == 0.5)
         #expect(anchor.y == 0.75)
         #expect(try await MarkdownReaderSearch.occurrences("éé", in: blocks) == .matches([]))
     }
@@ -70,6 +70,74 @@ struct MarkdownReaderSearchTests {
         }
     }
 
+    @Test(arguments: [64, 65]) @MainActor
+    func readerRevealsUnevenMiddleColumn(rowCount: Int) async throws {
+        _ = NSApplication.shared
+        let header = Array(repeating: String(repeating: "W", count: 40), count: 16)
+            + Array(repeating: "x", count: 16)
+        var rows = [header, Array(repeating: "---", count: 32)]
+        for row in 1..<rowCount {
+            var cells = Array(repeating: "x", count: 32)
+            if row == 32 { cells[15] = "MATCH" }
+            if row == 33 { cells[0] = "MATCH" }
+            rows.append(cells)
+        }
+        let source = rows.map { "|" + $0.joined(separator: "|") + "|" }.joined(separator: "\n")
+        guard case .rendered(let blocks) = try await MarkdownPreview.renderForReader(source),
+              case .matches(let hits) = try await MarkdownReaderSearch.occurrences("MATCH", in: blocks) else {
+            Issue.record("Expected a searchable table")
+            return
+        }
+        try #require(hits.map(\.cell) == [32 * 32 + 15, 33 * 32])
+        try #require(blocks.first?.table?.rows.count == rowCount)
+        func page(_ match: MarkdownReaderSearch.Occurrence?) -> some View {
+            MarkdownReaderPagePane(blocks: blocks, readingBlock: 0, jumpID: UUID(),
+                                   activeSearchBlock: match?.block, activeMatch: match,
+                                   isCurrent: { true }, jump: { _ in }, reveal: nil, prefersSpread: .constant(false))
+                .frame(width: 920, height: 600)
+        }
+        let host = NSHostingView(rootView: page(nil))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 920, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func horizontalScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               document.bounds.width > scroll.documentVisibleRect.width + 1 { return scroll }
+            return view.subviews.lazy.compactMap(horizontalScroll).first
+        }
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while horizontalScroll(host) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let initial = try #require(horizontalScroll(host))
+        // Standard text caps each wide column at 144 pt, with a 1 pt leading
+        // separator. Check actual scroll bounds independently of the target ID.
+        let inset: CGFloat = rowCount == 65 ? MarkdownReaderPagePane.LayoutKey.padding : 0
+        let middle = inset + 1 + 15 * (144 + 1)
+        try #require(initial.documentVisibleRect.maxX < middle)
+        for (hit, left) in [(hits[0], middle), (hits[1], inset + 1), (hits[0], middle)] {
+            host.rootView = page(hit)
+            func containsColumn() -> Bool {
+                guard let scroll = horizontalScroll(host), let document = scroll.documentView else { return false }
+                let rect = scroll.documentVisibleRect
+                // The two hits are in the middle rows. For 64 rows the inner
+                // scroller's documentVisibleRect alone ignores page clipping.
+                let middleRows = NSRect(x: left, y: document.bounds.midY - 64, width: 144, height: 128)
+                return rect.minX <= left && rect.maxX >= left + 144 &&
+                    host.bounds.contains(document.convert(middleRows, to: host))
+            }
+            let jumpDeadline = ContinuousClock.now + .seconds(3)
+            while !containsColumn(), ContinuousClock.now < jumpDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let visible = try #require(horizontalScroll(host)?.documentVisibleRect)
+            #expect(containsColumn(), "Column starting at \(left) pt, visible bounds \(visible)")
+        }
+    }
+
     @Test func lastMatchInTallTableTargetsItsBottomRow() async throws {
         let body = String(repeating: "| 本文 | 注 |\n", count: 78)
         let blocks = try await render("| A | B |\n|---|---|\n" + body + "| 栞 | 注 |")
@@ -79,7 +147,7 @@ struct MarkdownReaderSearchTests {
         }
         let hit = try #require(hits.first)
         let anchor = MarkdownReaderPagePane.searchAnchor(for: hit, in: blocks[hit.block])
-        #expect(anchor.x == 0.25)
+        #expect(anchor.x == 0.5)
         #expect(anchor.y == 79.5 / 80)
     }
 

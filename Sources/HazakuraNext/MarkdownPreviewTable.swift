@@ -3,6 +3,16 @@ import HazakuraNextCore
 import HazakuraNextEditor
 import SwiftUI
 
+extension MarkdownPreview.Table {
+    var usesPageScroll: Bool { rows.count > 64 }
+}
+
+/// A stable, full-height column target even when its matching row is still lazy.
+struct MarkdownTableColumnTarget: Hashable {
+    let block: Int
+    let cell: Int
+}
+
 struct MarkdownPreviewTableView<Cell: View>: View {
     let table: MarkdownPreview.Table
     let points: CGFloat
@@ -22,7 +32,6 @@ struct MarkdownPreviewTableView<Cell: View>: View {
             MarkdownPaneTable(table: table, points: points,
                               viewport: viewport,
                               label: label,
-                              allowsIndependentHorizontalScroll: table.rows.count <= 64,
                               scrollHint: scrollHint, readerMatch: readerMatch) { runs, isHeader, columnAlignment, index in
                 cell(runs, isHeader, columnAlignment.textAlignment, index)
             }
@@ -103,6 +112,14 @@ struct MarkdownTableColumnLayout: Equatable {
     let totalWidth: CGFloat
     let overflowsViewport: Bool
 
+    func columnBounds(forCell cell: Int) -> Range<CGFloat>? {
+        guard cell >= 0, !widths.isEmpty else { return nil }
+        let column = cell % widths.count
+        // Include the leading border and the separators before this column.
+        let start = widths.prefix(column).reduce(0, +) + CGFloat(column + 1)
+        return start..<(start + widths[column])
+    }
+
     static func resolve(preferredWidths: [CGFloat], points: CGFloat, viewport: CGFloat) -> Self {
         guard !preferredWidths.isEmpty else {
             return Self(widths: [], totalWidth: max(0, viewport), overflowsViewport: false)
@@ -175,7 +192,6 @@ private struct MarkdownPaneTable<Cell: View>: View {
     @State private var measurement = MarkdownTableColumnMeasurement()
     let viewport: CGFloat
     let label: String
-    let allowsIndependentHorizontalScroll: Bool
     let scrollHint: String
     let readerMatch: MarkdownReaderSearch.Occurrence?
     @State private var horizontalPosition = ScrollPosition()
@@ -186,7 +202,7 @@ private struct MarkdownPaneTable<Cell: View>: View {
         let preferredWidths = measurement.widths(for: table, points: points)
         let layout = MarkdownTableColumnLayout.resolve(preferredWidths: preferredWidths, points: points, viewport: viewport)
         Group {
-            if layout.overflowsViewport && allowsIndependentHorizontalScroll {
+            if layout.overflowsViewport && !table.usesPageScroll {
                 VStack(alignment: .trailing, spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.left.and.right")
@@ -211,12 +227,8 @@ private struct MarkdownPaneTable<Cell: View>: View {
                     }
                     .scrollPosition($horizontalPosition)
                     .onChange(of: readerMatch, initial: true) {
-                        guard let cell = readerMatch?.cell, !layout.widths.isEmpty else { return }
-                        // Rows are lazy, but all share measured columns. Target the column
-                        // even if the page is still scrolling to an offscreen row.
-                        let column = cell % layout.widths.count
-                        let start = layout.widths.prefix(column).reduce(0, +) + CGFloat(column + 1)
-                        let center = start + layout.widths[column] / 2
+                        guard let cell = readerMatch?.cell, let bounds = layout.columnBounds(forCell: cell) else { return }
+                        let center = (bounds.lowerBound + bounds.upperBound) / 2
                         horizontalPosition.scrollTo(x: max(0, min(center - viewport / 2, layout.totalWidth - viewport)))
                     }
                     .frame(width: viewport, alignment: .leading)
@@ -243,6 +255,21 @@ private struct MarkdownPaneTable<Cell: View>: View {
             } else {
                 MarkdownTableRows(table: table, widths: layout.widths, isClippedOuterFrame: false, cell: cell)
                     .frame(width: layout.totalWidth, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        if table.usesPageScroll, let readerMatch, let cell = readerMatch.cell,
+                           let bounds = layout.columnBounds(forCell: cell) {
+                            // Keep the leading space outside the target. Padding the
+                            // target would include that space in its scroll bounds.
+                            HStack(spacing: 0) {
+                                Color.clear.frame(width: bounds.lowerBound)
+                                Color.clear
+                                    .frame(width: bounds.upperBound - bounds.lowerBound)
+                                    .id(MarkdownTableColumnTarget(block: readerMatch.block, cell: cell))
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .accessibilityElement(children: .contain)

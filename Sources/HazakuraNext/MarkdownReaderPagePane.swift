@@ -30,10 +30,18 @@ struct MarkdownReaderPagePane: View {
     @State private var viewport: CGSize?
     @State private var completed: (key: LayoutKey, measurement: Measurement?)?
 
-    private func readingAnchor(in measurement: Measurement?) -> UnitPoint {
-        guard let activeMatch, activeMatch.block == readingBlock,
-              blocks.indices.contains(readingBlock) else { return .top }
-        return Self.searchAnchor(for: activeMatch, in: blocks[readingBlock], measurement: measurement)
+    private func scrollToReadingBlock(_ scroll: ScrollViewProxy, measurement: Measurement?) {
+        guard let activeMatch, activeMatch.block == readingBlock, blocks.indices.contains(readingBlock) else {
+            scroll.scrollTo(readingBlock, anchor: .top)
+            return
+        }
+        let block = blocks[readingBlock]
+        let anchor = Self.searchAnchor(for: activeMatch, in: block, measurement: measurement)
+        if let cell = activeMatch.cell, Self.requiresHorizontalPageScroll(block) {
+            scroll.scrollTo(MarkdownTableColumnTarget(block: readingBlock, cell: cell), anchor: anchor)
+        } else {
+            scroll.scrollTo(readingBlock, anchor: anchor)
+        }
     }
 
     nonisolated static func searchAnchor(for match: MarkdownReaderSearch.Occurrence,
@@ -43,12 +51,11 @@ struct MarkdownReaderPagePane: View {
             return UnitPoint(x: 0.5, y: (CGFloat(line) + 0.5) / CGFloat(starts.count))
         }
         guard let cell = match.cell else { return UnitPoint(x: 0.5, y: match.fraction) }
-        // Only the block has a stable scroll target. Approximate the position
-        // inside an oversized table without forcing layout of its offscreen rows.
+        // The horizontal target is the measured column (or the table scrolls
+        // itself). Use the row fraction vertically so offscreen rows stay lazy.
         guard let rows = block.table?.rows, let columns = rows.first?.count, columns > 0,
               cell >= 0, rows.indices.contains(cell / columns) else { return .top }
-        return UnitPoint(x: (CGFloat(cell % columns) + 0.5) / CGFloat(columns),
-                         y: (CGFloat(cell / columns) + 0.5) / CGFloat(rows.count))
+        return UnitPoint(x: 0.5, y: (CGFloat(cell / columns) + 0.5) / CGFloat(rows.count))
     }
 
     private var bookSize: CGSize? {
@@ -176,7 +183,7 @@ struct MarkdownReaderPagePane: View {
                                     .id(readingBlock)
                             }
                             .onChange(of: jumpID, initial: true) {
-                                scroll.scrollTo(readingBlock, anchor: readingAnchor(in: measurement))
+                                scrollToReadingBlock(scroll, measurement: measurement)
                             }
                         }
                         .id(readingBlock)
@@ -283,7 +290,7 @@ struct MarkdownReaderPagePane: View {
         }
         return ScrollViewReader { scroll in
             // Keep a scroll container even on fitting pages: layout variance must not clip a row.
-            // Tall tables (> 64 rows) disable nested horizontal scroll and rely on the page scroll container.
+            // Tall tables rely on the page for both scroll axes.
             ScrollView(axes) {
                 VStack(alignment: .leading, spacing: LayoutKey.spacing) {
                     ForEach(page.range, id: \.self) { index in
@@ -308,7 +315,7 @@ struct MarkdownReaderPagePane: View {
             .onChange(of: jumpID, initial: true) {
                 // A repeated outline/search jump can target the same block of a scrolled page.
                 if page.range.contains(readingBlock) {
-                    scroll.scrollTo(readingBlock, anchor: readingAnchor(in: measurement))
+                    scrollToReadingBlock(scroll, measurement: measurement)
                 }
             }
         }
@@ -320,7 +327,7 @@ struct MarkdownReaderPagePane: View {
     }
 
     static func requiresHorizontalPageScroll(_ block: MarkdownPreview.Block) -> Bool {
-        block.kind == .table && (block.table?.rows.count ?? 0) > 64
+        block.kind == .table && block.table?.usesPageScroll == true
     }
 
     static func scrollAxes(for blocks: [MarkdownPreview.Block], in range: Range<Int>) -> Axis.Set {
@@ -812,7 +819,7 @@ private final class MarkdownReaderBlockMeasurer {
         let earlyExitLimit = max(key.pageHeight * 2, 1_200)
         let cellLineSpacing = max(3, calloutPoints * 0.24)
         let emptyCellHeight = singleLineHeight(calloutFont) + 16
-        var totalHeight: CGFloat = (layout.overflowsViewport && table.rows.count <= 64) ? 24 : 0
+        var totalHeight: CGFloat = (layout.overflowsViewport && !table.usesPageScroll) ? 24 : 0
 
         for (rowIndex, row) in table.rows.enumerated() {
             if rowIndex > 0 { totalHeight += 1 }
