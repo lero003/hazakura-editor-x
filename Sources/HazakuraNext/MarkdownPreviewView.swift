@@ -21,7 +21,7 @@ struct MarkdownPreviewView: View {
     private let workspaceImage: ((Int, LocalMarkdownImageReference.Leaf) -> CGImage?)?
     private let onOpenLink: ((URL) -> Void)?
     private let rememberReadingBlock: (Int, MarkdownReadingAnchor?) -> Void
-    private let reveal: (MarkdownPreview.HeadingLocation) -> Bool
+    private let reveal: (Int) -> Bool
 
     private enum Phase {
         case loading
@@ -40,7 +40,7 @@ struct MarkdownPreviewView: View {
         workspaceImage: ((Int, LocalMarkdownImageReference.Leaf) -> CGImage?)? = nil,
         onOpenLink: ((URL) -> Void)? = nil,
         rememberReadingBlock: @escaping (Int, MarkdownReadingAnchor?) -> Void,
-        reveal: @escaping (MarkdownPreview.HeadingLocation) -> Bool
+        reveal: @escaping (Int) -> Bool
     ) {
         self.title = title
         self.source = source
@@ -208,8 +208,8 @@ struct MarkdownPreviewView: View {
                     rememberReadingBlock(index, MarkdownReadingAnchor.capture(blockIndex: index, in: blocks))
                 },
                 readerIsCurrent: { !isClosing && isCurrent() }
-            ) { location in
-                if reveal(location) { close() }
+            ) { offset in
+                if reveal(offset) { close() }
                 else { revealRejected = true }
             }
         }
@@ -234,7 +234,7 @@ struct MarkdownPreviewView: View {
             let projection = try await MarkdownPreview.renderForReader(
                 source, includesSiblingImages: workspaceImage != nil,
                 preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: onOpenLink != nil,
-                includesSourceOffsets: readingResume.needsSourceOffsets
+                includesSourceOffsets: true
             )
             guard !Task.isCancelled, !isClosing, isCurrent() else { return }
             switch projection {

@@ -149,7 +149,21 @@ struct WorkspaceMarkdownFormattingTests {
         await current.value
         #expect(replaced.isCancelled)
         #expect(session.hasManuscriptNotice && session.fileNotice?.contains("3") == true)
+        #expect(editor.view.selectedRange() == start)
+        #expect(session.manuscriptReview?.markers.offsets.count == 3)
+        #expect(session.canRepeatSourceSearch(.next))
+        session.repeatSourceSearch(.next)
+        #expect(session.fileNotice?.contains("1 / 3") == true)
+        #expect(session.fileNotice?.contains("表記ゆれ") == true)
+        #expect(editor.view.selectedRange() == NSRange(location: 0, length: 3))
+        session.repeatSourceSearch(.previous)
+        #expect(session.fileNotice?.contains("文末") == true)
+        #expect(session.manuscriptReview?.markers.active == source.utf16.count - 3)
+        #expect(editor.view.selectedRange().upperBound == source.utf16.count)
+        session.stepReview(backward: false)
+        #expect(session.manuscriptReview?.index == 0)
         editor.view.cancelOperation(nil)
+        #expect(session.manuscriptReview == nil)
         #expect(!session.hasManuscriptNotice)
         #expect(editor.view.string.utf8.elementsEqual(source.utf8))
         #expect(!editor.undo.canUndo)
@@ -161,6 +175,48 @@ struct WorkspaceMarkdownFormattingTests {
         await edited.value
         #expect(edited.isCancelled && !session.hasManuscriptNotice)
         #expect(editor.view.string == "追記" + source)
+    }
+
+    @Test func replacingTheReviewNoticeRetiresMarksWithoutClearingTheNewNotice() async throws {
+        let source = "行なう。行う。"
+        let session = WorkspaceSession(source: source)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        editor.view.setSelectedRange(NSRange(location: 0, length: 0))
+        session.runManuscriptCommand(.checkJapanese)
+        let pending = try #require(session.manuscriptCheck?.task)
+        await pending.value
+        try #require(session.canStepReview)
+        session.fileNotice = "原本に保存しました。"
+        #expect(session.manuscriptReview == nil)
+        #expect(!session.canStepReview)
+        session.stepReview(backward: false)
+        #expect(editor.view.selectedRange().length == 0)
+        #expect(session.fileNotice == "原本に保存しました。")
+        #expect(editor.view.string.utf8.elementsEqual(source.utf8))
+        #expect(!editor.undo.canUndo)
+    }
+
+    @Test func findReplacesReviewNavigationAndRetainsTheSelectedWord() async throws {
+        let session = WorkspaceSession(source: "行なう。行う。")
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        session.runManuscriptCommand(.checkJapanese)
+        let pending = try #require(session.manuscriptCheck?.task)
+        await pending.value
+        session.repeatSourceSearch(.next)
+        session.requestSourceSearch()
+        #expect(session.manuscriptReview == nil)
+        #expect(!session.canStepReview)
+        #expect(session.sourceSearchRequest != nil)
+        #expect(editor.view.selectedRange() == NSRange(location: 0, length: 3))
+        #expect(!editor.undo.canUndo)
     }
 
     @Test func movingASectionTwiceKeepsTheSelectionAndOneUndoPerMove() throws {
@@ -198,6 +254,10 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(editor.view.string == "乙\r\n甲")
         #expect(session.tabs.selectedTab?.document.source == editor.view.string)
         session.runManuscriptCommand(.sameText)
+        #expect(session.manuscriptReview != nil)
+        #expect(!session.canStepReview)
+        session.dismissManuscriptNotice()
+        #expect(session.manuscriptReview == nil)
         #expect(session.tabs.selectedTab?.document.source == "乙\r\n甲")
         editor.undo.undo()
         #expect(editor.view.string == tab.document.source)

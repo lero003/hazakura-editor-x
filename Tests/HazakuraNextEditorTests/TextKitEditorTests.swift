@@ -26,6 +26,97 @@ struct TextKitEditorTests {
         #expect(textView.smartInsertDeleteEnabled == false)
     }
 
+    @Test(arguments: [-1, 0, 1])
+    func longParagraphKerningIsOnlyAppliedToLayout(_ delta: Int) throws {
+        let source = String(repeating: "河", count: MarkdownTextView.longParagraphThreshold + delta)
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        let layout = try #require(view.textLayoutManager)
+        let storage = try #require(view.textContentStorage?.textStorage)
+        layout.textViewportLayoutController.layoutViewport()
+        let fragment = try #require(layout.textLayoutFragment(for: layout.documentRange.location))
+        let element = try #require(fragment.textElement as? NSTextParagraph)
+        #expect(element.attributedString.string.utf8.elementsEqual(source.utf8))
+        let kern = element.attributedString.attribute(.kern, at: 0, effectiveRange: nil) as? NSNumber
+        #expect(kern == (delta >= 0 ? NSNumber(value: 0) : nil))
+        #expect(storage.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+        #expect(view.typingAttributes[.kern] == nil)
+        #expect(view.undoManager?.canUndo == false)
+    }
+
+    @Test func longParagraphKeepsIMESelectionThroughResizeAndUndo() throws {
+        let prefix = "短い行\r\n" + String(repeating: "河", count: 18_000) + "か\u{3099}👩‍💻"
+        let suffix = String(repeating: "春の川辺。 ", count: 3_000) + "\r\n末尾"
+        let source = prefix + suffix
+        var changes: [String] = []
+        let coordinator = TextKitEditor.Coordinator { changes.append($0) }
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        let undo = try #require(view.undoManager)
+        let storage = try #require(view.textContentStorage?.textStorage)
+        let cursor = NSRange(location: prefix.utf16.count, length: 0)
+        try #require(window.makeFirstResponder(view))
+        resizeEditor(scroll, width: 720)
+        view.setSelectedRange(cursor)
+        view.scrollRangeToVisible(cursor)
+        setMarkedText("にほんご", in: view)
+        try #require(view.hasMarkedText())
+        let selection = view.selectedRange()
+        for width: CGFloat in [360, 720] {
+            resizeEditor(scroll, width: width)
+            let rect = view.firstRect(forCharacterRange: view.markedRange(), actualRange: nil)
+            let mark = view.convert(window.convertFromScreen(rect), from: nil)
+            #expect(scroll.documentVisibleRect.intersects(mark))
+        }
+        #expect(view.markedRange() == NSRange(location: cursor.location, length: 4))
+        #expect(view.selectedRange() == selection)
+        #expect(changes.isEmpty)
+        view.insertText("日本語", replacementRange: implicitRange)
+        let result = prefix + "日本語" + suffix
+        #expect(changes.count == 1)
+        #expect(view.string.utf8.elementsEqual(result.utf8))
+        #expect(view.selectedRange().location == cursor.location + 3)
+        #expect(storage.attribute(.kern, at: cursor.location, effectiveRange: nil) == nil)
+        #expect(view.typingAttributes[.kern] == nil)
+        view.breakUndoCoalescing()
+        try #require(undo.canUndo)
+        undo.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+        try #require(undo.canRedo)
+        undo.redo()
+        #expect(view.string.utf8.elementsEqual(result.utf8))
+        #expect(storage.attribute(.kern, at: cursor.location, effectiveRange: nil) == nil)
+    }
+
+    @Test func splittingALongParagraphRestoresNormalLayoutAndUndoRejoinsIt() throws {
+        let half = String(repeating: "春の川辺。 ", count: 3_000)
+        let source = half + half
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        let layout = try #require(view.textLayoutManager)
+        let undo = try #require(view.undoManager)
+        func hasFixedSpacing() throws -> Bool {
+            layout.textViewportLayoutController.layoutViewport()
+            let first = try #require(layout.textLayoutFragment(for: layout.documentRange.location))
+            let paragraph = try #require(first.textElement as? NSTextParagraph)
+            return paragraph.attributedString.attribute(.kern, at: 0, effectiveRange: nil) != nil
+        }
+        #expect(try hasFixedSpacing())
+        view.insertText("\n", replacementRange: NSRange(location: half.utf16.count, length: 0))
+        #expect(view.string.utf8.elementsEqual((half + "\n" + half).utf8))
+        #expect(try !hasFixedSpacing())
+        view.breakUndoCoalescing()
+        undo.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+        #expect(try hasFixedSpacing())
+    }
+
     @Test func displayPreferencesPreserveSourceSelectionAndUndoAcrossWrapChanges() throws {
         let source = "あ\tい う\n" + String(repeating: "日本語", count: 80)
         let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)

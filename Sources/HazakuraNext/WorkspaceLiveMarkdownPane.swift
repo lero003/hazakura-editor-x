@@ -41,7 +41,10 @@ struct WorkspaceLiveMarkdownPreview {
         let result: MarkdownPreview.Result
         do {
             if let render { result = try await render(snapshot.source) }
-            else { result = try await snapshot.renderForPane(preservesSoftBreaks: preservesSoftBreaks) }
+            else {
+                result = try await snapshot.renderForPane(preservesSoftBreaks: preservesSoftBreaks,
+                                                          sharedParse: session.liveMarkdownParse)
+            }
         } catch is CancellationError {
             return nil
         } catch {
@@ -68,7 +71,7 @@ struct WorkspaceLiveMarkdownPane: View {
     }
 
     var body: some View {
-        let mayRender = session.canOfferMarkdownPaneAction(for: revision)
+        let mayRender = session.canScheduleLiveMarkdownPreview(for: revision)
         let isCurrent = output?.revision == revision && session.markdownPreviewRevision == revision
         ZStack {
             if let output {
@@ -494,10 +497,11 @@ private struct ManuscriptImageRow: View {
 }
 
 private extension WorkspaceSession.MarkdownPreviewSnapshot {
-    func renderForPane(preservesSoftBreaks: Bool) async throws -> MarkdownPreview.Result {
+    func renderForPane(preservesSoftBreaks: Bool, sharedParse: MarkdownPreview.SharedParse? = nil) async throws -> MarkdownPreview.Result {
         try await MarkdownPreview.renderForWorkspacePreview(
             source, isHTMLDocument: isHTMLDocument,
-            preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: true, includesSourceOffsets: true
+            preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: true, includesSourceOffsets: true,
+            sharedParse: sharedParse
         )
     }
 }

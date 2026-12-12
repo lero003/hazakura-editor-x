@@ -247,8 +247,27 @@ extension WorkspaceSession {
         canOfferTabBarActions && paneComparisonReport == nil && markdownPreviewRevision == revision
     }
 
+    // Restrict handoff to the case where both projections can actually run.
+    var liveMarkdownParse: MarkdownPreview.SharedParse? {
+        guard writingOptions.livePreview, writingOptions.syntaxHighlighting, !isPreviewOnly,
+              markdownPreviewRevision != nil, let tab = tabs.selectedTab,
+              WorkspaceEditors.isMarkdownSyntaxFilename(tab.workspaceFilename) else { return nil }
+        return sharedMarkdownParse
+    }
+
     func canRenderLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> Bool {
-        canOfferMarkdownPaneAction(for: revision) && !hasNativeMarkedText
+        canScheduleLiveMarkdownPreview(for: revision) && !hasNativeMarkedText
+    }
+
+    func canScheduleLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> Bool {
+        // Find locks user actions but a recreated pane may still display
+        // the same committed text. Keep all other reservations in force.
+        guard !tabs.isComposing, pendingDiscard == nil,
+              paneComparisonReport == nil, markdownPreviewRevision == revision else { return false }
+        if let request = sourceSearchRequest {
+            guard request.documentID == revision.documentID, request.revision == revision.revision else { return false }
+        }
+        return !hasExclusiveOperation(excluding: .sourceSearch)
     }
 
     func captureManualMarkdownPanePreview(for revision: MarkdownPreviewRevision) -> MarkdownPreviewSnapshot? {

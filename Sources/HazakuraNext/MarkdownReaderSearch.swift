@@ -20,6 +20,61 @@ enum MarkdownReaderSearch {
         case matches([Int])
     }
 
+    struct Occurrence: Equatable, Sendable {
+        let block: Int
+        let cell: Int?
+        let range: NSRange
+        let length: Int
+
+        var fraction: Double {
+            (Double(range.location) + Double(range.length) / 2) / Double(max(1, length))
+        }
+    }
+
+    enum OccurrenceResult: Equatable, Sendable {
+        case emptyQuery
+        case queryTooLong
+        case matches([Occurrence])
+    }
+
+    /// One reader snapshot is capped at 256 KiB. Match the rendered UTF-16
+    /// string, retaining actual match lengths for canonically equivalent text.
+    @concurrent
+    static func occurrences(_ query: String, in blocks: [MarkdownPreview.Block]) async throws -> OccurrenceResult {
+        try Task.checkCancellation()
+        let needle: String
+        switch validate(query) {
+        case .emptyQuery: return .emptyQuery
+        case .queryTooLong: return .queryTooLong
+        case .needle(let value): needle = value
+        }
+        var hits: [Occurrence] = []
+        func collect(_ runs: [MarkdownPreview.Run], block: Int, cell: Int? = nil) throws {
+            try Task.checkCancellation()
+            let text = runs.map(\.text).joined() as NSString
+            var start = 0
+            while start < text.length {
+                if hits.count.isMultiple(of: 128) { try Task.checkCancellation() }
+                let span = NSRange(location: start, length: text.length - start)
+                let range = text.range(of: needle, options: .caseInsensitive, range: span)
+                guard range.location != NSNotFound, range.length > 0 else { break }
+                hits.append(Occurrence(block: block, cell: cell, range: range, length: text.length))
+                start = range.upperBound
+            }
+        }
+        for (index, block) in blocks.enumerated() {
+            if let table = block.table {
+                for (cell, runs) in table.rows.joined().enumerated() {
+                    try collect(runs, block: index, cell: cell)
+                }
+            } else {
+                try collect(block.runs, block: index)
+            }
+        }
+        try Task.checkCancellation()
+        return .matches(hits)
+    }
+
     struct BookMatch: Equatable, Sendable {
         let sectionID: UUID
         let blockIndex: Int
@@ -34,11 +89,14 @@ enum MarkdownReaderSearch {
     /// Pass the full rendered array so the returned indices stay global in chapter view.
     @concurrent
     static func search(_ query: String, in blocks: [MarkdownPreview.Block]) async throws -> Result {
-        try Task.checkCancellation()
-        switch validate(query) {
+        switch try await occurrences(query, in: blocks) {
         case .emptyQuery: return .emptyQuery
         case .queryTooLong: return .queryTooLong
-        case .needle(let needle): return .matches(try matchingBlockIndices(for: needle, in: blocks))
+        case .matches(let hits):
+            var indices: [Int] = []
+            for hit in hits where indices.last != hit.block { indices.append(hit.block) }
+            try Task.checkCancellation()
+            return .matches(indices)
         }
     }
 

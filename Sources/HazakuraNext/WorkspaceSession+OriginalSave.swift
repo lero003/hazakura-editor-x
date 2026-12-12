@@ -2,8 +2,25 @@ import AppKit
 import Foundation
 import HazakuraNextCore
 import HazakuraNextEditor
+#if DEBUG
+import os
+#endif
 
 extension WorkspaceSession {
+    #if DEBUG
+    private static let saveSignposter = OSSignposter(subsystem: "dev.hazakura.editor-x.dev", category: "OriginalSave")
+    #endif
+
+    /// Development profiling uses fixed phase names only. No file identifiers,
+    /// paths, manuscript contents or operation results enter the trace.
+    private static func timedSavePhase<T>(_ name: StaticString, _ action: @MainActor () async throws -> T) async rethrows -> T {
+        #if DEBUG
+        let interval = saveSignposter.beginInterval(name, id: saveSignposter.makeSignpostID())
+        defer { saveSignposter.endInterval(name, interval) }
+        #endif
+        return try await action()
+    }
+
     struct OriginalSaveConflict {
         let id: UUID
         let language: WorkspaceMenuLanguage
@@ -639,7 +656,9 @@ extension WorkspaceSession {
                 }
             }
             do {
-                try await recovery.checkpointBeforeOriginalSave(attempt.draft, revalidate: requireCurrentTarget)
+                try await Self.timedSavePhase("Checkpoint") {
+                    try await recovery.checkpointBeforeOriginalSave(attempt.draft, revalidate: requireCurrentTarget)
+                }
                 try requireCurrentTarget()
             } catch is CancellationError {
                 if window === owner {
@@ -660,7 +679,9 @@ extension WorkspaceSession {
             clearOriginalAccessRefusal(for: id)
             do {
                 // The same selection is held through the actual writer, even if the window detaches.
-                let receipt = try await write(attempt, access.url)
+                let receipt = try await Self.timedSavePhase("VerifyAndWrite") {
+                    try await write(attempt, access.url)
+                }
                 guard window === owner, originalSaveAttemptID == attempt.id,
                       selectedOriginalAccess[id] === access else { return }
                 guard receipt.attemptID == attempt.id else {
@@ -682,17 +703,23 @@ extension WorkspaceSession {
                         // that success into a save failure or affect any later edit.
                         let cleanupFailed: Bool
                         do {
-                            try await recovery.removeSavedCheckpoint(attempt.draft)
+                            try await Self.timedSavePhase("RemoveCheckpoint") {
+                                try await recovery.removeSavedCheckpoint(attempt.draft)
+                            }
                             cleanupFailed = false
                         } catch {
                             cleanupFailed = true
                         }
                         guard window === owner, selectedOriginalAccess[id] === access else { return }
-                        let historyCarryFailed = await carryForwardSavedVersionHistory(receipt, attempt: attempt, original: access.url)
+                        let historyCarryFailed = await Self.timedSavePhase("SavedHistory") {
+                            await carryForwardSavedVersionHistory(receipt, attempt: attempt, original: access.url)
+                        }
                         guard window === owner, selectedOriginalAccess[id] === access else { return }
                         let listRefreshFailed: Bool
                         if case let .saved(saved) = receipt.outcome {
-                            listRefreshFailed = await refreshSidebarAfterSave(of: saved, at: access.url)
+                            listRefreshFailed = await Self.timedSavePhase("RefreshSidebar") {
+                                await refreshSidebarAfterSave(of: saved, at: access.url)
+                            }
                         } else {
                             listRefreshFailed = false
                         }

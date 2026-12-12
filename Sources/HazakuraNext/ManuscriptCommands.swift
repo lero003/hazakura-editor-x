@@ -86,6 +86,7 @@ extension WorkspaceSession {
 
     func runManuscriptCommand(_ command: ManuscriptCommand) {
         guard canRunManuscriptCommand(command) else { return }
+        if manuscriptReview != nil { dismissManuscriptNotice() }
         if command == .dictation { startManuscriptDictation(); return }
         cancelManuscriptCheck()
         if command == .typewriter { typewriterScroll.toggle(); return }
@@ -119,8 +120,7 @@ extension WorkspaceSession {
             if command == .clearMarks {
                 _ = TextKitEditor.showReviewMarks([], target: target, window: window, documentID: tab.id)
                 dismissManuscriptNotice()
-            } else if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id,
-                                                    onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) {
+            } else if installManuscriptReview(ranges, target: target, tab: tab, window: window, navigable: false) {
                 manuscriptNotice(savedMenuLanguage.title("強調した箇所：\(ranges.count)件", "Highlighted ranges: \(ranges.count)", "きょうちょう：\(ranges.count)けん"))
             }
             return

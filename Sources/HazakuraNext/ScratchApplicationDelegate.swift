@@ -37,7 +37,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
     private var canRecoverEdits: Bool { recovery != nil && !recoveryUnavailable }
     private let windowTitle: String
     private let applicationName: String
-    private let presentExit: PresentExit
+    private let presentExit: PresentExit?
     private let replyToQuit: ReplyToQuit
 
     init(
@@ -75,11 +75,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         self.extensionConfiguration = isDirectRelease ? nil : extensionConfiguration
         self.windowTitle = windowTitle
         self.applicationName = applicationName
-        let includesRecovery = recovery != nil
-        self.presentExit = presentExit ?? { window, ticket, save, completion in
-            Self.presentNativeExit(window, ticket, includesRecovery: includesRecovery,
-                                   language: appearanceStore?.loadMenuLanguage() ?? .japanese, save: save, completion)
-        }
+        self.presentExit = presentExit
         self.replyToQuit = replyToQuit
     }
 
@@ -303,7 +299,14 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         } else {
             save = nil
         }
-        presentExit(window, ticket, save) { [weak self, weak window] discard in
+        let presenter: PresentExit = presentExit ?? { [weak self] window, ticket, save, completion in
+            guard let self, let session = self.session else { completion(false); return }
+            let language = self.appearanceStore?.loadMenuLanguage() ?? .japanese
+            Self.presentNativeExit(window, ticket, includesRecovery: self.recovery != nil,
+                                   language: language, drafts: session.exitDraftList(in: language),
+                                   save: save, completion)
+        }
+        presenter(window, ticket, save) { [weak self, weak window] discard in
             guard let self, presentedExit == ticket, exitCleanupTask == nil, !isSavingBeforeExit else { return }
             guard let window, window === self.window, let session else {
                 presentedExit = nil
@@ -342,6 +345,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         _ ticket: WindowExitGate.Ticket,
         includesRecovery: Bool,
         language: WorkspaceMenuLanguage,
+        drafts: String?,
         save: SaveBeforeClose?,
         _ completion: @escaping @MainActor (Bool) -> Void
     ) {
@@ -353,6 +357,7 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
             ? .application(count: ticket.count) : .window(count: ticket.count)
         let alert = DraftDiscardAlert.make(scope: scope, language: language, includesRecovery: includesRecovery,
                                            offersSaveAndClose: save != nil)
+        if let drafts { alert.informativeText += "\n\n" + drafts }
         let sheet = alert.window
         alert.beginSheetModal(for: window) { [weak window] result in
             guard let save, result == .alertThirdButtonReturn else {
@@ -537,7 +542,9 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         view.addItem(.separator())
         addCommand(language.title("執筆位置をプレビューに表示", "Show Writing Position in Preview", "しっぴついちをぷれびゅーにひょうじ"),
                    #selector(showWritingPosition(_:)), "p", to: view, modifiers: [.command, .option])
-        addCommand(language.title("Markdownプレビュー…", "Markdown Preview…", "Markdownぷれびゅー…"), #selector(previewMarkdown(_:)), "", to: view)
+        addCommand(language.openInReaderTitle, #selector(previewMarkdown(_:)), "", to: view,
+                   help: language.title("リーダーでMarkdownプレビューを開きます", "Open Markdown Preview in Reader",
+                                        "りーだーでMarkdownぷれびゅーをひらきます"))
         addCommand(language.title("開いている原稿を続けて読む…", "Read Open Manuscripts Together…", "ひらいているげんこうをつづけてよむ…"), #selector(previewBook(_:)), "", to: view)
         addCommand(language.title("表示中のフォルダの原稿を続けて読む…", "Read Manuscripts in Current Folder…",
                                   "ひょうじちゅうのふぉるだのげんこうをつづけてよむ…"), #selector(previewWorkspaceBook(_:)), "", to: view)
@@ -880,5 +887,24 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         case #selector(redo(_:)): activeUndoManager?.canRedo == true
         default: true
         }
+    }
+}
+
+extension WorkspaceSession {
+    func exitDraftList(in language: WorkspaceMenuLanguage) -> String? {
+        let dirty = tabs.tabs.filter(\.isDirty)
+        guard dirty.count > 1 else { return nil }
+        let groups = Dictionary(grouping: dirty) { originalSaveConflicts[$0.id] != nil }
+        let ordered = (groups[true] ?? []) + (groups[false] ?? [])
+        var names = ordered.prefix(6).map { tab in
+            let title = tabDisplayTitle(for: tab, in: language)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let name = title.count > 36 ? title.prefix(24) + "…" + title.suffix(10) : title[...]
+            let conflict = originalSaveConflicts[tab.id] == nil ? "" : language.title("（競合あり）", " (conflict)", "（きょうごうあり）")
+            return "• " + name + conflict
+        }
+        let more = dirty.count - names.count
+        if more > 0 { names.append(language.title("ほか\(more)件", "\(more) more", "ほか\(more)けん")) }
+        return names.joined(separator: "\n")
     }
 }

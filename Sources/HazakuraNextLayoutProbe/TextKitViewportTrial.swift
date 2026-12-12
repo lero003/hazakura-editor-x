@@ -71,12 +71,12 @@ enum TextKitViewportTrial {
                                          endViewportMicroseconds: endLayout)
     }
 
-    static func measureEditing(source: String) -> EditingProbeCommand.Sample? {
+    static func measureEditing(source: String, repeatedResize: Bool) -> EditingProbeCommand.Sample? {
         _ = NSApplication.shared
-        return autoreleasepool { measureEditingInWindow(source: source) }
+        return autoreleasepool { measureEditingInWindow(source: source, repeatedResize: repeatedResize) }
     }
 
-    private static func measureEditingInWindow(source: String) -> EditingProbeCommand.Sample? {
+    private static func measureEditingInWindow(source: String, repeatedResize: Bool) -> EditingProbeCommand.Sample? {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: wide), styleMask: [.titled],
                               backing: .buffered, defer: true)
         defer { window.contentView = nil }
@@ -103,20 +103,91 @@ enum TextKitViewportTrial {
         guard layOutFirstFragment(layout) else { return nil }
         let edit = microseconds(since: editStart)
 
-        let resizeStart = ContinuousClock.now
-        window.setContentSize(narrow)
-        scroll.layoutSubtreeIfNeeded()
-        guard layOutFirstFragment(layout) else { return nil }
-        let resize = microseconds(since: resizeStart)
-        guard abs(scroll.contentView.bounds.width - narrow.width) < 1,
-              container.size.width < initialContainerWidth,
-              textView.textLayoutManager === layout, !window.isVisible,
-              textView.selectedRange() == NSRange(location: 1, length: 0) else { return nil }
+        // Keep the first resize separate from the 15 round trips on the same window.
+        var steps: [EditingProbeCommand.ResizeStep] = []
+        for index in 0...(repeatedResize ? 30 : 0) {
+            let shrinking = index.isMultiple(of: 2)
+            let target = shrinking ? narrow : wide
+            let resizeStart = ContinuousClock.now
+            window.setContentSize(target)
+            let frame = microseconds(since: resizeStart)
+            scroll.layoutSubtreeIfNeeded()
+            let subtree = microseconds(since: resizeStart)
+            guard layOutFirstFragment(layout) else { return nil }
+            let elapsed = microseconds(since: resizeStart)
+            guard abs(scroll.contentView.bounds.width - target.width) < 1,
+                  shrinking ? container.size.width < initialContainerWidth : abs(container.size.width - initialContainerWidth) < 1,
+                  textView.textLayoutManager === layout, !window.isVisible,
+                  textView.selectedRange() == NSRange(location: 1, length: 0) else { return nil }
+            steps.append(.init(width: Int(target.width), setContentSizeMicroseconds: frame,
+                               layoutSubtreeMicroseconds: subtree - frame, viewportMicroseconds: elapsed - subtree))
+        }
         let edited = textView.string.utf8
         guard edited.first == 0x21, edited.dropFirst().elementsEqual(source.utf8) else { return nil }
 
         return .init(initialLayoutMicroseconds: initial, editAndLayoutMicroseconds: edit,
-                     resizeAndLayoutMicroseconds: resize)
+                     resizeAndLayoutMicroseconds: steps[0].total, resizeSteps: repeatedResize ? steps : nil)
+    }
+
+    /// Time successive committed characters including native publication and
+    /// layout at the actual edit, without timing the initial jump or verification.
+    static func measureTyping(source: String, at position: EditingProbeCommand.Position) -> [Int64]? {
+        _ = NSApplication.shared
+        let offset = switch position {
+        case .start: 0
+        case .middle: source.utf16.count / 2
+        case .end: source.utf16.count
+        }
+        let start = NSRange(location: offset, length: 0)
+        guard let insertion = Range(start, in: source) else { return nil }
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: wide), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        defer { window.contentView = nil }
+        var published = ""
+        var commits = 0
+        let coordinator = TextKitEditor(initialText: source) {
+            published = $0
+            commits += 1
+        }.makeCoordinator()
+        defer { withExtendedLifetime(coordinator) {} }
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
+        scroll.scrollerStyle = .overlay
+        scroll.frame = NSRect(origin: .zero, size: wide)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        guard let view = scroll.documentView as? NSTextView, let layout = view.textLayoutManager,
+              let manager = layout.textContentManager else { return nil }
+        view.setSelectedRange(start)
+        view.scrollRangeToVisible(start)
+        layout.textViewportLayoutController.layoutViewport()
+        let input = "今日も川辺を歩いた。"
+        var samples: [Int64] = []
+        var cursor = offset
+        for character in input {
+            let value = String(character)
+            let caret = NSRange(location: cursor, length: 0)
+            let elapsed: Int64? = autoreleasepool {
+                let begin = ContinuousClock.now
+                view.insertText(value, replacementRange: caret)
+                layout.textViewportLayoutController.layoutViewport()
+                guard let location = manager.location(layout.documentRange.location, offsetBy: cursor),
+                      let end = manager.location(location, offsetBy: value.utf16.count),
+                      let range = NSTextRange(location: location, end: end) else { return nil }
+                layout.ensureLayout(for: range)
+                let duration = microseconds(since: begin)
+                guard layout.textLayoutFragment(for: location)?.textLineFragments.isEmpty == false else { return nil }
+                return duration
+            }
+            guard let elapsed else { return nil }
+            cursor += value.utf16.count
+            samples.append(elapsed)
+            guard view.selectedRange() == NSRange(location: cursor, length: 0), commits == samples.count else { return nil }
+        }
+        var expected = source
+        expected.replaceSubrange(insertion, with: input)
+        guard !window.isVisible, view.textLayoutManager === layout,
+              published.utf8.elementsEqual(expected.utf8), view.string.utf8.elementsEqual(expected.utf8) else { return nil }
+        return samples
     }
 
     private static func layOutFirstFragment(_ layout: NSTextLayoutManager) -> Bool {

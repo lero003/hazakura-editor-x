@@ -4,6 +4,63 @@ import Testing
 @testable import HazakuraNextEditor
 
 struct NativeEditAdmissionTests {
+    @Test func nativeBoundsAreConservativeAcrossBufferAndParagraphBoundaries() throws {
+        let limit = EditorSourceAdmission.maximumParagraphBytes
+        let manyLines = EditorSourceAdmission.maximumLineCount
+        for source in [
+            "短文か\u{3099}🌸\r\n",
+            String(repeating: String(repeating: "あ", count: 4095) + "\r\n", count: 70),
+            String(repeating: "あ", count: limit / 3) + "x",
+            String(repeating: "あ", count: limit / 3) + "\u{2028}\n次",
+            String(repeating: "x", count: limit) + "\u{0085}\n末尾",
+            String(repeating: "\r\n", count: manyLines - 1),
+            String(repeating: "\u{2029}", count: manyLines),
+            String(repeating: "a", count: limit + 1) + "\n"
+        ] {
+            let bound = NativeEditAdmission.lineUpperBound(in: NSMutableString(string: source))
+            if let exact = EditorSourceAdmission.admittedLineCount(in: source) {
+                let count = try #require(bound)
+                #expect(count >= exact && count <= manyLines)
+            } else {
+                #expect(bound == nil)
+            }
+        }
+    }
+
+    @Test func smallEditProofPreservesLimitsAtTheLastPermittedLine() throws {
+        let source = String(repeating: "\n", count: EditorSourceAdmission.maximumLineCount - 2)
+        let input = try admittedSource(source)
+        let end = NSRange(location: input.length, length: 0)
+        expectEdit(in: input, range: end, replacement: "\u{2028}")
+        expectEdit(in: input, range: end, replacement: "\u{0085}\u{2029}", rejection: .tooManyLines)
+    }
+
+    @Test func joiningParagraphsAtTheExactByteLimitAgreesWithAFullScan() throws {
+        let half = String(repeating: "日", count: EditorSourceAdmission.maximumParagraphBytes / 6)
+        let left = half + "🙂"
+        let seam = "\r\n中\u{2029}"
+        let offset = left.utf16.count
+        for extra in ["", "x"] {
+            let source = left + seam + extra + half
+            let input = try admittedSource(source)
+            let join = NSRange(location: offset, length: seam.utf16.count)
+            expectEdit(in: input, range: join, replacement: "",
+                       rejection: extra.isEmpty ? nil : .paragraphTooLong)
+            // Leave the CR behind, or keep PS. Both still separate the two ends.
+            expectEdit(in: input, range: NSRange(location: offset + 1, length: join.length - 1), replacement: "")
+            expectEdit(in: input, range: NSRange(location: offset, length: join.length - 1), replacement: "")
+        }
+    }
+
+    @Test func deletingAcrossParagraphsKeepsSoftBreaksInTheByteBudget() throws {
+        let part = String(repeating: "あ", count: 175_000)
+        let source = part + "\u{2028}\r\n中\n\u{0085}" + part
+        let input = try admittedSource(source)
+        expectEdit(in: input, range: NSRange(location: 175_001, length: 4),
+                   replacement: "", rejection: .paragraphTooLong)
+        expectEdit(in: input, range: NSRange(location: 175_002, length: 3), replacement: "")
+    }
+
     @Test(arguments: ["\r", "\n", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"])
     func ordinaryInsertionRespectsSoftAndHardBreaks(_ separator: String) {
         let prefix = String(repeating: "a", count: EditorSourceAdmission.maximumParagraphBytes - separator.utf8.count)

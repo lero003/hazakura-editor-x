@@ -59,6 +59,7 @@ struct WorkspaceEditors: View {
                 ) { source in
                     session.applyCommittedSource(source, to: id)
                 }
+                .sharingMarkdownParse(isSelected ? session.liveMarkdownParse : nil)
                 .trackingCommittedChanges { changes, source in
                     session.prepareNavigationHistory(for: id, changes: changes, source: source)
                 }
@@ -93,8 +94,8 @@ struct WorkspaceEditors: View {
                             Image(systemName: "pencil.line")
                                 .font(.system(size: 20, weight: .light))
                                 .foregroundStyle(theme.accent.opacity(0.6))
-                            Text(language.title("ここをクリックして書き始める", "Click here to start writing",
-                                                "ここをくりっくしてかきはじめる"))
+                            Text(language.title("ここに本文を書き始めましょう", "Start writing here",
+                                                "ここにほんぶんをかきはじめましょう"))
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(theme.mutedText)
                             Text(language.title("⌘O でファイルを開く · ⌘T で新しいタブ",
@@ -107,7 +108,7 @@ struct WorkspaceEditors: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if isSelected, let markers = session.sourceMarkers {
+                    if isSelected, let markers = session.sourceMarkers ?? session.manuscriptReview?.markers {
                         SearchMarkerStrip(markers: markers)
                     }
                 }

@@ -78,92 +78,88 @@ struct InlineDiffWorkspaceView: View {
         .onExitCommand(perform: close)
     }
 
-    @ViewBuilder
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            switch target {
-            case .original(let report):
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                switch target {
+                case .original(let report):
                     Text(language.originalComparisonHeading)
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                    Text(language.title(
-                        "読み取り専用・比較では原本の上書き権限を付与しません",
-                        "Read-only comparison",
-                        "よみとりせんよう"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(theme.mutedText)
-                }
-
-                Picker("", selection: $originalMode) {
-                    Text(language.title("行の差分", "Line Diff", "ぎょうのちがい")).tag(OriginalViewMode.difference)
-                    Text(language.title("版ごとに読む", "Read by Version", "はんごとによむ")).tag(OriginalViewMode.versions)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
-
-                if originalMode == .difference {
-                    Picker("", selection: $pair) {
-                        ForEach(ComparisonLineDiffPair.allCases, id: \.self) { option in
-                            Text(option.title(in: language)).tag(option)
+                    Text(language.title("読み取り専用", "Read-only", "よみとりせんよう"))
+                        .font(.caption)
+                        .foregroundStyle(theme.mutedText)
+                        .help(language.title("比較では原本の上書き権限を付与しません",
+                                             "Comparison does not grant overwrite permission.",
+                                             "くらべるだけではうわがきできません"))
+                    Spacer(minLength: 0)
+                    Button { showsOriginalDetails.toggle() } label: {
+                        Label(language.title("詳細", "Details", "しょうさい"), systemImage: "info.circle")
+                    }
+                    .labelStyle(.iconOnly)
+                    .help(language.title("詳細", "Details", "しょうさい"))
+                    .popover(isPresented: $showsOriginalDetails, arrowEdge: .bottom) {
+                        OriginalComparisonSummary(comparison: report.comparison, language: language)
+                            .padding(16)
+                            .frame(width: 420)
+                    }
+                    if report.comparison.diskStatus == .modified {
+                        let title = language.title("ディスク版を別タブで開く", "Open Disk Version", "でぃすくばんをひらく")
+                        Button { session.openComparedDisk(report.id) } label: {
+                            ViewThatFits(in: .horizontal) {
+                                Text(title)
+                                Image(systemName: "plus.square.on.square")
+                            }
                         }
+                        .help(title)
+                        .accessibilityLabel(title)
+                        .disabled(!session.canOpenComparedDisk(report.id))
+                    }
+                case .tabs(let report):
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(language.title("タブの比較", "Tab Comparison", "たぶのくらべあわせ"))
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(verbatim: "\(report.beforeTitle)  →  \(report.afterTitle)")
+                            .font(.caption)
+                            .foregroundStyle(theme.mutedText)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Button(action: close) {
+                    Label(language.title("比較を閉じる", "Done", "とじる"), systemImage: "xmark")
+                }
+                .keyboardShortcut(.cancelAction)
+                .fixedSize()
+            }
+            if case .original = target {
+                HStack(spacing: 10) {
+                    Picker(language.title("表示", "View", "ひょうじ"), selection: $originalMode) {
+                        Text(language.title("行の差分", "Line Diff", "ぎょうのちがい")).tag(OriginalViewMode.difference)
+                        Text(language.title("版ごとに読む", "Read by Version", "はんごとによむ")).tag(OriginalViewMode.versions)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 360)
-                }
-
-                Button {
-                    showsOriginalDetails.toggle()
-                } label: {
-                    Label(language.title("詳細", "Details", "しょうさい"), systemImage: "info.circle")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .popover(isPresented: $showsOriginalDetails, arrowEdge: .bottom) {
-                    OriginalComparisonSummary(comparison: report.comparison, language: language)
-                        .padding(16)
-                        .frame(width: 420)
-                }
-
-                Spacer(minLength: 8)
-
-                if report.comparison.diskStatus == .modified {
-                    Button(language.title(
-                        "ディスク版を別タブで開く",
-                        "Open Disk Version",
-                        "でぃすくばんをひらく"
-                    )) {
-                        session.openComparedDisk(report.id)
+                    .fixedSize()
+                    if originalMode == .difference {
+                        Picker(language.title("比較対象", "Compare", "くらべるはん"), selection: $pair) {
+                            ForEach(ComparisonLineDiffPair.allCases, id: \.self) { option in
+                                Text(option.purpose(in: language)).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 210)
+                        .help(pair.title(in: language))
                     }
-                    .controlSize(.small)
-                    .disabled(!session.canOpenComparedDisk(report.id))
                 }
-
-            case .tabs(let report):
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(language.title("タブの比較", "Tab Comparison", "たぶのくらべあわせ"))
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: "\(report.beforeTitle)  →  \(report.afterTitle)")
-                        .font(.caption)
-                        .foregroundStyle(theme.mutedText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
             }
-
-            Button(action: close) {
-                Label(language.title("比較を閉じる", "Done", "とじる"), systemImage: "xmark")
-            }
-            .keyboardShortcut(.cancelAction)
-            .controlSize(.small)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .lineLimit(1)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(theme.chrome)
     }
 
@@ -381,8 +377,20 @@ struct SideBySideDiffPane: View {
                     Divider().overlay(theme.border)
                     if usesSideBySide {
                         sideBySideColumnHeaders
-                        Divider().overlay(theme.border)
+                    } else {
+                        HStack(spacing: 16) {
+                            Text(verbatim: "−  " + beforeLabel)
+                            Text(verbatim: "+  " + afterLabel)
+                        }
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.mutedText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
                     }
+                    Divider().overlay(theme.border)
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(projected.items) { item in
@@ -390,6 +398,7 @@ struct SideBySideDiffPane: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(usesSideBySide)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in

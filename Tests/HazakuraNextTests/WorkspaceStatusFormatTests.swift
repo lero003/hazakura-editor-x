@@ -6,6 +6,43 @@ import Testing
 
 @MainActor
 struct WorkspaceStatusFormatTests {
+    @Test func summaryCountsGraphemesAndOnlyPhysicalLineBreaks() throws {
+        let source = "か\u{3099}\r\n👩‍💻\n\r行\u{2028}末"
+        let summary = try WorkspaceStatusBar.countSource(source)
+        #expect(summary.characters == 8)
+        #expect(summary.lines == 4)
+        #expect(summary.bytes == source.utf8.count)
+        #expect(summary.lineEndings == .mixed)
+    }
+
+    @Test func quitListsOnlyDirtyTabsWithKnownConflictsFirst() throws {
+        let session = WorkspaceSession(source: "")
+        let first = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("一", to: first)
+        #expect(session.exitDraftList(in: .japanese) == nil)
+        session.newTab()
+        let second = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("二", to: second)
+        session.newTab()
+        session.recordOriginalSaveConflict(.init(id: UUID(), language: .japanese), for: second)
+        let lines = try #require(session.exitDraftList(in: .japanese)).split(separator: "\n")
+        #expect(lines.count == 2)
+        #expect(lines.first?.contains("競合あり") == true)
+        #expect(lines.last?.contains("競合あり") == false)
+    }
+
+    @Test func suggestOnlyBoundedStandaloneHeadingNames() {
+        let suggest = WorkspaceFilePanels.suggestedDraftFilename
+        #expect(suggest("\n  ## 雨あがりの手紙 ###\r\n本文") == "雨あがりの手紙.md")
+        #expect(suggest("# Test.md") == "Test.md")
+        #expect(suggest("# " + String(repeating: "風", count: 100))?.utf8.count == 153)
+        #expect(suggest("# 👩‍💻と原稿") == "👩‍💻と原稿.md")
+        for source in ["# .\u{301}hidden", "# ~\u{301}user", "# \u{200D}", "# ../窓", "# .hidden", "# /tmp", "# A:B", "# A\\B", "    # code", "#\t###",
+                       "#not", "本文\n# 見出し", "# A\u{202E}txt", "# " + String(repeating: "あ", count: 4_096)] {
+            #expect(suggest(source) == nil)
+        }
+    }
+
     @Test(arguments: [SelectedTextFile.LineEndings?.some(.mixed), nil])
     func editedOriginalUsesCurrentDetectionEvenWhenPending(_ detected: SelectedTextFile.LineEndings?) throws {
         let file = crlfSnapshot()

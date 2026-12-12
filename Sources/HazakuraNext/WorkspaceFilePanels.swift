@@ -751,6 +751,39 @@ final class WorkspaceFilePanels {
         }
     }
 
+    /// Inspect a bounded prefix only. Never pass path components or an
+    /// incomplete first line to NSSavePanel, even for a multi-MiB paragraph.
+    nonisolated static func suggestedDraftFilename(_ source: String) -> String? {
+        let bytes = source.utf8.prefix(4097)
+        let prefix = String(decoding: bytes, as: UTF8.self)
+        guard let line = prefix.split(whereSeparator: \.isNewline).first(where: {
+            !$0.allSatisfy(\.isWhitespace)
+        }), bytes.count <= 4096 || line.endIndex < prefix.endIndex else { return nil }
+        let spaces = line.prefix(while: { $0 == " " }).count
+        guard spaces < 4 else { return nil }
+        let heading = line.dropFirst(spaces)
+        let level = heading.prefix(while: { $0 == "#" }).count
+        let body = heading.dropFirst(level)
+        guard (1...6).contains(level), body.first == " " || body.first == "\t" else { return nil }
+        var words = body.split(whereSeparator: \.isWhitespace)
+        if words.last?.allSatisfy({ $0 == "#" }) == true { words.removeLast() }
+        let title = words.joined(separator: " ")
+        guard title.rangeOfCharacter(from: CharacterSet(charactersIn: "/:\\")) == nil,
+              !title.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) && $0.value != 0x200D
+              }) else { return nil }
+        var name = ""
+        for character in title {
+            guard name.utf8.count + character.utf8.count <= 150 else { break }
+            name.append(character)
+        }
+        name = name.trimmingCharacters(in: .whitespaces)
+        // A combining mark can join a leading dot or tilde into one Character.
+        guard let first = name.unicodeScalars.first, first != ".", first != "~",
+              !first.properties.isDefaultIgnorableCodePoint else { return nil }
+        return name.lowercased().hasSuffix(".md") ? name : name + ".md"
+    }
+
     private func withSelectedDestination(for purpose: SavePurpose, write: @MainActor (SelectedOpenAccess) async -> Void) async {
         guard !Task.isCancelled, savePanel == nil,
               let window = session.window, window.isVisible, window.isKeyWindow, window.attachedSheet == nil else { return }
@@ -779,7 +812,8 @@ final class WorkspaceFilePanels {
                 panel.message = language.title("\(encodingName)で保存します。既存のファイルは置き換えません。",
                                                "Save as \(encodingName). Existing files won’t be replaced.",
                                                "\(encodingName)でほぞんします。いまあるふぁいるはおきかえません。")
-                panel.nameFieldStringValue = language.title("名称未設定.md", "Untitled.md", "なまえなし.md")
+                panel.nameFieldStringValue = Self.suggestedDraftFilename(request.attempt.source)
+                    ?? language.title("名称未設定.md", "Untitled.md", "なまえなし.md")
             }
             panel.prompt = language.title("保存", "Save", "ほぞん")
             panel.allowedContentTypes = []

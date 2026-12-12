@@ -15,7 +15,7 @@ struct MarkdownPreviewReadingPane: View {
     let onClose: () -> Void
     let rememberReadingBlock: (Int) -> Void
     let readerIsCurrent: () -> Bool
-    let reveal: (MarkdownPreview.HeadingLocation) -> Void
+    let reveal: (Int) -> Void
     @State private var showsOutline = false
     @State private var readingBlock: Int
     @State private var pageJumpID = UUID()
@@ -25,7 +25,7 @@ struct MarkdownPreviewReadingPane: View {
     @State private var showsSearch = false
     @State private var searchQuery = ""
     @State private var searchRequest: MarkdownReaderSearch.Request?
-    @State private var searchResult: MarkdownReaderSearch.Result?
+    @State private var searchResult: MarkdownReaderSearch.OccurrenceResult?
     @State private var searchSelection = 0
     @FocusState private var searchFieldFocused: Bool
     @State private var isReturningHover = false
@@ -40,7 +40,7 @@ struct MarkdownPreviewReadingPane: View {
         onOpenLink: ((URL) -> Void)?,
         onClose: @escaping () -> Void,
         rememberReadingBlock: @escaping (Int) -> Void,
-        readerIsCurrent: @escaping () -> Bool, reveal: @escaping (MarkdownPreview.HeadingLocation) -> Void
+        readerIsCurrent: @escaping () -> Bool, reveal: @escaping (Int) -> Void
     ) {
         self.title = title
         self.blocks = blocks
@@ -90,7 +90,7 @@ struct MarkdownPreviewReadingPane: View {
         rememberReadingBlock(blockIndex)
     }
 
-    private var activeSearchBlock: Int? {
+    private var activeMatch: MarkdownReaderSearch.Occurrence? {
         guard case .matches(let matches) = searchResult, matches.indices.contains(searchSelection) else { return nil }
         return matches[searchSelection]
     }
@@ -111,7 +111,7 @@ struct MarkdownPreviewReadingPane: View {
         let next = searchSelection + step
         guard matches.indices.contains(next) else { return }
         searchSelection = next
-        jump(to: matches[next])
+        jump(to: matches[next].block)
     }
 
     var body: some View {
@@ -136,9 +136,17 @@ struct MarkdownPreviewReadingPane: View {
                         .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
                 }
                 MarkdownReaderPagePane(
-                    blocks: blocks, readingBlock: readingBlock, jumpID: pageJumpID, activeSearchBlock: activeSearchBlock,
+                    blocks: blocks, readingBlock: readingBlock, jumpID: pageJumpID, activeSearchBlock: activeMatch?.block,
+                    activeMatch: activeMatch,
                     isCurrent: { textSize == displayedSize && readerIsCurrent() },
-                    jump: jump(to:), reveal: reveal, textSize: displayedSize, language: language,
+                    jump: jump(to:), reveal: { reveal($0.utf16Offset) },
+                    revealParagraph: { index in
+                        guard readerIsCurrent(), blocks.indices.contains(index),
+                              let offset = blocks[index].paneSourceOffset else { return }
+                        recordReadingBlock(index)
+                        reveal(offset)
+                    },
+                    textSize: displayedSize, language: language,
                     workspaceFigureIndex: workspaceFigureIndex, workspaceImage: workspaceImage,
                     prefersSpread: $prefersSpread,
                     showsFooterSpreadToggle: false,
@@ -158,10 +166,10 @@ struct MarkdownPreviewReadingPane: View {
         }
         .task(id: submitted?.id) {
             guard let submitted, submitted.isActive(searchRequest, readerIsCurrent: readerIsCurrent) else { return }
-            guard let result = try? await MarkdownReaderSearch.search(submitted.query, in: blocks),
+            guard let result = try? await MarkdownReaderSearch.occurrences(submitted.query, in: blocks),
                   submitted.isActive(searchRequest, readerIsCurrent: readerIsCurrent) else { return }
             searchResult = result
-            if case .matches(let matches) = result, let first = matches.first { jump(to: first) }
+            if case .matches(let matches) = result, let first = matches.first { jump(to: first.block) }
         }
     }
 

@@ -9,9 +9,11 @@ struct MarkdownReaderPagePane: View {
     let readingBlock: Int
     let jumpID: UUID
     let activeSearchBlock: Int?
+    var activeMatch: MarkdownReaderSearch.Occurrence? = nil
     let isCurrent: () -> Bool
     let jump: (Int) -> Void
     let reveal: ((MarkdownPreview.HeadingLocation) -> Void)?
+    var revealParagraph: ((Int) -> Void)? = nil
     var textSize: MarkdownReaderTextSize = .standard
     var language: WorkspaceMenuLanguage = .japanese
     var workspaceFigureIndex: (() -> Int?)? = nil
@@ -27,6 +29,23 @@ struct MarkdownReaderPagePane: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewport: CGSize?
     @State private var completed: (key: LayoutKey, measurement: Measurement?)?
+
+    private var readingAnchor: UnitPoint {
+        guard let activeMatch, activeMatch.block == readingBlock,
+              blocks.indices.contains(readingBlock) else { return .top }
+        return Self.searchAnchor(for: activeMatch, in: blocks[readingBlock])
+    }
+
+    nonisolated static func searchAnchor(for match: MarkdownReaderSearch.Occurrence,
+                                         in block: MarkdownPreview.Block) -> UnitPoint {
+        guard let cell = match.cell else { return UnitPoint(x: 0.5, y: match.fraction) }
+        // Only the block has a stable scroll target. Approximate the position
+        // inside an oversized table without forcing layout of its offscreen rows.
+        guard let rows = block.table?.rows, let columns = rows.first?.count, columns > 0,
+              cell >= 0, rows.indices.contains(cell / columns) else { return .top }
+        return UnitPoint(x: (CGFloat(cell % columns) + 0.5) / CGFloat(columns),
+                         y: (CGFloat(cell / columns) + 0.5) / CGFloat(rows.count))
+    }
 
     private var bookSize: CGSize? {
         guard let viewport else { return nil }
@@ -140,12 +159,21 @@ struct MarkdownReaderPagePane: View {
                         // Even when a block cannot be measured, keep the manuscript readable a block at a time.
                         let fallbackBlock = blocks[readingBlock]
                         let fallbackAxes: Axis.Set = Self.requiresHorizontalPageScroll(fallbackBlock) ? [.horizontal, .vertical] : .vertical
-                        ScrollView(fallbackAxes) {
-                            MarkdownReaderBlockRow(block: fallbackBlock, isSearchResult: activeSearchBlock == readingBlock,
-                                                   reveal: reveal, textSize: textSize,
-                                                   availableWidth: activeContent.map { max(1, $0.width - 2 * LayoutKey.padding) },
-                                                   onOpenLink: onOpenLink, language: language)
-                                .padding(LayoutKey.padding)
+                        ScrollViewReader { scroll in
+                            ScrollView(fallbackAxes) {
+                                MarkdownReaderBlockRow(block: fallbackBlock, isSearchResult: activeSearchBlock == readingBlock,
+                                                       reveal: reveal,
+                                                       revealParagraph: revealParagraph.map { action in { action(readingBlock) } },
+                                                       match: activeMatch?.block == readingBlock ? activeMatch : nil,
+                                                       textSize: textSize,
+                                                       availableWidth: activeContent.map { max(1, $0.width - 2 * LayoutKey.padding) },
+                                                       onOpenLink: onOpenLink, language: language)
+                                    .padding(LayoutKey.padding)
+                                    .id(readingBlock)
+                            }
+                            .onChange(of: jumpID, initial: true) {
+                                scroll.scrollTo(readingBlock, anchor: readingAnchor)
+                            }
                         }
                         .id(readingBlock)
                         .frame(width: activeBook?.width, height: activeBook?.height)
@@ -256,6 +284,13 @@ struct MarkdownReaderPagePane: View {
                 VStack(alignment: .leading, spacing: LayoutKey.spacing) {
                     ForEach(page.range, id: \.self) { index in
                         key.row(blocks[index], isSearchResult: index == activeSearchBlock, reveal: revealHeading,
+                                revealParagraph: revealParagraph.map { action in
+                                    {
+                                        guard key == layoutKey, completed?.key == key, isCurrent() else { return }
+                                        action(index)
+                                    }
+                                },
+                                match: activeMatch?.block == index ? activeMatch : nil,
                                 figure: visibleFigure(at: index, key: key), onOpenLink: onOpenLink)
                             .frame(minHeight: measurement.rowHeights[index], alignment: .topLeading)
                             .id(index)
@@ -268,7 +303,9 @@ struct MarkdownReaderPagePane: View {
             }
             .onChange(of: jumpID, initial: true) {
                 // A repeated outline/search jump can target the same block of a scrolled page.
-                if page.range.contains(readingBlock) { scroll.scrollTo(readingBlock, anchor: .top) }
+                if page.range.contains(readingBlock) {
+                    scroll.scrollTo(readingBlock, anchor: readingAnchor)
+                }
             }
         }
         .id(page.range.lowerBound)
@@ -479,6 +516,8 @@ struct MarkdownReaderPagePane: View {
 
         @MainActor func row(_ block: MarkdownPreview.Block, isSearchResult: Bool,
                             reveal: ((MarkdownPreview.HeadingLocation) -> Void)?,
+                            revealParagraph: (() -> Void)? = nil,
+                            match: MarkdownReaderSearch.Occurrence? = nil,
                             figure: (image: CGImage, fallback: String)? = nil,
                             onOpenLink: ((URL) -> Void)? = nil) -> some View {
             let allowsOverflow = MarkdownReaderPagePane.requiresHorizontalPageScroll(block)
@@ -488,6 +527,7 @@ struct MarkdownReaderPagePane: View {
                                                   isSearchResult: isSearchResult)
                 } else {
                     MarkdownReaderBlockRow(block: block, isSearchResult: isSearchResult, reveal: reveal,
+                                           revealParagraph: revealParagraph, match: match,
                                            textSize: textSize, availableWidth: rowWidth,
                                            onOpenLink: onOpenLink, language: language)
                 }

@@ -197,8 +197,8 @@ private struct WorkspaceWindowContent: View {
             rememberReadingBlock: { index, anchor in
                 session.rememberMarkdownReadingPosition(index, previewID: preview.id, anchor: anchor)
             }
-        ) { location in
-            session.requestMarkdownReveal(preview.id, offset: location.utf16Offset)
+        ) { offset in
+            session.requestMarkdownReveal(preview.id, offset: offset)
         }
     }
 

@@ -6,6 +6,8 @@ enum EditingProbeCommand {
     enum Profile: String, CaseIterable, Sendable {
         case smallShort = "256k-short"
         case smallJapanese = "256k-japanese"
+        case singleJapanese = "256k-japanese-single-line"
+        case nearLimitJapanese = "1023k-japanese-single-line"
         case smallSingleLine = "256k-single-line"
         case limitShort = "2m-short"
         case limitJapanese = "2m-japanese"
@@ -17,7 +19,8 @@ enum EditingProbeCommand {
         func makeSource() -> String {
             let size: Int
             switch self {
-            case .smallShort, .smallJapanese, .smallSingleLine: size = 256 * 1024
+            case .smallShort, .smallJapanese, .singleJapanese, .smallSingleLine: size = 256 * 1024
+            case .nearLimitJapanese: size = 1023 * 1024 // Allow room for the full typing sequence.
             case .limitShort, .limitJapanese, .limitSingleLine, .twoMiBJapaneseParagraphs: size = 2 * 1024 * 1024
             case .fiveMiBJapaneseParagraphs: size = 5 * 1024 * 1024
             case .tenMiBJapaneseParagraphs: size = 10 * 1024 * 1024
@@ -26,8 +29,12 @@ enum EditingProbeCommand {
             switch self {
             case .smallShort, .limitShort:
                 line = "name=synthetic-document; mode=edit; enabled=true; value=0123456\n"
-            case .smallJapanese, .limitJapanese:
+            case .smallJapanese, .limitJapanese, .singleJapanese, .nearLimitJapanese:
                 line = "春の川辺で、風に揺れる桜の花びらを見送りました。\n"
+                if self == .singleJapanese || self == .nearLimitJapanese {
+                    return String(repeating: String(line.dropLast()) + " ", count: size / line.utf8.count)
+                        + String(repeating: "x", count: size % line.utf8.count)
+                }
             case .smallSingleLine, .limitSingleLine:
                 return String(repeating: "x", count: size)
             case .twoMiBJapaneseParagraphs, .fiveMiBJapaneseParagraphs, .tenMiBJapaneseParagraphs:
@@ -53,10 +60,48 @@ enum EditingProbeCommand {
         }
     }
 
+    enum Position: String, CaseIterable, Sendable {
+        case start, middle, end
+    }
+
+    struct Typing: Encodable {
+        let profile: String
+        let position: String
+        let sourceUTF8Bytes: Int
+        let insertAndLayoutMicroseconds: [Int64]
+
+        static func request(_ arguments: [String]) -> (Profile, Position)? {
+            guard arguments.count == 3, arguments[0] == "--measure-typing",
+                  let profile = Profile(rawValue: arguments[1]), profile != .limitSingleLine,
+                  let position = Position(rawValue: arguments[2]) else { return nil }
+            return (profile, position)
+        }
+
+        @MainActor
+        static func measure(_ profile: Profile, at position: Position) throws -> String? {
+            let source = profile.makeSource()
+            guard let samples = TextKitViewportTrial.measureTyping(source: source, at: position) else { return nil }
+            let result = Self(profile: profile.rawValue, position: position.rawValue, sourceUTF8Bytes: source.utf8.count,
+                              insertAndLayoutMicroseconds: samples)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return String(decoding: try encoder.encode(result), as: UTF8.self)
+        }
+    }
+
+    struct ResizeStep: Encodable {
+        let width: Int
+        let setContentSizeMicroseconds: Int64
+        let layoutSubtreeMicroseconds: Int64
+        let viewportMicroseconds: Int64
+        var total: Int64 { setContentSizeMicroseconds + layoutSubtreeMicroseconds + viewportMicroseconds }
+    }
+
     struct Sample: Encodable {
         let initialLayoutMicroseconds: Int64
         let editAndLayoutMicroseconds: Int64
         let resizeAndLayoutMicroseconds: Int64
+        let resizeSteps: [ResizeStep]?
     }
 
     struct Report: Encodable {
@@ -80,10 +125,17 @@ enum EditingProbeCommand {
         return Profile(rawValue: arguments[1])
     }
 
+    static func resizeProfile(for arguments: [String]) -> Profile? {
+        guard arguments.count == 2, arguments[0] == "--measure-resize",
+              let profile = Profile(rawValue: arguments[1]),
+              profile == .smallJapanese || profile == .singleJapanese else { return nil }
+        return profile
+    }
+
     @MainActor
-    static func measure(_ profile: Profile) -> Report? {
+    static func measure(_ profile: Profile, repeatedResize: Bool = false) -> Report? {
         let source = profile.makeSource()
-        guard let sample = TextKitViewportTrial.measureEditing(source: source) else { return nil }
+        guard let sample = TextKitViewportTrial.measureEditing(source: source, repeatedResize: repeatedResize) else { return nil }
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
         guard let longest = lines.map({ $0.utf8.count }).max() else { return nil }
         var usage = rusage()

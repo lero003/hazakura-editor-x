@@ -5,6 +5,7 @@ import HazakuraNextCore
 /// `renderingAttributes` so source bytes, Undo history, and IME composition stay untouched.
 @MainActor
 final class MarkdownSyntaxHighlighter {
+    weak var sharedParse: MarkdownPreview.SharedParse?
     private static let ownedMarker = NSAttributedString.Key("HazakuraNext.SyntaxHighlight")
 
     enum HighlightRole: Sendable {
@@ -128,7 +129,7 @@ final class MarkdownSyntaxHighlighter {
             }
             guard !Task.isCancelled else { return }
             guard view?.window != nil, view?.hasMarkedText() == false, let source = view?.string else { return }
-            let result = try? await MarkdownPreview.render(source, includesQuoteMarkers: true)
+            let result = try? await MarkdownPreview.render(source, includesQuoteMarkers: true, sharedParse: self?.sharedParse)
             guard !Task.isCancelled else { return }
             let blocks: [MarkdownPreview.Block]
             if case let .rendered(renderedBlocks) = result {

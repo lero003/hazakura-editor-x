@@ -110,7 +110,7 @@ extension WorkspaceSession {
         remember(currentSelection(in: selected), in: selected, before: offset)
         sourceReveal = SourceReveal(id: previewID, documentID: preview.documentID, revision: preview.revision,
                                     source: preview.source, range: NSRange(location: offset, length: 0),
-                                    changedNotice: "原稿が変わったため、見出しに移動していません。", focusesEditor: true)
+                                    changedNotice: "原稿が変わったため、原文に移動していません。", focusesEditor: true)
         return true
     }
 
@@ -354,6 +354,7 @@ extension WorkspaceSession {
 
     func requestSourceSearch() {
         guard canRequestSourceSearch, let tab = tabs.selectedTab else { return }
+        if manuscriptReview != nil { dismissManuscriptNotice() }
         if targetsPreview {
             sourceReveal = nil
             if previewFindID == nil { previewFindID = UUID() }
@@ -469,13 +470,17 @@ extension WorkspaceSession {
         return recent
     }
 
-    func canRepeatSourceSearch(_: SourceMatchDirection) -> Bool { currentRepeatedSearch != nil }
+    func canRepeatSourceSearch(_: SourceMatchDirection) -> Bool { canStepReview || currentRepeatedSearch != nil }
 
     @discardableResult
     func repeatSourceSearch(
         _ direction: SourceMatchDirection,
         scan: @escaping @MainActor (String, String, Int, SourceMatchDirection) async -> SourceSearch.Match? = WorkspaceSession.scanAdjacentSource
     ) -> Task<Void, Never>? {
+        if canStepReview {
+            stepReview(backward: direction == .previous)
+            return nil
+        }
         guard let recent = currentRepeatedSearch, let tab = tabs.selectedTab else { return nil }
         guard let results = recent.results else {
             return repeatAfterEdit(recent, in: tab, direction: direction)

@@ -54,7 +54,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         pending?.cancel()
     }
 
-    private func clearReview() {
+    fileprivate func clearReview() {
         reviewMarks = []
         let dismiss = reviewDismissal
         reviewDismissal = nil
@@ -219,6 +219,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     static func make(documentID: UUID?) -> MarkdownTextView {
         let textView = MarkdownTextView(usingTextLayoutManager: true)
+        if let content = textView.textContentStorage, content.delegate == nil {
+            content.delegate = textView
+        }
         textView.documentID = documentID
         return textView
     }
@@ -469,7 +472,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     private func admitsEdit(ranges: [NSRange], replacements: [String]) -> Bool {
         guard let storage = textContentStorage?.textStorage else { return false }
         if admittedLineUpperBound == nil {
-            admittedLineUpperBound = EditorSourceAdmission.admittedLineCount(in: storage.string)
+            admittedLineUpperBound = NativeEditAdmission.lineUpperBound(in: storage.mutableString)
         }
         switch NativeEditAdmission.check(storage.mutableString, ranges: ranges,
                                          replacements: replacements, sourceIsAdmitted: admittedLineUpperBound != nil,
@@ -711,6 +714,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard reviewedEditValidation == nil, canContinueTextInput else { return }
         if usesPairs, replacementRange.location == NSNotFound || replacementRange == selectedRange(), let typed = (string as? String) ?? (string as? NSAttributedString)?.string,
+           (Self.pairs[typed] != nil || Self.pairs.values.contains(typed)),
            let caret = TextKitEditor.characterRange(selectedRange(), in: self.string)?.lowerBound {
             if Self.pairs.values.contains(typed), let next = self.string[caret...].first, String(next) == typed {
                 setSelectedRange(NSRange(location: selectedRange().location + typed.utf16.count, length: 0))
@@ -757,6 +761,15 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         centerTypewriterCaret()
     }
 
+    fileprivate func revealCompositionAfterResize() {
+        guard isActive, !isDismantled, !isProcessingEdit, window?.firstResponder === self,
+              hasMarkedText() else { return }
+        let mark = markedRange()
+        guard mark.location != NSNotFound, mark.length > 0 else { return }
+        scrollRangeToVisible(mark)
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
     fileprivate func centerTypewriterCaret() {
         guard let scroll = enclosingScrollView as? EditorScrollView, scroll.preferences?.typewriterScroll == true,
               scroll.contentView.bounds.height > 0, isActive, isEditable, !hasMarkedText(), selectedRanges.count == 1,
@@ -772,6 +785,23 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
         needsDisplay = true
+    }
+}
+
+// Core Text spends most of the time reshaping very long Japanese paragraphs
+// on pair kerning. Only simplify the layout copy, never the editable storage,
+// typing attributes, marked text attributes or the reader/export projection.
+extension MarkdownTextView: NSTextContentStorageDelegate {
+    nonisolated static let longParagraphThreshold = 32_768
+
+    nonisolated func textContentStorage(_ content: NSTextContentStorage,
+                                        textParagraphWith range: NSRange) -> NSTextParagraph? {
+        guard range.length >= Self.longParagraphThreshold, let storage = content.textStorage,
+              range.location >= 0, range.location <= storage.length,
+              range.length <= storage.length - range.location else { return nil }
+        let paragraph = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        paragraph.addAttribute(.kern, value: 0.0, range: NSRange(location: 0, length: range.length))
+        return NSTextParagraph(attributedString: paragraph)
     }
 }
 
@@ -803,10 +833,20 @@ private final class EditorScrollView: NSScrollView {
         if takeInitialPosition != nil && window != nil { needsLayout = true }
     }
 
+    private var lastViewportSize: NSSize = .zero
+
     override func layout() {
         super.layout()
-        guard window != nil, contentView.bounds.width > 0, contentView.bounds.height > 0,
-              let take = takeInitialPosition, let editor = documentView as? MarkdownTextView else { return }
+        let size = contentView.bounds.size
+        guard window != nil, size.width > 0, size.height > 0,
+              let editor = documentView as? MarkdownTextView else { return }
+        // Reflow can leave the marked range far outside the old viewport.
+        // Do not move the selection or follow ordinary scrolling.
+        if lastViewportSize != size {
+            lastViewportSize = size
+            editor.revealCompositionAfterResize()
+        }
+        guard let take = takeInitialPosition else { return }
         takeInitialPosition = nil // Never replay in response to a subsequent SwiftUI update or resize.
         // Until there is a usable viewport, the session still owns the position.
         guard let position = take(), editor.acceptsInitialPosition(ifSelectionIs: initialSelection) else { return }
@@ -993,6 +1033,14 @@ public struct TextKitEditor: NSViewRepresentable {
         return editor
     }
 
+    private var sharedParse: MarkdownPreview.SharedParse?
+
+    package func sharingMarkdownParse(_ value: MarkdownPreview.SharedParse?) -> Self {
+        var editor = self
+        editor.sharedParse = value
+        return editor
+    }
+
     private var interactionHandler: (() -> Void)?
 
     package func onEditorInteraction(_ action: @escaping () -> Void) -> Self {
@@ -1103,7 +1151,10 @@ public struct TextKitEditor: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         // Replacing the buffer here would disturb selection, undo and marked text.
-        (nsView.documentView as? MarkdownTextView)?.onInteraction = interactionHandler
+        if let view = nsView.documentView as? MarkdownTextView {
+            view.onInteraction = interactionHandler
+            view.headingMarkers.sharedParse = sharedParse
+        }
         context.coordinator.canEdit = canEdit
         context.coordinator.onCompositionChange = onCompositionChange
         context.coordinator.focusesSourceReveal = focusesSourceReveal
@@ -1281,6 +1332,26 @@ public struct TextKitEditor: NSViewRepresentable {
         return true
     }
 
+    package static func dismissReview(in editor: NSTextView) {
+        (editor as? MarkdownTextView)?.clearReview()
+    }
+
+    package static func revealReviewMark(_ index: Int, in editor: NSTextView, window: NSWindow,
+                                         documentID: UUID) -> String? {
+        guard let view = editor as? MarkdownTextView, view.window === window,
+              window.attachedSheet == nil, !view.hasMarkedText(),
+              view.reviewMarks.indices.contains(index), window.makeFirstResponder(view),
+              view.reviewedEditUndoManager(in: window, for: documentID) != nil,
+              view.reviewMarks.indices.contains(index), let storage = view.textStorage else { return nil }
+        let range = view.reviewMarks[index]
+        guard range.location >= 0, range.location <= storage.length,
+              range.length > 0, range.length <= storage.length - range.location else { return nil }
+        let word = storage.mutableString.substring(with: range)
+        view.setSelectedRange(range)
+        view.scrollRangeToVisible(range)
+        return word
+    }
+
     /// Replace the captured range by default, or a character-aligned range containing it.
     /// The same focused editor and captured selection must still be current in either case.
     /// `selectionInReplacement` is relative to the replacement's UTF-16 start; `nil` keeps the native caret.
@@ -1444,7 +1515,9 @@ public struct TextKitEditor: NSViewRepresentable {
         preferences: EditorDisplayPreferences? = nil,
         takeInitialPosition: (@MainActor () -> EditorResumePosition?)? = nil, coordinator: Coordinator?
     ) -> NSScrollView {
-        let scrollView = EditorScrollView()
+        // Avoid laying out a large paragraph one glyph per line before SwiftUI
+        // supplies a width. Keep height zero until the real viewport exists.
+        let scrollView = EditorScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 0))
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
@@ -1497,6 +1570,7 @@ public struct TextKitEditor: NSViewRepresentable {
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
 
+        textView.setFrameSize(scrollView.contentSize)
         textView.string = initialText
         textView.setActive(isActive, readOnly: isReadOnly)
         EditorFileDrop.registerTypes(in: textView)

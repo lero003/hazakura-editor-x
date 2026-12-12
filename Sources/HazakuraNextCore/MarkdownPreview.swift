@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A read-only projection of Markdown source: plain text, display hints and verified heading metadata.
 package enum MarkdownPreview {
@@ -151,12 +152,49 @@ package enum MarkdownPreview {
                                                  includesSourceOffsets: includesSourceOffsets)
     }
 
+    /// One handoff between the highlighter and the live pane, scoped to a
+    /// selected revision. Consume on a hit so the parsed tree can be released
+    /// after projection. No UI task acquires this lock.
+    package final class SharedParse: Sendable {
+        private struct Entry: Sendable {
+            let source: String
+            let parsed: AttributedString
+        }
+        private let pending = Mutex<Entry?>(nil)
+        package init() {}
+
+        fileprivate func parse(_ source: String) throws -> AttributedString {
+            try pending.withLock { entry in
+                try Task.checkCancellation()
+                if let cached = entry, SourceEquality.matches(cached.source, source) {
+                    entry = nil
+                    return cached.parsed
+                }
+                entry = nil
+                let parsed = try MarkdownPreview.parse(source)
+                try Task.checkCancellation()
+                entry = Entry(source: source, parsed: parsed)
+                return parsed
+            }
+        }
+
+        var hasPendingParse: Bool { pending.withLock { $0 != nil } }
+    }
+
+    private static func parse(_ source: String) throws -> AttributedString {
+        try AttributedString(markdown: source, options: .init(
+            allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .throwError,
+            appliesSourcePositionAttributes: true
+        ))
+    }
+
     @concurrent
     package static func render(
-        _ source: String, includesReadingAnchors: Bool = false, includesQuoteMarkers: Bool = false
+        _ source: String, includesReadingAnchors: Bool = false, includesQuoteMarkers: Bool = false,
+        sharedParse: SharedParse? = nil
     ) async throws -> Result {
         try projectBounded(source, byteLimit: standardInputByteLimit, includesReadingAnchors: includesReadingAnchors,
-                           includesQuoteMarkers: includesQuoteMarkers)
+                           includesQuoteMarkers: includesQuoteMarkers, sharedParse: sharedParse)
     }
 
     /// Opt-in metadata for the right workspace pane only. Parsing does not open files.
@@ -164,7 +202,7 @@ package enum MarkdownPreview {
     package static func renderForWorkspacePreview(
         _ source: String, isHTMLDocument: Bool = false,
         preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
-        includesSourceOffsets: Bool = false
+        includesSourceOffsets: Bool = false, sharedParse: SharedParse? = nil
     ) async throws -> Result {
         if isHTMLDocument {
             try Task.checkCancellation()
@@ -185,7 +223,8 @@ package enum MarkdownPreview {
         return try projectBounded(source, byteLimit: standardInputByteLimit, includesReadingAnchors: false,
                                   includesQuoteMarkers: false, includesSiblingImages: true, paneHTML: true,
                                   preservesSoftBreaks: preservesSoftBreaks,
-                                  includesLinkDestinations: includesLinkDestinations, includesSourceOffsets: includesSourceOffsets)
+                                  includesLinkDestinations: includesLinkDestinations, includesSourceOffsets: includesSourceOffsets,
+                                  sharedParse: sharedParse)
     }
 
     /// Explicit manuscript exports can spend more work than the interactive preview.
@@ -199,7 +238,7 @@ package enum MarkdownPreview {
         _ source: String, byteLimit: Int, includesReadingAnchors: Bool, includesQuoteMarkers: Bool,
         includesSiblingImages: Bool = false, paneHTML: Bool = false, forExport: Bool = false,
         preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
-        includesSourceOffsets: Bool = false
+        includesSourceOffsets: Bool = false, sharedParse: SharedParse? = nil
     ) throws -> Result {
         try Task.checkCancellation()
         let admitted = source.utf8.prefix(byteLimit + 1).count <= byteLimit
@@ -207,24 +246,22 @@ package enum MarkdownPreview {
         guard admitted else { return .unavailable(.inputTooLarge) }
         return try project(source, includesReadingAnchors: includesReadingAnchors, includesQuoteMarkers: includesQuoteMarkers,
                            includesSiblingImages: includesSiblingImages, paneHTML: paneHTML, forExport: forExport,
-                           preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: includesLinkDestinations, includesSourceOffsets: includesSourceOffsets)
+                           preservesSoftBreaks: preservesSoftBreaks, includesLinkDestinations: includesLinkDestinations,
+                           includesSourceOffsets: includesSourceOffsets, sharedParse: sharedParse)
     }
 
     private static func project(
         _ source: String, includesReadingAnchors: Bool, includesQuoteMarkers: Bool,
         includesSiblingImages: Bool = false, paneHTML: Bool = false, forExport: Bool = false,
         preservesSoftBreaks: Bool = false, includesLinkDestinations: Bool = false,
-        includesSourceOffsets: Bool = false
+        includesSourceOffsets: Bool = false, sharedParse: SharedParse? = nil
     ) throws -> Result {
         try Task.checkCancellation()
         // Parse in memory with no base URL or extended attributes. The parser's attributed
         // output is never displayed or passed to the caller, even when conversion fails.
         let parsed: AttributedString
         do {
-            parsed = try AttributedString(markdown: source, options: .init(
-                allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .throwError,
-                appliesSourcePositionAttributes: true
-            ))
+            parsed = try sharedParse?.parse(source) ?? parse(source)
         } catch {
             try Task.checkCancellation()
             return .unavailable(.parseFailed)

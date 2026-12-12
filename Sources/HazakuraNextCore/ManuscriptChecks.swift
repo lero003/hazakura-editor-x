@@ -10,6 +10,10 @@ package enum ManuscriptChecks {
     private static let destinations = try! NSRegularExpression(pattern: #"!?\[(?:\\.|[^\[\]\\])*\]\(\s*(?:<([^>]+)>|([^\s()<>]+))(?:\s+"[^"]*")?\s*\)"#)
     private static let terminals = CharacterSet(charactersIn: "。！？!?")
 
+    package static func spellingPair(for word: String) -> (String, String)? {
+        spellings.first { $0.0 == word || $0.1 == word }
+    }
+
     package static func japanese(in outline: ManuscriptOutline) -> [NSRange] {
         var occurrences = Array(repeating: [NSRange](), count: spellings.count * 2)
         var repeated: [NSRange] = []

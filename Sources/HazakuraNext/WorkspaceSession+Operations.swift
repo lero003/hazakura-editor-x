@@ -6,6 +6,7 @@ extension WorkspaceSession {
         static let comparisonReport = Self(rawValue: 1 << 0)
         static let systemDocumentOpen = Self(rawValue: 1 << 1)
         static let markdownPreview = Self(rawValue: 1 << 2)
+        static let sourceSearch = Self(rawValue: 1 << 3)
     }
 
     var isBusy: Bool { pendingDiscard != nil || hasExclusiveOperation }
@@ -20,13 +21,14 @@ extension WorkspaceSession {
 
     func hasExclusiveOperation(excluding exclusions: OperationExclusions) -> Bool {
         let ignoredPresentationID = exclusions.contains(.markdownPreview) ? markdownPreview?.id : nil
+        let ignoredSearchID = exclusions.contains(.sourceSearch) ? sourceSearchRequest?.id : nil
         return hasFileOpenOperation || (!exclusions.contains(.systemDocumentOpen) && hasSystemDocumentOpenOperation)
             || hasFolderCatalogOperation || hasQuickOpenOperation
             || hasOriginalOrFirstSave || saveCopyRequest != nil || exportRequest != nil
             || hasImagePreviewOperation || hasSavedHistoryOperation
             || hasOriginalComparisonRead || hasTabComparisonOperation
             || (!exclusions.contains(.comparisonReport) && comparisonReport != nil)
-            || presentation?.id != ignoredPresentationID || isLoadingWorkspaceBook
+            || presentation?.id != (ignoredPresentationID ?? ignoredSearchID) || isLoadingWorkspaceBook
             || writingExtension?.hasPresentedSheet == true || isDiscarding || hasSourceReplacementReservation
     }
 

@@ -8,6 +8,7 @@ struct WorkspaceStatusBar: View {
     let session: WorkspaceSession
     @Environment(\.hazakuraTheme) private var theme
     @State private var statusCountResult: (id: StatusCountID, summary: StatusSourceSummary)?
+    @State private var compact = true
     private var selectedTab: ScratchTabs.Tab? { session.tabs.selectedTab }
 
     private struct StatusCountID: Equatable {
@@ -20,29 +21,43 @@ struct WorkspaceStatusBar: View {
         }
     }
 
-    private struct StatusSourceSummary: Sendable {
+    struct StatusSourceSummary: Sendable {
         let bytes: Int
         let characters: Int
         let lines: Int
         let lineEndings: SelectedTextFile.LineEndings
     }
 
-    private static let asynchronousStatusThreshold = 256 * 1024
+    // The SwiftUI body can be evaluated many times per revision (selection,
+    // resize, recovery updates). Memoize only counts, never the manuscript.
+    @State private var shortCounts = ShortCounts()
+
+    private final class ShortCounts {
+        private var entry: (StatusCountID, StatusSourceSummary)?
+
+        func summary(for tab: ScratchTabs.Tab) -> StatusSourceSummary? {
+            let id = StatusCountID(tab)
+            if entry?.0 == id { return entry?.1 }
+            let source = tab.document.source
+            guard source.isContiguousUTF8 ? source.utf8.count <= 8_192 : source.utf16.count <= 8_192 else { return nil }
+            let summary = try? WorkspaceStatusBar.countSource(source)
+            if let summary { entry = (id, summary) }
+            return summary
+        }
+    }
 
     var body: some View {
         let tab = selectedTab
-        let immediateBytes = tab.flatMap { Self.immediateStatusByteCount($0.document.source) }
-        let countID = tab.flatMap { tab -> StatusCountID? in
-            if let immediateBytes, immediateBytes < Self.asynchronousStatusThreshold { return nil }
-            return StatusCountID(tab)
-        }
-        let summary = statusCountResult.flatMap { $0.id == countID ? $0.summary : nil }
+        let short = tab.flatMap { shortCounts.summary(for: $0) }
+        let countID = short == nil ? tab.map(StatusCountID.init) : nil
+        let summary = short ?? statusCountResult.flatMap { $0.id == countID ? $0.summary : nil }
         return HStack(spacing: 10) {
             Circle()
                 .fill(statusStateColor)
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(statusStateText)
+                .layoutPriority(2)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(theme.statusText)
                 .lineLimit(1)
@@ -55,49 +70,23 @@ struct WorkspaceStatusBar: View {
                     .font(.system(size: 10))
                     .foregroundStyle(theme.statusText)
                     .lineLimit(1)
+                    .layoutPriority(2)
                     .help(session.savedMenuLanguage.interfaceText("原稿ファイルへの保存とは別に、復旧用の退避があることを示します。"))
             }
             if let copyStatus = session.selectedCopySaveStatus {
                 statusSeparator
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 9.5))
-                Text(copyStatus == .currentRevision ? session.savedMenuLanguage.interfaceText("この版のコピーを作成済み") : session.savedMenuLanguage.interfaceText("以前の版のコピーを作成済み"))
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.statusText)
-                    .lineLimit(1)
-                    .help(session.savedMenuLanguage.interfaceText("コピーを作成した時点の記録です。保存先のファイルが現在も同じ状態かは確認しません。"))
+                let current = copyStatus == .currentRevision
+                let description = session.savedMenuLanguage.interfaceText(current
+                    ? "この版のコピーを作成済み" : "以前の版のコピーを作成済み")
+                ViewThatFits(in: .horizontal) {
+                    Text(description).font(.system(size: 10))
+                    Image(systemName: "doc.on.doc").accessibilityLabel(description)
+                }
+                .help(description + " " + session.savedMenuLanguage.interfaceText("コピーを作成した時点の記録です。保存先のファイルが現在も同じ状態かは確認しません。"))
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
             if let tab {
-                let source = tab.document.source
-                Text(documentTypeLabel(for: tab))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(theme.mutedText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(theme.accentSoft.opacity(0.65), in: .rect(cornerRadius: 4))
-                if let bytes = immediateBytes ?? summary?.bytes {
-                    statusSeparator
-                    Text(shortByteCount(bytes))
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.statusText)
-                }
-                statusSeparator
-                if let summary {
-                    statusCountLabels(characters: summary.characters, lines: summary.lines)
-                } else if countID == nil {
-                    statusCountLabels(characters: source.count, lines: SourceLineLookup.lineCount(in: source))
-                } else {
-                    Text(session.savedMenuLanguage.title("文字・行を集計中", "Counting text…", "もじとぎょうをかぞえています"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.statusText)
-                }
-                statusSeparator
-                Text(selectedFormatDescription(for: tab, detectedEndings: countID == nil
-                    ? detectedLineEndings(source) : summary?.lineEndings))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(theme.statusText)
+                details(tab, summary: summary, full: !compact && session.selectedCopySaveStatus == nil)
             } else {
                 Text(session.savedMenuLanguage.interfaceText("タブがありません"))
                     .font(.system(size: 11))
@@ -106,6 +95,7 @@ struct WorkspaceStatusBar: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 26)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { compact = $0 }
         .background(.thinMaterial)
         .overlay(alignment: .top) {
             Rectangle().fill(theme.border.opacity(0.6)).frame(height: 1)
@@ -117,31 +107,46 @@ struct WorkspaceStatusBar: View {
         }
     }
 
-    @ViewBuilder
-    private func statusCountLabels(characters: Int, lines: Int) -> some View {
-        StatusCharacterCount(session: session, total: characters)
-        statusSeparator
-        Text(session.savedMenuLanguage.title("\(lines) 行", "\(lines) lines", "\(lines) ぎょう"))
-            .font(.system(size: 11))
-            .monospacedDigit()
-            .foregroundStyle(theme.statusText)
-        if characters >= 100 {
-            let minutes = max(1, Int(ceil(Double(characters) / 500.0)))
-            statusSeparator
-            Text(session.savedMenuLanguage.title("約 \(minutes)分", "~\(minutes) min", "やく \(minutes)ふん"))
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(theme.statusText)
-                .help(session.savedMenuLanguage.title("約500文字／分で換算した読了時間の目安です。",
-                                                      "Estimated reading time at roughly 500 characters per minute.",
-                                                      "やく500もじ／ふんでけいさんしたよみおわるめやすです。"))
+    private func details(_ tab: ScratchTabs.Tab, summary: StatusSourceSummary?, full: Bool) -> some View {
+        HStack(spacing: 10) {
+            if full {
+                Text(documentTypeLabel(for: tab))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.mutedText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(theme.accentSoft.opacity(0.65), in: .rect(cornerRadius: 4))
+                if let summary {
+                    statusSeparator
+                    Text(shortByteCount(summary.bytes))
+                }
+                statusSeparator
+            }
+            if let summary {
+                StatusCharacterCount(session: session, total: summary.characters)
+                statusSeparator
+                Text(session.savedMenuLanguage.title("\(summary.lines) 行", "\(summary.lines) lines", "\(summary.lines) ぎょう"))
+                if full, summary.characters >= 100 {
+                    let minutes = max(1, Int(ceil(Double(summary.characters) / 500.0)))
+                    statusSeparator
+                    Text(session.savedMenuLanguage.title("約 \(minutes)分", "~\(minutes) min", "やく \(minutes)ふん"))
+                        .help(session.savedMenuLanguage.title("約500文字／分で換算した読了時間の目安です。",
+                                                              "Estimated reading time at roughly 500 characters per minute.",
+                                                              "やく500もじ／ふんでけいさんしたよみおわるめやすです。"))
+                }
+            } else {
+                Text(session.savedMenuLanguage.title("文字・行を集計中", "Counting text…", "もじとぎょうをかぞえています"))
+            }
+            if full || session.selectedCopySaveStatus == nil {
+                statusSeparator
+                Text(selectedFormatDescription(for: tab, detectedEndings: summary?.lineEndings))
+                    .font(.system(size: 10.5))
+                    .lineLimit(1)
+            }
         }
-    }
-
-    private static func immediateStatusByteCount(_ source: String) -> Int? {
-        // Native UTF-8 has a byte count; AppKit-backed UTF-16 may need a full traversal to get it.
-        guard source.isContiguousUTF8 || source.utf16.count < asynchronousStatusThreshold else { return nil }
-        return source.utf8.count
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .foregroundStyle(theme.statusText)
     }
 
     private func documentTypeLabel(for tab: ScratchTabs.Tab) -> String {
@@ -174,7 +179,7 @@ struct WorkspaceStatusBar: View {
     private func updateStatusCounts(for id: StatusCountID) async {
         guard statusCountResult?.id != id else { return }
         do {
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(80))
             guard let tab = selectedTab, StatusCountID(tab) == id else { return }
             let summary = try await Self.collectStatusCounts(tab.document.source)
             guard !Task.isCancelled, selectedTab.map(StatusCountID.init) == id else { return }
@@ -185,6 +190,10 @@ struct WorkspaceStatusBar: View {
     }
 
     @concurrent private nonisolated static func collectStatusCounts(_ source: String) async throws -> StatusSourceSummary {
+        try countSource(source)
+    }
+
+    nonisolated static func countSource(_ source: String) throws -> StatusSourceSummary {
         try Task.checkCancellation()
         var characters = 0
         var crlf = 0
@@ -217,13 +226,18 @@ struct WorkspaceStatusBar: View {
     private var statusStateText: String {
         if session.isDiscarding { return session.savedMenuLanguage.interfaceText("復旧記録を確認しています…") }
         if session.isSavingOriginal { return session.savedMenuLanguage.interfaceText("原本に保存しています…") }
-        if let request = session.firstSaveRequest { return request.progressMessage }
+        if let request = session.firstSaveRequest { return request.progressMessage(writing: session.isWritingFirstSave) }
         if session.saveCopyRequest != nil { return session.savedMenuLanguage.interfaceText("コピーを保存しています…") }
-        guard let tab = selectedTab else { return session.savedMenuLanguage.interfaceText(session.savedMenuLanguage.interfaceText("タブがありません")) }
+        guard let tab = selectedTab else { return session.savedMenuLanguage.interfaceText("タブがありません") }
         if tab.isReadOnly {
             return tab.isComparisonSnapshot ? session.savedMenuLanguage.interfaceText("読み取り専用 — 比較時のディスク版") : session.savedMenuLanguage.interfaceText("読み取り専用 — 開いた時点の原文")
         }
-        if session.tabs.selectedTabIsDirty { return session.savedMenuLanguage.interfaceText("未保存の変更があります") }
+        if session.tabs.selectedTabIsDirty {
+            if tab.originalSaveBaseline != nil {
+                return session.savedMenuLanguage.title("原本は未保存", "Original has unsaved changes", "げんぽんはみほぞん")
+            }
+            return session.savedMenuLanguage.interfaceText("未保存の変更があります")
+        }
         if session.unboundOriginalCode(for: tab.id) != nil { return session.savedMenuLanguage.interfaceText("変更なし") }
         if tab.originalSaveBaseline != nil { return session.savedMenuLanguage.interfaceText("原本に保存済み") }
         return session.savedMenuLanguage.interfaceText("新しい原稿")
@@ -283,26 +297,6 @@ struct WorkspaceStatusBar: View {
         }
     }
 
-    private func detectedLineEndings(_ source: String) -> SelectedTextFile.LineEndings {
-        var crlf = 0
-        var lf = 0
-        var cr = 0
-        var previousWasCR = false
-        for scalar in source.unicodeScalars {
-            switch scalar.value {
-            case 0x0D:
-                cr += 1
-                previousWasCR = true
-            case 0x0A:
-                if previousWasCR { crlf += 1; cr -= 1 } else { lf += 1 }
-                previousWasCR = false
-            default:
-                previousWasCR = false
-            }
-        }
-        return Self.classifiedLineEndings(crlf: crlf, lf: lf, cr: cr)
-    }
-
     private nonisolated static func classifiedLineEndings(crlf: Int, lf: Int, cr: Int) -> SelectedTextFile.LineEndings {
         switch (crlf > 0, lf > 0, cr > 0) {
         case (true, false, false): return .crlf
@@ -315,7 +309,10 @@ struct WorkspaceStatusBar: View {
 }
 
 extension WorkspaceSession.FirstSaveRequest {
-    var progressMessage: String {
+    func progressMessage(writing: Bool) -> String {
+        if !writing {
+            return language.title("保存先を選択中…", "Choosing a save location…", "ほぞんさきをえらんでいます…")
+        }
         if attempt.priorOriginal != nil {
             return language.title("別名で保存しています…", "Saving as a new file…", "べつめいでほぞんしています…")
         }

@@ -47,10 +47,15 @@ struct HazakuraNextLayoutProbe {
         let line: String?
         if LayoutProbeCommand.accepts(arguments) {
             line = try? LayoutProbeCommand.measure(using: TextKitViewportTrial.measure)?.jsonLine()
+        } else if let (profile, position) = EditingProbeCommand.Typing.request(arguments) {
+            line = try? EditingProbeCommand.Typing.measure(profile, at: position)
+        } else if let profile = EditingProbeCommand.resizeProfile(for: arguments) {
+            line = try? EditingProbeCommand.measure(profile, repeatedResize: true)?.jsonLine()
         } else if let profile = EditingProbeCommand.profile(for: arguments) {
             line = try? EditingProbeCommand.measure(profile)?.jsonLine()
         } else {
-            let usage = "Usage: HazakuraNextLayoutProbe --measure | --measure-editing PROFILE | "
+            let usage = "Usage: HazakuraNextLayoutProbe --measure | --measure-editing PROFILE | --measure-typing PROFILE {start|middle|end} | "
+                + "--measure-resize {256k-japanese|256k-japanese-single-line} | "
                 + "--measure-tabs {128k-japanese|2m-japanese} TAB_COUNT (1...8; Release only) | "
                 + "--measure-tab-resume {128k-japanese|2m-japanese} {eager|deferred} (8 tabs; Release only) | "
                 + "--measure-reader {128k-plain|128k-dense|256k-plain|256k-dense} | "

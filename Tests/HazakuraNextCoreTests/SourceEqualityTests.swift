@@ -3,6 +3,19 @@ import HazakuraNextCore
 import Testing
 
 struct SourceEqualityTests {
+    @Test func largeSnapshotsStillCompareAllUnitsWhenLengthsAgree() throws {
+        let text = String(repeating: "朝の川辺を歩く。\r\n", count: 32_768)
+        let original = try Storage.foundation.snapshot(text)
+        let suffixes = ["", "春", "👩‍💻", "か\u{3099}"]
+        for suffix in suffixes {
+            let next = try Storage.foundation.snapshot(text + suffix)
+            #expect(SourceEquality.matches(original, next) == suffix.isEmpty)
+        }
+        let altered = try Storage.foundation.snapshot(text.dropLast() + "\n\n")
+        #expect(altered.utf16.count == original.utf16.count)
+        #expect(!SourceEquality.matches(original, altered))
+    }
+
     enum Storage: CaseIterable {
         case swift, foundation
 

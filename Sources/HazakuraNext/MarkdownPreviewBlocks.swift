@@ -48,6 +48,8 @@ struct MarkdownReaderBlockRow: View {
     let block: MarkdownPreview.Block
     let isSearchResult: Bool
     let reveal: ((MarkdownPreview.HeadingLocation) -> Void)?
+    var revealParagraph: (() -> Void)? = nil
+    var match: MarkdownReaderSearch.Occurrence? = nil
     var textSize: MarkdownReaderTextSize = .standard
     var availableWidth: CGFloat? = nil
     var onOpenLink: ((URL) -> Void)? = nil
@@ -57,16 +59,22 @@ struct MarkdownReaderBlockRow: View {
     @State private var isHovering = false
 
     var body: some View {
-        let revealTitle = block.headingLocation.map {
-            language.title("原文の\($0.line)行目へ", "Go to Source Line \($0.line)", "げんぶんの\($0.line)ぎょうめへ")
+        let action: (title: String, perform: () -> Void)?
+        if let location = block.headingLocation, let reveal {
+            action = (language.title("原文の\(location.line)行目へ", "Go to Source Line \(location.line)", "げんぶんの\(location.line)ぎょうめへ"),
+                      { reveal(location) })
+        } else if block.kind == .paragraph, block.paneSourceOffset != nil, let revealParagraph {
+            action = (language.title("この段落の原文へ", "Go to Source Paragraph", "このだんらくのげんぶんへ"), revealParagraph)
+        } else {
+            action = nil
         }
-        MarkdownPreviewBlockView(block: block, textSize: textSize, paneWidth: availableWidth,
-                                 onOpenLink: onOpenLink, language: language)
+        return MarkdownPreviewBlockView(block: block, textSize: textSize, paneWidth: availableWidth,
+                                 onOpenLink: onOpenLink, language: language, readerMatch: match)
             .accessibilityAddTraits(isSearchResult ? [.isSelected] : [])
             .overlay(alignment: .topTrailing) {
-                if let reveal, let location = block.headingLocation, isHovering, let revealTitle {
+                if let action, isHovering {
                     Button {
-                        reveal(location)
+                        action.perform()
                     } label: {
                         Image(systemName: "pencil.line")
                             .font(.system(size: 11, weight: .medium))
@@ -76,19 +84,19 @@ struct MarkdownReaderBlockRow: View {
                             .overlay { Capsule().strokeBorder(theme.border, lineWidth: 1) }
                     }
                     .buttonStyle(.plain)
-                    .help(revealTitle)
-                    .accessibilityLabel(revealTitle)
+                    .help(action.title)
+                    .accessibilityLabel(action.title)
                 }
             }
             .onHover { isHovering = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovering)
             .contextMenu {
-                if let reveal, let location = block.headingLocation, let revealTitle {
-                    Button(revealTitle, systemImage: "pencil.line") { reveal(location) }
+                if let action {
+                    Button(action.title, systemImage: "pencil.line", action: action.perform)
                 }
             }
-            .accessibilityAction(named: Text(revealTitle ?? "")) {
-                if let reveal, let location = block.headingLocation { reveal(location) }
+            .accessibilityActions {
+                if let action { Button(action.title, action: action.perform) }
             }
             .modifier(MarkdownReaderSearchHighlight(isSearchResult: isSearchResult))
     }
@@ -180,6 +188,7 @@ struct MarkdownPreviewBlockView: View {
     let language: WorkspaceMenuLanguage
     @Environment(\.hazakuraTheme) private var theme
 
+    var readerMatch: MarkdownReaderSearch.Occurrence? = nil
     var find = PreviewFind()
     var blockIndex = 0
 
@@ -301,7 +310,7 @@ struct MarkdownPreviewBlockView: View {
                 accessibilityText: annotations.codeBlock(text),
                 copyLabel: language.title("コードをコピー", "Copy Code", "こーどをこぴー"),
                 copiedLabel: language.title("コピーしました", "Copied", "こぴーしました"),
-                highlightedText: find.count == 0 ? nil : find.highlighted(AttributedString(text), block: blockIndex)
+                highlightedText: find.count == 0 && readerMatch == nil ? nil : highlighted(AttributedString(text))
             )
         case .thematicBreak:
             LinearGradient(
@@ -414,7 +423,16 @@ struct MarkdownPreviewBlockView: View {
             }
             text.append(fragment)
         }
-        return find.highlighted(styled, block: blockIndex, cell: cell)
+        return highlighted(styled, cell: cell)
+    }
+
+    private func highlighted(_ text: AttributedString, cell: Int? = nil) -> AttributedString {
+        guard let readerMatch, readerMatch.cell == cell, let span = Range(readerMatch.range, in: text) else {
+            return find.highlighted(text, block: blockIndex, cell: cell)
+        }
+        var highlighted = text
+        highlighted[span].swiftUI.backgroundColor = Color.orange.opacity(0.65)
+        return highlighted
     }
 }
 

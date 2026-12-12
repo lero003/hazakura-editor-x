@@ -752,6 +752,31 @@ struct WorkspacePreviewPaneTests {
         #expect(WorkspaceEditors.isMarkdownSyntaxFilename("plain.txt") == false)
     }
 
+    @Test func sharedParsingNeverCrossesARevisionOrTab() throws {
+        let session = sessionWithVisiblePreview(source: "雨")
+        let first = session.sharedMarkdownParse
+        let id = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("雪", to: id)
+        let second = session.sharedMarkdownParse
+        #expect(first !== second)
+        session.newTab()
+        #expect(second !== session.sharedMarkdownParse)
+    }
+
+    @Test func findKeepsItsReservationWhileTheRestoredPaneRenders() async throws {
+        let session = sessionWithVisiblePreview(source: "# 雨あがり")
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        session.workspacePreviewLayoutChanged(width: nil)
+        session.workspacePreviewLayoutChanged(width: 900)
+        let revision = try #require(session.markdownPreviewRevision)
+        #expect(!session.canOfferMarkdownPaneAction(for: revision))
+        let output = await WorkspaceLiveMarkdownPreview.load(for: revision, in: session, wait: {})
+        #expect(output?.revision == revision)
+        #expect(session.sourceSearchRequest?.id == request.id)
+        #expect(session.isBusy)
+    }
+
     private func sessionWithVisiblePreview(source: String) -> WorkspaceSession {
         let session = WorkspaceSession(source: source)
         session.workspacePreviewLayoutChanged(width: 900)

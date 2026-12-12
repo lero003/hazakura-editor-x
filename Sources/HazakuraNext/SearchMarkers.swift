@@ -44,6 +44,7 @@ struct SearchMarkerStrip: View {
                 ticks.addRect(CGRect(x: 2, y: CGFloat(y), width: 5, height: 2))
             }
             context.fill(ticks, with: .color(.orange.opacity(0.65)))
+            guard markers.active >= 0 else { return }
             let y = markers.row(for: markers.active, height: height)
             context.fill(Path(CGRect(x: 0, y: CGFloat(y), width: 9, height: 3)), with: .color(theme.accent))
         }

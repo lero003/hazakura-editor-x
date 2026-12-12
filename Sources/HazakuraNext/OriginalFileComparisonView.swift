@@ -177,6 +177,14 @@ enum ComparisonLineDiffPair: Hashable, CaseIterable {
         }
     }
 
+    func purpose(in language: WorkspaceMenuLanguage) -> String {
+        switch self {
+        case .baselineToDisk: language.title("外部で変わった箇所", "External changes", "そとでかわったところ")
+        case .baselineToDraft: language.title("自分が変えた箇所", "My changes", "じぶんがかえたところ")
+        case .diskToDraft: language.title("ディスクと手元の違い", "Disk vs. draft", "でぃすくとてもちのちがい")
+        }
+    }
+
     func sources(in comparison: OriginalFileComparison) -> (before: String, after: String) {
         switch self {
         case .baselineToDisk: (comparison.baseline.source, comparison.disk.source)

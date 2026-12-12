@@ -30,6 +30,7 @@ final class WorkspaceSession {
         didSet {
             if oldValue !== window {
                 cancelManuscriptCheck()
+                dismissManuscriptNotice()
                 previewLinkRequestID = nil
                 insertedWorkspaceImage = nil
                 invalidateWindowSavedHistory()
@@ -58,6 +59,10 @@ final class WorkspaceSession {
 
     private(set) var tabs: ScratchTabs {
         didSet {
+            if oldValue.selectedID != tabs.selectedID ||
+                oldValue.selectedTab?.document.revision != tabs.selectedTab?.document.revision {
+                sharedMarkdownParse = MarkdownPreview.SharedParse()
+            }
             if let jump = paneJump, jump.documentID != tabs.selectedID || jump.revision != tabs.selectedTab?.document.revision {
                 paneJump = nil
             }
@@ -75,6 +80,9 @@ final class WorkspaceSession {
                 cancelManuscriptCheck()
             }
             if tabs.isComposing { cancelManuscriptCheck() }
+            if let review = manuscriptReview, tabs.isComposing || review.revision != tabs.selectedTab?.document.revision {
+                dismissManuscriptNotice()
+            }
             for id in navigationHistory.keys where !tabs.tabs.contains(where: {
                 $0.id == id && $0.document.revision == navigationHistory[id]?.revision
             }) { navigationHistory[id] = nil }
@@ -244,6 +252,8 @@ final class WorkspaceSession {
     @ObservationIgnored var previewLinkRequestID: UUID?
 
     @ObservationIgnored var previewWasLastActive = false
+    @ObservationIgnored var sharedMarkdownParse = MarkdownPreview.SharedParse()
+    var manuscriptReview: ManuscriptReview?
     var sourceMarkers: SearchMarkers?
     var previewFindID: UUID?
     var previewFindFocusID = UUID()
@@ -286,7 +296,11 @@ final class WorkspaceSession {
         case originalDiskCheck(documentID: UUID, revision: UInt64, message: String)
     }
 
-    var currentFileNotice: FileNotice?
+    var currentFileNotice: FileNotice? {
+        didSet {
+            if case .manuscript = oldValue, !hasManuscriptNotice { clearManuscriptMarks() }
+        }
+    }
     var fileNotice: String? {
         get {
             switch currentFileNotice {

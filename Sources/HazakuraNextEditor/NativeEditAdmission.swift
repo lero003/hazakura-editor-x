@@ -11,6 +11,41 @@ enum NativeEditAdmission {
 
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n\u{0085}\u{2028}\u{2029}")
 
+    /// A UTF-16 unit contributes at most three UTF-8 bytes and one line break.
+    /// A conservative proof avoids bridging a large AppKit buffer to Swift on
+    /// first input. If it cannot prove both budgets, use the exact validator.
+    static func lineUpperBound(in source: NSString) -> Int? {
+        let length = source.length
+        let maxUnits = EditorSourceAdmission.maximumParagraphBytes / 3
+        if length < EditorSourceAdmission.maximumLineCount, length <= maxUnits { return length + 1 }
+        let bound = withUnsafeTemporaryAllocation(of: unichar.self, capacity: 4096) { buffer -> Int? in
+            var lines = 1
+            var paragraph = 0
+            var start = 0
+            while start < length {
+                let count = min(buffer.count, length - start)
+                source.getCharacters(buffer.baseAddress!, range: NSRange(location: start, length: count))
+                for unit in buffer.prefix(count) {
+                    switch unit {
+                    case 0x0A, 0x0D, 0x2029:
+                        // Counting CRLF twice only overestimates the number of lines.
+                        guard paragraph <= maxUnits else { return nil }
+                        lines += 1
+                        paragraph = 0
+                    case 0x85, 0x2028:
+                        lines += 1
+                        paragraph += 1
+                    default: paragraph += 1
+                    }
+                }
+                guard lines <= EditorSourceAdmission.maximumLineCount, paragraph <= maxUnits else { return nil }
+                start += count
+            }
+            return lines
+        }
+        return bound ?? EditorSourceAdmission.admittedLineCount(in: source as String)
+    }
+
     static func check(_ source: NSString, ranges: [NSRange], replacements: [String],
                       sourceIsAdmitted: Bool, lineCountUpperBound: Int? = nil) -> Decision {
         guard !ranges.isEmpty, ranges.count == replacements.count else { return .invalidRanges }
@@ -26,6 +61,14 @@ enum NativeEditAdmission {
             lowerBound = NSMaxRange(range)
             lastLocation = range.location
         }
+        if edits.count == 1, let (range, replacement) = edits.first {
+            let retained = source.length - range.length
+            let safeUnits = min(EditorSourceAdmission.maximumParagraphBytes / 3,
+                                EditorSourceAdmission.maximumLineCount - 1)
+            if retained <= safeUnits, replacement.utf16.count <= safeUnits - retained {
+                return .allowed
+            }
+        }
         if sourceIsAdmitted, edits.count == 1, let (range, replacement) = edits.first {
             // A hard break inserted at a scalar boundary cannot enlarge a paragraph.
             // Allow an extra line for a possible split of an existing CRLF.
@@ -36,6 +79,21 @@ enum NativeEditAdmission {
             }
             if let result = checkLocalEdit(source, range: range, replacement: replacement) {
                 return result
+            }
+            // Backspace across a break (or deleting a selection spanning many
+            // paragraphs) joins only the two surviving ends. Removing units
+            // cannot increase the line count, even at a CRLF boundary.
+            if replacement.isEmpty, range.length > 0 {
+                var start = 0
+                var end = 0
+                source.getParagraphStart(&start, end: nil, contentsEnd: nil,
+                                         for: NSRange(location: range.location, length: 0))
+                source.getParagraphStart(nil, end: nil, contentsEnd: &end,
+                                         for: NSRange(location: range.upperBound, length: 0))
+                if start <= range.location, end >= range.upperBound,
+                   end - start - range.length <= EditorSourceAdmission.maximumParagraphBytes / 3 {
+                    return .allowed
+                }
             }
         }
         // Structural edits can change the line count or join paragraphs. Scan the
@@ -81,6 +139,10 @@ enum NativeEditAdmission {
         let suffixRange = NSRange(location: NSMaxRange(range), length: end - NSMaxRange(range))
         let limit = EditorSourceAdmission.maximumParagraphBytes
         guard prefixRange.length + suffixRange.length <= limit else { return .overLimit(.paragraphTooLong) }
+        if prefixRange.length + suffixRange.length <= limit / 3,
+           replacement.utf8.count <= limit - 3 * (prefixRange.length + suffixRange.length) {
+            return .allowed
+        }
         let prefixBytes = utf8ByteCount(of: prefixRange, in: source)
         let suffixBytes = utf8ByteCount(of: suffixRange, in: source)
         let remaining = limit - prefixBytes - suffixBytes

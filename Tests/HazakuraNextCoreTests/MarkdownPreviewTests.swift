@@ -1,8 +1,27 @@
 import Foundation
-import HazakuraNextCore
+@testable import HazakuraNextCore
 import Testing
 
 struct MarkdownPreviewTests {
+    @Test func sharedParseIsConsumedOnceAndOnlyForByteIdenticalSource() async throws {
+        let shared = MarkdownPreview.SharedParse()
+        let source = "# が\r\n\r\n> [栞](./book.md)\n\n![絵](./a.png)"
+        let colored = try await MarkdownPreview.render(source, includesQuoteMarkers: true, sharedParse: shared)
+        #expect(shared.hasPendingParse)
+        #expect(try await MarkdownPreview.render(source, includesQuoteMarkers: true) == colored)
+        let pane = try await MarkdownPreview.renderForWorkspacePreview(source, includesLinkDestinations: true,
+                                                                     includesSourceOffsets: true, sharedParse: shared)
+        #expect(!shared.hasPendingParse)
+        #expect(try await MarkdownPreview.renderForWorkspacePreview(source, includesLinkDestinations: true,
+                                                                   includesSourceOffsets: true) == pane)
+        _ = try await MarkdownPreview.render(source, sharedParse: shared)
+        let different = source.decomposedStringWithCanonicalMapping
+        let separate = try await MarkdownPreview.renderForWorkspacePreview(different, includesSourceOffsets: true, sharedParse: shared)
+        #expect(shared.hasPendingParse)
+        #expect(try await MarkdownPreview.renderForWorkspacePreview(different, includesSourceOffsets: true) == separate)
+    }
+
+
     @Test func rendersHeadingsParagraphsAndInlineStyles() async throws {
         let blocks = try await render("# 見出し\n\n本文の *強調*、**太字**、`コード`、~~削除~~。\n\n### 小見出し")
 

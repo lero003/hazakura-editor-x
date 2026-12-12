@@ -37,6 +37,17 @@ struct WorkspaceNoticeBar: View {
                         Spacer(minLength: 8)
                         bannerActions
                         if session.hasManuscriptNotice && session.fileNotice == message {
+                            if let review = session.manuscriptReview, !review.markers.offsets.isEmpty {
+                                let language = session.savedMenuLanguage
+                                Group {
+                                    Button(language.title("前へ", "Previous", "まえへ")) { session.stepReview(backward: true) }
+                                        .help(language.title("前の指摘へ ⇧⌘G", "Previous issue ⇧⌘G", "まえのしてきへ ⇧⌘G"))
+                                    Button(language.title("次へ", "Next", "つぎへ")) { session.stepReview(backward: false) }
+                                        .help(language.title("次の指摘へ ⌘G", "Next issue ⌘G", "つぎのしてきへ ⌘G"))
+                                }
+                                .controlSize(.small)
+                                .disabled(!session.canStepReview)
+                            }
                             Button { session.dismissManuscriptNotice() } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(session.savedMenuLanguage.title("閉じる", "Dismiss", "とじる"))
@@ -379,7 +390,7 @@ extension WorkspaceSession {
             return savedMenuLanguage.title(savedMenuLanguage.interfaceText("原本に保存しています…"), "Saving to the original file…",
                                                    "もとのふぁいるにほぞんしています…")
         }
-        if let request = firstSaveRequest { return request.progressMessage }
+        if let request = firstSaveRequest { return request.progressMessage(writing: isWritingFirstSave) }
         if let request = saveCopyRequest {
             return request.language.title("新しいファイルにコピーを保存しています…", "Saving a copy as a new file…",
                                           "あたらしいふぁいるにこぴーをほぞんしています…")

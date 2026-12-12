@@ -11,7 +11,68 @@ extension WorkspaceSession {
         return false
     }
 
+    struct ManuscriptReview {
+        let id: UUID
+        weak var editor: NSTextView?
+        let documentID: UUID
+        let revision: UInt64
+        var markers: SearchMarkers
+        var index: Int?
+    }
+
+    var canStepReview: Bool {
+        guard let review = manuscriptReview, !review.markers.offsets.isEmpty,
+              let window, window.isKeyWindow, window.isVisible, window.attachedSheet == nil,
+              review.editor?.window === window, hasManuscriptNotice,
+              tabs.selectedID == review.documentID, tabs.selectedTab?.document.revision == review.revision,
+              !tabs.isComposing, !hasNativeMarkedText, !hasUnconfirmedReviewedEdit else { return false }
+        return canEditSource && !isBusy && !isPreviewOnly && previewFindID == nil
+    }
+
+    func stepReview(backward: Bool) {
+        guard canStepReview, var review = manuscriptReview, let editor = review.editor, let window else { return }
+        let count = review.markers.offsets.count
+        let index = backward ? ((review.index ?? 0) + count - 1) % count : ((review.index ?? -1) + 1) % count
+        guard let word = TextKitEditor.revealReviewMark(index, in: editor, window: window, documentID: review.documentID),
+              manuscriptReview?.id == review.id else { return }
+        review.index = index
+        review.markers.active = Int(review.markers.offsets[index])
+        manuscriptReview = review
+        let reason: String
+        if let (a, b) = ManuscriptChecks.spellingPair(for: word) {
+            reason = savedMenuLanguage.title("表記ゆれ「\(a)」「\(b)」", "Mixed spellings “\(a)” / “\(b)”", "ひょうきゆれ「\(a)」「\(b)」")
+        } else {
+            reason = savedMenuLanguage.title("文末「\(word)」が3回以上連続", "“\(word)” ends at least 3 sentences in a row", "ぶんまつ「\(word)」が3かいいじょうれんぞく")
+        }
+        manuscriptNotice("\(index + 1) / \(count)　\(reason)")
+    }
+
+    func installManuscriptReview(_ ranges: [NSRange], target: ExplicitEditTarget, tab: ScratchTabs.Tab,
+                                 window: NSWindow, navigable: Bool) -> Bool {
+        dismissManuscriptNotice()
+        let id = UUID()
+        guard TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id,
+                                            onDismiss: { [weak self] in
+            guard let self, self.manuscriptReview?.id == id else { return }
+            self.manuscriptReview = nil
+            self.dismissManuscriptNotice()
+        }) else { return false }
+        let offsets = navigable ? ranges.map { UInt32($0.location) } : []
+        let markers = SearchMarkers(offsets: offsets, length: target.editor.textStorage?.length ?? 0, active: -1)
+        manuscriptReview = ManuscriptReview(id: id, editor: target.editor, documentID: tab.id,
+                                             revision: tab.document.revision, markers: markers)
+        return true
+    }
+
+    func clearManuscriptMarks() {
+        if let review = manuscriptReview {
+            manuscriptReview = nil
+            if let editor = review.editor { TextKitEditor.dismissReview(in: editor) }
+        }
+    }
+
     func dismissManuscriptNotice() {
+        clearManuscriptMarks()
         if hasManuscriptNotice { currentFileNotice = nil }
     }
 
@@ -42,8 +103,8 @@ extension WorkspaceSession {
                   tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision,
                   canRunManuscriptCommand(command) else { return }
             guard let ranges = result else { manuscriptNotice(failure); return }
-            guard TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id,
-                                                onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) else { return }
+            guard installManuscriptReview(ranges, target: target, tab: tab, window: window,
+                                          navigable: command == .checkJapanese) else { return }
             if command == .checkJapanese {
                 manuscriptNotice(language.title("強調した箇所：\(ranges.count)件", "Highlighted ranges: \(ranges.count)", "きょうちょう：\(ranges.count)けん"))
             } else {

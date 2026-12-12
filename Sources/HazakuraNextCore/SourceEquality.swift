@@ -14,6 +14,10 @@ package enum SourceEquality {
         }) ?? nil {
             return matched
         }
+        // AppKit's segmented storage may scan the entire common prefix in
+        // isEqual(to:) even when a single character was appended at EOF.
+        // Different UTF-16 lengths prove inequality; equal lengths never prove equality.
+        guard lhs.utf16.count == rhs.utf16.count else { return false }
         // AppKit can provide a bridged NSString. NSString.isEqual(to:) compares literal
         // UTF-16 code units without canonical equivalence, matching UTF-8 byte equality
         // for valid Swift strings without copying into UTF-8 or looping in Swift.

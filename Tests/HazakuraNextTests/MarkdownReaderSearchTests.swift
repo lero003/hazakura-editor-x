@@ -4,6 +4,41 @@ import HazakuraNextCore
 import Testing
 
 struct MarkdownReaderSearchTests {
+    @Test func occurrenceNavigationIncludesRepeatedWordsAndStyledRuns() async throws {
+        let blocks = try await render("栞と**栞**\n\n栞\n\n栞\n\n| A | B |\n|---|---|\n|e\u{301}|É|")
+        guard case .matches(let hits) = try await MarkdownReaderSearch.occurrences(" 栞 ", in: blocks) else {
+            Issue.record("Expected occurrences")
+            return
+        }
+        #expect(hits.map(\.block) == [0, 0, 1, 2])
+        #expect(hits.map(\.range.location) == [0, 2, 0, 0])
+        guard case .matches(let styled) = try await MarkdownReaderSearch.occurrences("と栞", in: blocks),
+              case .matches(let cells) = try await MarkdownReaderSearch.occurrences("é", in: blocks) else {
+            Issue.record("Expected inline and table matches")
+            return
+        }
+        #expect(styled.first?.range == NSRange(location: 1, length: 2))
+        #expect(cells.map(\.cell) == [2, 3])
+        #expect(cells.map(\.range.length) == [2, 1])
+        let anchor = MarkdownReaderPagePane.searchAnchor(for: try #require(cells.last), in: blocks[3])
+        #expect(anchor.x == 0.75)
+        #expect(anchor.y == 0.75)
+        #expect(try await MarkdownReaderSearch.occurrences("éé", in: blocks) == .matches([]))
+    }
+
+    @Test func lastMatchInTallTableTargetsItsBottomRow() async throws {
+        let body = String(repeating: "| 本文 | 注 |\n", count: 78)
+        let blocks = try await render("| A | B |\n|---|---|\n" + body + "| 栞 | 注 |")
+        guard case .matches(let hits) = try await MarkdownReaderSearch.occurrences("栞", in: blocks) else {
+            Issue.record("Expected a table match")
+            return
+        }
+        let hit = try #require(hits.first)
+        let anchor = MarkdownReaderPagePane.searchAnchor(for: hit, in: blocks[hit.block])
+        #expect(anchor.x == 0.25)
+        #expect(anchor.y == 79.5 / 80)
+    }
+
     @Test func concatenatesInlineRunsButDoesNotCrossBlocks() async throws {
         let blocks = try await render("青い**桜**が *咲く*\n\n青い\n\n桜が 咲く")
         let paragraph = try #require(blocks.first)
