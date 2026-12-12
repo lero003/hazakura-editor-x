@@ -1,6 +1,7 @@
 import Foundation
 @testable import HazakuraNext
 import HazakuraNextCore
+import SwiftUI
 import Testing
 
 struct MarkdownReaderSearchTests {
@@ -24,6 +25,49 @@ struct MarkdownReaderSearchTests {
         #expect(anchor.x == 0.75)
         #expect(anchor.y == 0.75)
         #expect(try await MarkdownReaderSearch.occurrences("éé", in: blocks) == .matches([]))
+    }
+
+    @Test(arguments: [0, 1]) @MainActor
+    func readerRevealsBothEndsOfWideTable(start: Int) async throws {
+        _ = NSApplication.shared
+        let header = (1...16).map { "列\($0)" }.joined(separator: "|")
+        let cells = ["MATCH"] + Array(repeating: "本文", count: 14) + ["MATCH"]
+        let source = "|\(header)|\n|" + String(repeating: "---|", count: 16) + "\n|" + cells.joined(separator: "|") + "|"
+        let blocks = try await render(source)
+        guard case .matches(let hits) = try await MarkdownReaderSearch.occurrences("MATCH", in: blocks) else {
+            Issue.record("Expected table matches")
+            return
+        }
+        try #require(hits.map(\.cell) == [16, 31])
+        func row(_ hit: MarkdownReaderSearch.Occurrence) -> some View {
+            MarkdownReaderBlockRow(block: blocks[0], isSearchResult: true, reveal: nil,
+                                   match: hit, availableWidth: 300)
+                .frame(width: 300, height: 200)
+        }
+        let host = NSHostingView(rootView: row(hits[start]))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        func findScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(findScroll).first
+        }
+        let scroll = try #require(findScroll(host))
+        let document = try #require(scroll.documentView)
+        try #require(document.bounds.width > scroll.documentVisibleRect.width)
+        for (step, index) in [start, 1 - start, start].enumerated() {
+            if step > 0 { host.rootView = row(hits[index]) }
+            func atEdge() -> Bool {
+                let visible = scroll.documentVisibleRect
+                return index == 0 ? visible.minX <= 1 : visible.maxX >= document.bounds.maxX - 1
+            }
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !atEdge(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(atEdge(), "match \(index), visible \(scroll.documentVisibleRect), content \(document.bounds)")
+        }
     }
 
     @Test func lastMatchInTallTableTargetsItsBottomRow() async throws {

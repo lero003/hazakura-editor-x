@@ -9,6 +9,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
     let viewport: CGFloat?
     let language: WorkspaceMenuLanguage
     let label: String
+    var readerMatch: MarkdownReaderSearch.Occurrence? = nil
     @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, TextAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
@@ -22,7 +23,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
                               viewport: viewport,
                               label: label,
                               allowsIndependentHorizontalScroll: table.rows.count <= 64,
-                              scrollHint: scrollHint) { runs, isHeader, columnAlignment, index in
+                              scrollHint: scrollHint, readerMatch: readerMatch) { runs, isHeader, columnAlignment, index in
                 cell(runs, isHeader, columnAlignment.textAlignment, index)
             }
         } else if table.rows.count > 32 {
@@ -176,6 +177,8 @@ private struct MarkdownPaneTable<Cell: View>: View {
     let label: String
     let allowsIndependentHorizontalScroll: Bool
     let scrollHint: String
+    let readerMatch: MarkdownReaderSearch.Occurrence?
+    @State private var horizontalPosition = ScrollPosition()
     @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
@@ -205,6 +208,16 @@ private struct MarkdownPaneTable<Cell: View>: View {
                     ScrollView(.horizontal, showsIndicators: true) {
                         MarkdownTableRows(table: table, widths: layout.widths, isClippedOuterFrame: true, cell: cell)
                             .frame(width: layout.totalWidth, alignment: .leading)
+                    }
+                    .scrollPosition($horizontalPosition)
+                    .onChange(of: readerMatch, initial: true) {
+                        guard let cell = readerMatch?.cell, !layout.widths.isEmpty else { return }
+                        // Rows are lazy, but all share measured columns. Target the column
+                        // even if the page is still scrolling to an offscreen row.
+                        let column = cell % layout.widths.count
+                        let start = layout.widths.prefix(column).reduce(0, +) + CGFloat(column + 1)
+                        let center = start + layout.widths[column] / 2
+                        horizontalPosition.scrollTo(x: max(0, min(center - viewport / 2, layout.totalWidth - viewport)))
                     }
                     .frame(width: viewport, alignment: .leading)
                     .clipShape(.rect(cornerRadius: 8))

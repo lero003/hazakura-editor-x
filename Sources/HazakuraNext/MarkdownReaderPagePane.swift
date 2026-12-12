@@ -30,14 +30,18 @@ struct MarkdownReaderPagePane: View {
     @State private var viewport: CGSize?
     @State private var completed: (key: LayoutKey, measurement: Measurement?)?
 
-    private var readingAnchor: UnitPoint {
+    private func readingAnchor(in measurement: Measurement?) -> UnitPoint {
         guard let activeMatch, activeMatch.block == readingBlock,
               blocks.indices.contains(readingBlock) else { return .top }
-        return Self.searchAnchor(for: activeMatch, in: blocks[readingBlock])
+        return Self.searchAnchor(for: activeMatch, in: blocks[readingBlock], measurement: measurement)
     }
 
     nonisolated static func searchAnchor(for match: MarkdownReaderSearch.Occurrence,
-                                         in block: MarkdownPreview.Block) -> UnitPoint {
+                                         in block: MarkdownPreview.Block, measurement: Measurement? = nil) -> UnitPoint {
+        if block.kind == .codeBlock, let starts = measurement?.codeLineStarts[match.block],
+           let line = starts.lastIndex(where: { $0 <= match.range.location }) {
+            return UnitPoint(x: 0.5, y: (CGFloat(line) + 0.5) / CGFloat(starts.count))
+        }
         guard let cell = match.cell else { return UnitPoint(x: 0.5, y: match.fraction) }
         // Only the block has a stable scroll target. Approximate the position
         // inside an oversized table without forcing layout of its offscreen rows.
@@ -172,7 +176,7 @@ struct MarkdownReaderPagePane: View {
                                     .id(readingBlock)
                             }
                             .onChange(of: jumpID, initial: true) {
-                                scroll.scrollTo(readingBlock, anchor: readingAnchor)
+                                scroll.scrollTo(readingBlock, anchor: readingAnchor(in: measurement))
                             }
                         }
                         .id(readingBlock)
@@ -304,7 +308,7 @@ struct MarkdownReaderPagePane: View {
             .onChange(of: jumpID, initial: true) {
                 // A repeated outline/search jump can target the same block of a scrolled page.
                 if page.range.contains(readingBlock) {
-                    scroll.scrollTo(readingBlock, anchor: readingAnchor)
+                    scroll.scrollTo(readingBlock, anchor: readingAnchor(in: measurement))
                 }
             }
         }
@@ -549,8 +553,12 @@ struct MarkdownReaderPagePane: View {
         let pages: MarkdownReaderPages
         let rowHeights: [CGFloat]
         private let key: LayoutKey
+        // UTF-16 offsets from the existing layout, including soft wraps. A long
+        // line must not outweigh dozens of shorter lines when jumping to a hit.
+        fileprivate let codeLineStarts: [Int: [Int]]
 
-        init(rowHeights: [CGFloat], at key: LayoutKey) throws {
+        init(rowHeights: [CGFloat], at key: LayoutKey, codeLineStarts: [Int: [Int]] = [:]) throws {
+            self.codeLineStarts = codeLineStarts
             pages = try MarkdownReaderPages(heights: rowHeights[...], pageHeight: key.pageHeight, spacing: LayoutKey.spacing)
             self.rowHeights = rowHeights
             self.key = key
@@ -558,7 +566,7 @@ struct MarkdownReaderPagePane: View {
 
         func reflow(at key: LayoutKey) throws -> Self? {
             guard key.hasSameRowLayout(as: self.key) else { return nil }
-            return try Self(rowHeights: rowHeights, at: key)
+            return try Self(rowHeights: rowHeights, at: key, codeLineStarts: codeLineStarts)
         }
     }
 
@@ -582,11 +590,10 @@ struct MarkdownReaderPagePane: View {
             } else {
                 figure = nil
             }
-            let height = measurer.measureHeight(of: block, figure: figure)
-            heights.append(height)
+            heights.append(measurer.measureHeight(of: block, at: index, figure: figure))
         }
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-        return try Measurement(rowHeights: heights, at: key)
+        return try Measurement(rowHeights: heights, at: key, codeLineStarts: measurer.codeLineStarts)
     }
 }
 
@@ -612,6 +619,7 @@ private final class MarkdownReaderBlockMeasurer {
     private let codeFont: NSFont
     private let markerFont: NSFont
     private let annotations: MarkdownPreviewAnnotations
+    private(set) var codeLineStarts: [Int: [Int]] = [:]
     private let textStorage = NSTextStorage()
     private let layoutManager = NSLayoutManager()
     private let textContainer = NSTextContainer()
@@ -691,7 +699,7 @@ private final class MarkdownReaderBlockMeasurer {
         return font
     }
 
-    func measureHeight(of block: MarkdownPreview.Block,
+    func measureHeight(of block: MarkdownPreview.Block, at index: Int,
                        figure: (image: CGImage, fallback: String)?) -> CGFloat {
         if let figure {
             let w = CGFloat(figure.image.width)
@@ -755,6 +763,14 @@ private final class MarkdownReaderBlockMeasurer {
         case .codeBlock:
             let text = block.runs.map(\.text).joined()
             contentHeight = measurePlainText(text, font: codeFont, lineSpacing: 4, width: max(1, contentWidth - 28)) + 24
+            if !text.isEmpty {
+                var starts: [Int] = []
+                let glyphs = layoutManager.glyphRange(for: textContainer)
+                layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { [layoutManager] _, _, _, range, _ in
+                    starts.append(layoutManager.characterIndexForGlyph(at: range.location))
+                }
+                if starts.count > 1 { codeLineStarts[index] = starts }
+            }
         case .thematicBreak:
             contentHeight = 21
         case .table:

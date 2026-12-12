@@ -256,7 +256,12 @@ extension WorkspaceSession {
     }
 
     func canRenderLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> Bool {
-        canScheduleLiveMarkdownPreview(for: revision) && !hasNativeMarkedText
+        guard canScheduleLiveMarkdownPreview(for: revision) else { return false }
+        // Find edits a separate field. Its marked text cannot enter the committed
+        // snapshot, even if composition outlasts the pane's brief retry window.
+        // A manuscript editor can have marked text before tabs.isComposing updates.
+        guard let editor = window?.firstResponder as? NSTextView, editor.hasMarkedText() else { return true }
+        return sourceSearchRequest != nil && editor.isFieldEditor
     }
 
     func canScheduleLiveMarkdownPreview(for revision: MarkdownPreviewRevision) -> Bool {

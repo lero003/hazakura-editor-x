@@ -55,6 +55,27 @@ struct MarkdownReaderPagePaneTests {
         #expect(narrowPair.pages.pages[narrowAnchor].range == 1..<2)
     }
 
+    @Test func codeMatchUsesWrappedLinesWhenLineLengthsDiffer() async throws {
+        let short = String(repeating: "x\n", count: 48)
+        let long = String(repeating: String(repeating: "a b c ", count: 10) + "\n", count: 48)
+        let blocks = try await render("~~~\n" + short + "MATCH\n" + long + "~~~")
+        guard case .matches(let matches) = try await MarkdownReaderSearch.occurrences("MATCH", in: blocks) else {
+            Issue.record("Expected code match")
+            return
+        }
+        let match = try #require(matches.first)
+        try #require(blocks[match.block].kind == .codeBlock && match.fraction < 0.05)
+        let wide = try await MarkdownReaderPagePane.measure(blocks, at: layout(width: 700))
+        let reflowed = try #require(try wide.reflow(at: layout(width: 700, height: 240)))
+        let narrow = try await MarkdownReaderPagePane.measure(blocks, at: layout(width: 245))
+        func anchor(_ measurement: MarkdownReaderPagePane.Measurement) -> CGFloat {
+            MarkdownReaderPagePane.searchAnchor(for: match, in: blocks[match.block], measurement: measurement).y
+        }
+        #expect((0.48...0.52).contains(anchor(wide)))
+        #expect(anchor(reflowed) == anchor(wide))
+        #expect((0.15...0.40).contains(anchor(narrow)))
+    }
+
     @Test func viewportExcludesPaddingAndScrollbarSpace() throws {
         let key = try layout(width: 245.75)
         #expect(key.rowWidth == 205)

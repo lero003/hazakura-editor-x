@@ -777,6 +777,56 @@ struct WorkspacePreviewPaneTests {
         #expect(session.isBusy)
     }
 
+    @Test(arguments: [true, false])
+    func restoredPaneRendersCommittedDraftDuringFindComposition(beforeLoad: Bool) async throws {
+        let session = sessionWithVisiblePreview(source: "# 確定済み")
+        let (window, _) = try attachNativeEditor(to: session)
+        defer { window.close() }
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        session.workspacePreviewLayoutChanged(width: nil)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        window.contentView = field
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        try #require(editor.isFieldEditor)
+        if beforeLoad { markText(in: editor) }
+        session.workspacePreviewLayoutChanged(width: 900)
+        let revision = try #require(session.markdownPreviewRevision)
+        let output = await WorkspaceLiveMarkdownPreview.load(for: revision, in: session, wait: {
+            if !beforeLoad { markText(in: editor) }
+        })
+        #expect(output?.revision == revision)
+        guard case .rendered(let blocks) = output?.result else {
+            Issue.record("The committed preview did not render during Find composition")
+            return
+        }
+        #expect(blocks.first?.runs.map(\.text).joined() == "確定済み")
+        #expect(session.captureLiveMarkdownPreview(for: revision)?.source == "# 確定済み")
+        #expect(editor.hasMarkedText() && session.hasNativeMarkedText)
+        #expect(!session.canOfferMarkdownPaneAction(for: revision))
+        #expect(!session.canChangeTab)
+        session.cancelSourceSearch(request.id)
+        #expect(session.sourceSearchRequest?.id == request.id)
+        editor.unmarkText()
+        session.cancelSourceSearch(request.id)
+        #expect(session.sourceSearchRequest == nil)
+        #expect(session.markdownPreviewRevision == revision)
+    }
+
+    @Test func findDoesNotBypassUnannouncedManuscriptComposition() throws {
+        let session = sessionWithVisiblePreview(source: "本文")
+        let (window, editor) = try attachNativeEditor(to: session)
+        defer { window.close() }
+        session.requestSourceSearch()
+        try #require(session.sourceSearchRequest != nil)
+        markText(in: editor)
+        try #require(editor.hasMarkedText() && !editor.isFieldEditor && !session.tabs.isComposing)
+        let revision = try #require(session.markdownPreviewRevision)
+        #expect(!session.canRenderLiveMarkdownPreview(for: revision))
+        #expect(session.captureLiveMarkdownPreview(for: revision) == nil)
+    }
+
     private func sessionWithVisiblePreview(source: String) -> WorkspaceSession {
         let session = WorkspaceSession(source: source)
         session.workspacePreviewLayoutChanged(width: 900)
