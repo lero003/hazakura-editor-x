@@ -29,6 +29,8 @@ final class WorkspaceSession {
     @ObservationIgnored weak var window: NSWindow? {
         didSet {
             if oldValue !== window {
+                cancelManuscriptCheck()
+                previewLinkRequestID = nil
                 insertedWorkspaceImage = nil
                 invalidateWindowSavedHistory()
                 writingExtension?.windowChanged()
@@ -63,12 +65,16 @@ final class WorkspaceSession {
                 paneReadingPosition = nil
                 previewWasLastActive = false
                 previewFindID = nil
-                manuscriptCheckID = nil
+                previewLinkRequestID = nil
+                cancelManuscriptCheck()
                 dismissManuscriptNotice()
             }
             if oldValue.selectedTab?.document.revision != tabs.selectedTab?.document.revision {
                 previewFindID = nil
+                previewLinkRequestID = nil
+                cancelManuscriptCheck()
             }
+            if tabs.isComposing { cancelManuscriptCheck() }
             for id in navigationHistory.keys where !tabs.tabs.contains(where: {
                 $0.id == id && $0.document.revision == navigationHistory[id]?.revision
             }) { navigationHistory[id] = nil }
@@ -234,7 +240,8 @@ final class WorkspaceSession {
 
     var writingOptions: WritingOptions
     var typewriterScroll = false
-    @ObservationIgnored var manuscriptCheckID: UUID?
+    @ObservationIgnored var manuscriptCheck: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored var previewLinkRequestID: UUID?
 
     @ObservationIgnored var previewWasLastActive = false
     var sourceMarkers: SearchMarkers?

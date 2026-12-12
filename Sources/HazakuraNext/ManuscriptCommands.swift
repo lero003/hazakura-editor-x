@@ -87,7 +87,7 @@ extension WorkspaceSession {
     func runManuscriptCommand(_ command: ManuscriptCommand) {
         guard canRunManuscriptCommand(command) else { return }
         if command == .dictation { startManuscriptDictation(); return }
-        manuscriptCheckID = nil
+        cancelManuscriptCheck()
         if command == .typewriter { typewriterScroll.toggle(); return }
         guard let window, let tab = tabs.selectedTab,
               let target = TextKitEditor.captureExplicitEdit(in: window, documentID: tab.id),
@@ -103,7 +103,10 @@ extension WorkspaceSession {
         case .checkLinks:
             checkManuscriptLinks(target: target, tab: tab, window: window)
             return
-        case .sameText, .clearMarks, .checkJapanese:
+        case .checkJapanese:
+            checkJapaneseManuscript(target: target, tab: tab, window: window)
+            return
+        case .sameText, .clearMarks:
             var ranges: [NSRange] = []
             if command == .sameText {
                 let selection = (target.source as NSString).substring(with: target.range)
@@ -112,12 +115,6 @@ extension WorkspaceSession {
                     return
                 }
                 ranges = result.matches.map(\.range)
-            } else if command == .checkJapanese {
-                guard let outline = ManuscriptOutline(target.source) else {
-                    manuscriptNotice(savedMenuLanguage.title("点検できる原稿は2 MiBまでです。", "Check drafts up to 2 MiB.", "2 MiBまでてんけんできます。"))
-                    return
-                }
-                ranges = ManuscriptChecks.japanese(in: outline)
             }
             if command == .clearMarks {
                 _ = TextKitEditor.showReviewMarks([], target: target, window: window, documentID: tab.id)

@@ -3,6 +3,18 @@ import HazakuraNextCore
 import Testing
 
 struct MarkdownWritingAssistTests {
+    @Test func onlyCharacterBoundariesCanStartAContinuationBeforeTheEnd() throws {
+        let source = "前\r\n- 項目\r\n次"
+        let point = try #require(source.range(of: "項目")).upperBound
+        let edit = try #require(MarkdownWritingAssist.planNewline(in: source, at: point))
+        #expect(edit.replacement == "\r\n- ")
+        let seam = source.utf16.index(after: point)
+        #expect(MarkdownWritingAssist.planNewline(in: source, at: seam) == nil)
+        let prose = "本文\n次"
+        let beforeBreak = try #require(prose.firstIndex(of: "\n"))
+        #expect(MarkdownWritingAssist.planNewline(in: prose, at: beforeBreak) == nil)
+    }
+
     @Test func continuesAndTerminatesListsAndTasksOnNewline() throws {
         let bullet = "- 項目一"
         let edit = try #require(MarkdownWritingAssist.planNewline(in: bullet, at: bullet.endIndex))

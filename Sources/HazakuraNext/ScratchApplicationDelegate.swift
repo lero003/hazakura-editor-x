@@ -636,7 +636,6 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
         let language = session.savedMenuLanguage
         panel.title = language.title("コマンドを検索", "Find a Command", "こまんどをさがす")
         var selected: NSMenuItem?
-        weak var responder = window.firstResponder
         panel.contentView = NSHostingView(
             rootView: EditorCommandPalette(commands: commands, language: language) { [weak window, weak panel] item in
                 guard let window, let panel, window.attachedSheet === panel else { return }
@@ -646,15 +645,15 @@ final class ScratchApplicationDelegate: NSObject, NSApplicationDelegate, NSWindo
             .hazakuraSheet(choice: session.paletteChoice)
         )
         let documentID = session.tabs.selectedID
-        window.beginSheet(panel) { [weak self, weak window] _ in
+        window.beginSheet(panel) { [weak self, weak window, weak responder = window.firstResponder] _ in
             guard let self, let window, let selected, let action = selected.action else { return }
-            Task { @MainActor in
+            Task { @MainActor [weak responder] in
                 // The completion may run before AppKit detaches the sheet and restores its parent.
                 let clock = ContinuousClock()
                 let deadline = clock.now.advanced(by: .seconds(2))
                 while window.attachedSheet === panel || panel.sheetParent != nil {
                     guard clock.now < deadline else { return }
-                    try await clock.sleep(for: .milliseconds(20))
+                    do { try await clock.sleep(for: .milliseconds(20)) } catch { return }
                 }
                 guard self.window === window, self.session === session, session.tabs.selectedID == documentID,
                       window.isVisible, window.attachedSheet == nil else { return }

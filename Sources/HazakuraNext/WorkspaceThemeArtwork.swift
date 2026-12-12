@@ -542,7 +542,7 @@ struct WorkspaceThemeIllustration: View {
     }
 
     var body: some View {
-        if !reduceTransparency, contrast == .standard {
+        if choice.hasSidebarIllustration, !reduceTransparency, contrast == .standard {
             TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !shouldAnimate)) { timeline in
                 let time = shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0
                 Canvas { context, size in

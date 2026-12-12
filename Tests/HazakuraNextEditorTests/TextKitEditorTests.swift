@@ -1041,6 +1041,26 @@ struct TextKitEditorTests {
     }
 
     @Test
+    func repeatedReturnsUseUpTheRemainingLineBudgetAndUndoRestoresIt() throws {
+        let source = String(repeating: "\n", count: EditorSourceAdmission.maximumLineCount - 3)
+        let coordinator = TextKitEditor.Coordinator { _ in }
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
+        let window = makeWindow(containing: scroll)
+        defer { TextKitEditor.dismantleNSView(scroll, coordinator: coordinator); window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        view.insertNewline(nil)
+        view.insertNewline(nil)
+        view.insertNewline(nil)
+        #expect(view.string == source + "\n\n")
+        view.undoManager?.undo()
+        let afterUndo = view.string
+        try #require(afterUndo.utf16.count < source.utf16.count + 2)
+        view.insertNewline(nil)
+        #expect(view.string == afterUndo + "\n")
+    }
+
+    @Test
     func typingDoesNotSplitACRLFAtTheLineLimit() throws {
         let source = String(repeating: "\n", count: EditorSourceAdmission.maximumLineCount - 2) + "\r\n"
         var reported: [String] = []

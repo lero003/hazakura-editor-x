@@ -3,6 +3,11 @@ import Foundation
 import Testing
 
 struct WorkspaceThemeAmbientTests {
+    @MainActor @Test func onlyIllustratedThemesCreateTheSidebarTimeline() {
+        let illustrated = WorkspaceSession.Appearance.allCases.filter { $0.hasSidebarIllustration }
+        #expect(illustrated == [.yakou, .shokou, .edohigan, .shinkai, .crt])
+    }
+
     @Test(arguments: [ThemeAmbientParticles.Mode.yakou, .shokou])
     func particleSeedsAreDeterministicBoundedAndNonSynchronous(mode: ThemeAmbientParticles.Mode) {
         let first = ThemeAmbientParticles.seeds(for: mode, count: 24)

@@ -44,6 +44,25 @@ struct NativeEditAdmissionTests {
         expectEdit(in: admitted, range: NSRange(location: midpoint + paragraphLength - 1, length: 1), replacement: "")
     }
 
+    @Test(arguments: ["\n", "\r", "\r\n"])
+    func hardBreakFastPathAgreesWithFullScanAtCRLFSeams(_ insertion: String) throws {
+        let source = "一\r\n🌸\u{2028}二\u{0085}\u{2029}三"
+        let bound = try #require(EditorSourceAdmission.admittedLineCount(in: source))
+        #expect(bound == 5)
+        for position in 0...source.utf16.count {
+            let point = NSRange(location: position, length: 0)
+            let check = NativeEditAdmission.check(source as NSString, ranges: [point], replacements: [insertion],
+                                                  sourceIsAdmitted: true, lineCountUpperBound: bound)
+            if position == 4 {
+                guard case .invalidRanges = check else { Issue.record("Split a surrogate pair"); return }
+            } else {
+                guard case .allowed = check else { Issue.record("Rejected valid break"); return }
+                let proposed = (source as NSString).replacingCharacters(in: point, with: insertion)
+                #expect(EditorSourceAdmission.rejection(for: proposed) == nil)
+            }
+        }
+    }
+
     @Test
     func refusesToSplitCRLFAtTheLineLimit() throws {
         let prefix = String(repeating: "行\n", count: EditorSourceAdmission.maximumLineCount - 2) + "前\r"

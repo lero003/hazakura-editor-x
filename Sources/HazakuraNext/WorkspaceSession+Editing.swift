@@ -15,10 +15,60 @@ extension WorkspaceSession {
         if hasManuscriptNotice { currentFileNotice = nil }
     }
 
+    func cancelManuscriptCheck() {
+        manuscriptCheck?.task.cancel()
+        manuscriptCheck = nil
+    }
+
+    private func startManuscriptCheck(_ command: ManuscriptCommand, target: ExplicitEditTarget,
+                                      tab: ScratchTabs.Tab, window: NSWindow, root: SelectedOpenAccess? = nil,
+                                      failure: String, compute: @escaping @MainActor () async -> [NSRange]?) {
+        let id = UUID()
+        let language = savedMenuLanguage
+        target.beginReview(id) { [weak self] in
+            if self?.manuscriptCheck?.id == id { self?.cancelManuscriptCheck() }
+        }
+        let task = Task { @MainActor [weak self] in
+            defer {
+                target.endReview(id)
+                if self?.manuscriptCheck?.id == id { self?.manuscriptCheck = nil }
+            }
+            guard !Task.isCancelled else { return }
+            let result = await compute()
+            guard let self, !Task.isCancelled, manuscriptCheck?.id == id,
+                  self.window === window, window.firstResponder === target.editor,
+                  target.editor.selectedRange() == target.range,
+                  root == nil || sidebarRootAccess === root,
+                  tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision,
+                  canRunManuscriptCommand(command) else { return }
+            guard let ranges = result else { manuscriptNotice(failure); return }
+            guard TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id,
+                                                onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) else { return }
+            if command == .checkJapanese {
+                manuscriptNotice(language.title("強調した箇所：\(ranges.count)件", "Highlighted ranges: \(ranges.count)", "きょうちょう：\(ranges.count)けん"))
+            } else {
+                manuscriptNotice(language.title("一覧で確認できないリンク先：\(ranges.count)件（最大256件）", "Unlisted local destinations: \(ranges.count) (up to 256)", "りんくさきのこうほ：\(ranges.count)けん"))
+            }
+        }
+        manuscriptCheck = (id, task)
+    }
+
+    func checkJapaneseManuscript(target: ExplicitEditTarget, tab: ScratchTabs.Tab, window: NSWindow) {
+        let failure = savedMenuLanguage.title("点検できる原稿は2 MiBまでです。", "Check drafts up to 2 MiB.", "2 MiBまでてんけんできます。")
+        startManuscriptCheck(.checkJapanese, target: target, tab: tab, window: window, failure: failure) {
+            await Self.japaneseRanges(in: target.source)
+        }
+    }
+
+    @concurrent private nonisolated static func japaneseRanges(in source: String) async -> [NSRange]? {
+        guard !Task.isCancelled, let outline = ManuscriptOutline(source) else { return nil }
+        return ManuscriptChecks.japanese(in: outline)
+    }
+
     func checkManuscriptLinks(target: ExplicitEditTarget, tab: ScratchTabs.Tab, window: NSWindow) {
         let language = savedMenuLanguage
         guard let root = sidebarRootAccess, let catalog = sidebarFolderTrail.first?.catalog,
-              let url = mediaBase(for: tab.id), let outline = ManuscriptOutline(target.source) else {
+              let url = mediaBase(for: tab.id), target.source.utf8.prefix(ManuscriptOutline.byteLimit + 1).count <= ManuscriptOutline.byteLimit else {
             manuscriptNotice(language.title("原稿を含むワークスペースを開いてください（原稿は2 MiBまで）。", "Open the enclosing workspace (draft limit 2 MiB).", "げんこうのわーくすぺーすをひらいてください。"))
             return
         }
@@ -29,25 +79,21 @@ extension WorkspaceSession {
             manuscriptNotice(language.title("原稿を含むワークスペースを選んでください。", "Choose the workspace containing this draft.", "げんこうがあるわーくすぺーすをえらんでください。"))
             return
         }
-        let id = UUID()
-        manuscriptCheckID = id
-        Task { @MainActor in
-            let snapshot = try? await WorkspaceQuickOpen.scan(root: catalog, at: root.url)
-            guard manuscriptCheckID == id, sidebarRootAccess === root, self.window === window, window.isKeyWindow,
-                  tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision,
-                  canRunManuscriptCommand(.checkLinks) else { return }
-            guard let snapshot, !snapshot.isPartial else {
-                manuscriptNotice(language.title("フォルダ全体を確認できません。対象を絞ってください。", "The folder scan was incomplete. Choose a smaller workspace.", "ふぉるだぜんたいをかくにんできません。"))
-                return
-            }
-            let paths = Set(snapshot.bookHits.map {
-                ManuscriptChecks.pathKey($0.parentPath.isEmpty ? $0.name : $0.parentPath + "/" + $0.name, caseSensitive: sensitive)
-            })
-            let ranges = ManuscriptChecks.unlistedLinks(in: outline, relativeParent: Array(parent.dropFirst(base.count)), files: paths, caseSensitive: sensitive)
-            if TextKitEditor.showReviewMarks(ranges, target: target, window: window, documentID: tab.id, onDismiss: { [weak self] in self?.dismissManuscriptNotice() }) {
-                manuscriptNotice(language.title("一覧で確認できないリンク先：\(ranges.count)件（最大256件）", "Unlisted local destinations: \(ranges.count) (up to 256)", "りんくさきのこうほ：\(ranges.count)けん"))
-            }
+        let failure = language.title("フォルダ全体を確認できません。対象を絞ってください。", "The folder scan was incomplete. Choose a smaller workspace.", "ふぉるだぜんたいをかくにんできません。")
+        startManuscriptCheck(.checkLinks, target: target, tab: tab, window: window, root: root, failure: failure) {
+            guard let snapshot = try? await WorkspaceQuickOpen.scan(root: catalog, at: root.url), !snapshot.isPartial else { return nil }
+            return await Self.unlistedLinks(in: target.source, snapshot: snapshot,
+                                            parent: Array(parent.dropFirst(base.count)), sensitive: sensitive)
         }
+    }
+
+    @concurrent private nonisolated static func unlistedLinks(in source: String, snapshot: WorkspaceQuickOpen,
+                                                              parent: [String], sensitive: Bool) async -> [NSRange]? {
+        guard !Task.isCancelled, let outline = ManuscriptOutline(source) else { return nil }
+        let paths = Set(snapshot.bookHits.map {
+            ManuscriptChecks.pathKey($0.parentPath.isEmpty ? $0.name : $0.parentPath + "/" + $0.name, caseSensitive: sensitive)
+        })
+        return ManuscriptChecks.unlistedLinks(in: outline, relativeParent: parent, files: paths, caseSensitive: sensitive)
     }
 
     static func editorAdmissionNotice(_ rejection: EditorSourceAdmission.Rejection, language: WorkspaceMenuLanguage) -> String {

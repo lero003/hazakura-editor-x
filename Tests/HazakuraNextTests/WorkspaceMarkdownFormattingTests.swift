@@ -117,6 +117,75 @@ struct WorkspaceMarkdownFormattingTests {
         @objc func startDictation(_ sender: NSMenuItem) { invocations += 1 }
     }
 
+    @Test func japaneseReviewPublishesOnlyForTheCurrentSelectionAndCanBeDismissed() async throws {
+        let source = "行なう。行う。\r\nです。です。です。"
+        let session = WorkspaceSession(source: source)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        let start = NSRange(location: 0, length: 0)
+        editor.view.setSelectedRange(start)
+
+        session.runManuscriptCommand(.checkJapanese)
+        let escaped = try #require(session.manuscriptCheck?.task)
+        editor.view.cancelOperation(nil)
+        await escaped.value
+        #expect(escaped.isCancelled && !session.hasManuscriptNotice)
+
+        session.runManuscriptCommand(.checkJapanese)
+        let moved = try #require(session.manuscriptCheck?.task)
+        editor.view.setSelectedRange(NSRange(location: 2, length: 0))
+        editor.view.setSelectedRange(start)
+        await moved.value
+        #expect(moved.isCancelled && !session.hasManuscriptNotice)
+
+        session.runManuscriptCommand(.checkJapanese)
+        let replaced = try #require(session.manuscriptCheck?.task)
+        session.runManuscriptCommand(.checkJapanese)
+        let current = try #require(session.manuscriptCheck?.task)
+        await replaced.value
+        await current.value
+        #expect(replaced.isCancelled)
+        #expect(session.hasManuscriptNotice && session.fileNotice?.contains("3") == true)
+        editor.view.cancelOperation(nil)
+        #expect(!session.hasManuscriptNotice)
+        #expect(editor.view.string.utf8.elementsEqual(source.utf8))
+        #expect(!editor.undo.canUndo)
+        #expect(session.tabs.selectedTab?.document.revision == tab.document.revision)
+
+        session.runManuscriptCommand(.checkJapanese)
+        let edited = try #require(session.manuscriptCheck?.task)
+        editor.view.insertText("追記", replacementRange: start)
+        await edited.value
+        #expect(edited.isCancelled && !session.hasManuscriptNotice)
+        #expect(editor.view.string == "追記" + source)
+    }
+
+    @Test func movingASectionTwiceKeepsTheSelectionAndOneUndoPerMove() throws {
+        let source = "# A\n# B\r\n# C"
+        let session = WorkspaceSession(source: source)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        let selected = (source as NSString).range(of: "# B\r\n")
+        editor.view.setSelectedRange(selected)
+        session.runManuscriptCommand(.sectionUp)
+        #expect(editor.view.string == "# B\n# A\r\n# C")
+        #expect(editor.view.selectedRange() == NSRange(location: 0, length: 4))
+        session.runManuscriptCommand(.sectionDown)
+        #expect(editor.view.string == source)
+        #expect(editor.view.selectedRange() == selected)
+        editor.undo.undo()
+        #expect(editor.view.string == "# B\n# A\r\n# C")
+        editor.undo.undo()
+        #expect(editor.view.string == source)
+        #expect(!editor.undo.canUndo)
+    }
+
     @Test func manuscriptCommandsKeepUndoAndReviewMarksSeparateFromSource() throws {
         let session = WorkspaceSession(source: "甲\r\n乙")
         let window = Self.makeWindow()

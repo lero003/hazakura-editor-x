@@ -7,6 +7,36 @@ import Testing
 struct DraftRecoveryStoreTests {
     private typealias StoreError = DraftRecoveryStore.StoreError
 
+    @Test func batchesKeepExactBytesAndRejectConflictsIndependently() async throws {
+        try await withFixture { directory async throws in
+            let store = DraftRecoveryStore(directory: directory)
+            let first = RecoveryDraft(id: UUID(), revision: 2, source: "が")
+            let second = RecoveryDraft(id: UUID(), revision: 1, source: "XYZ")
+            let third = RecoveryDraft(id: UUID(), revision: 1, source: "\u{FEFF}か\u{3099}\r\n")
+            let conflict = RecoveryDraft(id: first.id, revision: 2, source: "か\u{3099}")
+            let latest = RecoveryDraft(id: second.id, revision: 2, source: "次の版")
+            #expect(try await store.checkpointPending([first, second]).isEmpty)
+            #expect(try await store.checkpointPending([conflict, latest, third]) == [first.id])
+            #expect(try await store.checkpointPending([first, second]) == [second.id])
+            await #expect(throws: StoreError.revisionConflict) {
+                _ = try await store.checkpointPending([first, conflict])
+            }
+            #expect(try await DraftRecoveryStore(directory: directory).drafts() == [first, latest, third])
+        }
+    }
+
+    @Test func batchCapacityFailureDoesNotEvictOrBlockUpdates() async throws {
+        try await withFixture { directory async throws in
+            let store = DraftRecoveryStore(directory: directory)
+            var drafts = (1...32).map { RecoveryDraft(id: UUID(), revision: 1, source: String($0)) }
+            #expect(try await store.checkpointPending(drafts).isEmpty)
+            let extra = RecoveryDraft(id: UUID(), revision: 1, source: "枠外")
+            drafts[2] = RecoveryDraft(id: drafts[2].id, revision: 2, source: "更新")
+            #expect(try await store.checkpointPending([extra, drafts[2]]) == [extra.id])
+            #expect(try await store.drafts() == drafts)
+        }
+    }
+
     @Test func reopensExactBytesWithoutTouchingAnOriginalFile() async throws {
         try await withFixture { folder in
             let original = folder.appending(path: "original.md")

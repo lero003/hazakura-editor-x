@@ -262,7 +262,7 @@ extension WorkspaceSession {
         defer { withExtendedLifetime(access) {} }
         guard let changed = try? await report.catalog.refreshIfDirectoryChanged(from: access.url),
               !Task.isCancelled, isCurrent() else { return }
-        installRefreshedSidebar(changed, replacing: report)
+        _ = installRefreshedSidebar(changed, replacing: report)
     }
 
     @discardableResult

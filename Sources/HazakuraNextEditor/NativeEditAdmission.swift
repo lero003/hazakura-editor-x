@@ -12,7 +12,7 @@ enum NativeEditAdmission {
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n\u{0085}\u{2028}\u{2029}")
 
     static func check(_ source: NSString, ranges: [NSRange], replacements: [String],
-                      sourceIsAdmitted: Bool) -> Decision {
+                      sourceIsAdmitted: Bool, lineCountUpperBound: Int? = nil) -> Decision {
         guard !ranges.isEmpty, ranges.count == replacements.count else { return .invalidRanges }
         let edits = zip(ranges, replacements).sorted { $0.0.location < $1.0.location }
         var lowerBound = 0
@@ -26,9 +26,17 @@ enum NativeEditAdmission {
             lowerBound = NSMaxRange(range)
             lastLocation = range.location
         }
-        if sourceIsAdmitted, edits.count == 1, let (range, replacement) = edits.first,
-           let result = checkLocalEdit(source, range: range, replacement: replacement) {
-            return result
+        if sourceIsAdmitted, edits.count == 1, let (range, replacement) = edits.first {
+            // A hard break inserted at a scalar boundary cannot enlarge a paragraph.
+            // Allow an extra line for a possible split of an existing CRLF.
+            if range.length == 0, let lineCountUpperBound,
+               lineCountUpperBound <= EditorSourceAdmission.maximumLineCount - 2,
+               replacement == "\n" || replacement == "\r" || replacement == "\r\n" {
+                return .allowed
+            }
+            if let result = checkLocalEdit(source, range: range, replacement: replacement) {
+                return result
+            }
         }
         // Structural edits can change the line count or join paragraphs. Scan the
         // proposed source as slices, not as a newly allocated document.

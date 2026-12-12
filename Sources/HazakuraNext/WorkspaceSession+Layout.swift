@@ -132,6 +132,13 @@ extension WorkspaceSession {
     enum Appearance: Int, CaseIterable {
         case system, light, dark, yakou, shokou, edohigan, shinkai, crt
 
+        var hasSidebarIllustration: Bool {
+            switch self {
+            case .system, .light, .dark: false
+            case .yakou, .shokou, .edohigan, .shinkai, .crt: true
+            }
+        }
+
         var title: String { menuTitle(in: .japanese) }
 
         func menuTitle(in language: WorkspaceMenuLanguage) -> String {

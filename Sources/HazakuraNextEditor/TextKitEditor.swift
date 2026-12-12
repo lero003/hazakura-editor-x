@@ -16,7 +16,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     private var textInputDepth = 0
     private var unmarkingDepth = 0
     // Seeding, native unmark's intermediate steps and native history may need a fresh check.
-    private var sourceIsAdmitted = false
+    private var admittedLineUpperBound: Int?
     private var characterEditGeneration: UInt64 = 0
     private enum PastePreflight {
         case pending
@@ -46,6 +46,13 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     fileprivate var reviewDismissal: (() -> Void)?
+    fileprivate var pendingReview: (id: UUID, cancel: () -> Void)?
+
+    private func cancelPendingReview() {
+        let pending = pendingReview
+        pendingReview = nil
+        pending?.cancel()
+    }
 
     private func clearReview() {
         reviewMarks = []
@@ -77,7 +84,11 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if (reviewDismissal != nil || !reviewMarks.isEmpty) && !hasMarkedText() { clearReview(); return }
+        if !hasMarkedText(), pendingReview != nil || reviewDismissal != nil || !reviewMarks.isEmpty {
+            cancelPendingReview()
+            clearReview()
+            return
+        }
         super.cancelOperation(sender)
     }
 
@@ -120,6 +131,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        if pendingReview != nil, ranges != selectedRanges { cancelPendingReview() }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !stillSelecting && !isProcessingEdit { centerTypewriterCaret() }
         if let prefs = (enclosingScrollView as? EditorScrollView)?.preferences, prefs.typewriterScroll || prefs.smartEditing { needsDisplay = true }
@@ -212,6 +224,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     }
 
     func markDismantled() {
+        cancelPendingReview()
         isDismantled = true
         updateHeadingMarkers()
     }
@@ -455,11 +468,12 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
 
     private func admitsEdit(ranges: [NSRange], replacements: [String]) -> Bool {
         guard let storage = textContentStorage?.textStorage else { return false }
-        if !sourceIsAdmitted {
-            sourceIsAdmitted = EditorSourceAdmission.rejection(for: storage.string) == nil
+        if admittedLineUpperBound == nil {
+            admittedLineUpperBound = EditorSourceAdmission.admittedLineCount(in: storage.string)
         }
         switch NativeEditAdmission.check(storage.mutableString, ranges: ranges,
-                                         replacements: replacements, sourceIsAdmitted: sourceIsAdmitted) {
+                                         replacements: replacements, sourceIsAdmitted: admittedLineUpperBound != nil,
+                                         lineCountUpperBound: admittedLineUpperBound) {
         case .allowed: return true
         case .invalidRanges: return false
         case .overLimit(let limit):
@@ -477,9 +491,15 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         if editedMask.contains(.editedCharacters) {
             characterEditGeneration &+= 1
             editorCoordinator?.recordChange(editedRange, delta: delta)
+            cancelPendingReview()
             if reviewDismissal != nil || !reviewMarks.isEmpty { clearReview() }
             if unmarkingDepth > 0 || editorUndoManager.isUndoing || editorUndoManager.isRedoing {
-                sourceIsAdmitted = false
+                admittedLineUpperBound = nil
+            } else if let bound = admittedLineUpperBound, bound < EditorSourceAdmission.maximumLineCount {
+                // The edited span bounds all inserted UTF-16 units, including any
+                // intervening unchanged text. Each can add a break and split a CRLF.
+                let limit = EditorSourceAdmission.maximumLineCount
+                admittedLineUpperBound = min(limit, bound + 2 * min(editedRange.length, limit))
             }
             headingMarkers.sourceWillProcess(in: self)
         }
@@ -885,6 +905,15 @@ package struct ExplicitEditTarget {
     package let range: NSRange
     package let editor: NSTextView
     fileprivate weak var window: NSWindow?
+
+    package func beginReview(_ id: UUID, cancel: @escaping () -> Void) {
+        (editor as? MarkdownTextView)?.pendingReview = (id, cancel)
+    }
+
+    package func endReview(_ id: UUID) {
+        guard let view = editor as? MarkdownTextView, view.pendingReview?.id == id else { return }
+        view.pendingReview = nil
+    }
 
     fileprivate init(source: String, range: NSRange, editor: NSTextView, window: NSWindow) {
         self.source = source

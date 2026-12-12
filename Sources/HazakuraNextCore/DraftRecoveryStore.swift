@@ -77,23 +77,61 @@ public actor DraftRecoveryStore {
     /// A newer positive revision replaces the old one; an exact repeat is a no-op. A stale
     /// revision or different bytes at the same revision throw. Capacity failures never evict drafts.
     public func checkpoint(_ draft: RecoveryDraft) async throws {
-        guard draft.revision > 0 else { throw StoreError.invalidRevision }
-        guard draft.source.utf8.count <= RecoveryDraft.sourceByteLimit else { throw StoreError.capacityExceeded }
+        try Self.validate(draft)
         try await withLockedDirectory { fd in
             var drafts = try Self.readManifest(in: fd)
-            if let index = drafts.firstIndex(where: { $0.id == draft.id }) {
-                let stored = drafts[index]
-                guard draft.revision >= stored.revision else { throw StoreError.staleRevision }
-                if draft.revision == stored.revision {
-                    guard draft == stored else { throw StoreError.revisionConflict }
-                    return
-                }
-                drafts[index] = draft
-            } else {
-                drafts.append(draft)
+            var total = drafts.reduce(0) { $0 + $1.source.utf8.count }
+            if try Self.merge(draft, into: &drafts, total: &total) {
+                try Self.replaceManifest(in: fd, with: Manifest.encode(drafts))
             }
-            try Self.replaceManifest(in: fd, with: Manifest.encode(drafts))
         }
+    }
+
+    /// One pending revision per live ID, in queue order. A rejected revision must not
+    /// block other tabs. No ID is acknowledged until the single rename succeeds.
+    package func checkpointPending(_ pending: [RecoveryDraft]) async throws -> Set<UUID> {
+        guard !pending.isEmpty else { return [] }
+        guard Set(pending.map(\.id)).count == pending.count else { throw StoreError.revisionConflict }
+        return try await withLockedDirectory { fd in
+            var drafts = try Self.readManifest(in: fd)
+            var total = drafts.reduce(0) { $0 + $1.source.utf8.count }
+            var rejected = Set<UUID>()
+            var changed = false
+            for draft in pending {
+                do {
+                    try Self.validate(draft)
+                    if try Self.merge(draft, into: &drafts, total: &total) { changed = true }
+                } catch {
+                    rejected.insert(draft.id)
+                }
+            }
+            if changed { try Self.replaceManifest(in: fd, with: Manifest.encode(drafts)) }
+            return rejected
+        }
+    }
+
+    private static func validate(_ draft: RecoveryDraft) throws {
+        guard draft.revision > 0 else { throw StoreError.invalidRevision }
+        guard draft.source.utf8.count <= RecoveryDraft.sourceByteLimit else { throw StoreError.capacityExceeded }
+    }
+
+    private static func merge(_ draft: RecoveryDraft, into drafts: inout [RecoveryDraft], total: inout Int) throws -> Bool {
+        let index = drafts.firstIndex { $0.id == draft.id }
+        if let index {
+            let stored = drafts[index]
+            guard draft.revision >= stored.revision else { throw StoreError.staleRevision }
+            if draft.revision == stored.revision {
+                guard draft == stored else { throw StoreError.revisionConflict }
+                return false
+            }
+        }
+        let replaced = index.map { drafts[$0].source.utf8.count } ?? 0
+        let nextTotal = total - replaced + draft.source.utf8.count
+        guard nextTotal <= Manifest.totalLimit,
+              index != nil || drafts.count < Manifest.entryLimit else { throw StoreError.capacityExceeded }
+        total = nextTotal
+        if let index { drafts[index] = draft } else { drafts.append(draft) }
+        return true
     }
 
     /// Removes only the exact stored ID, revision and UTF-8 bytes. There is no tombstone:
@@ -579,8 +617,8 @@ private enum PrivateManifestFiles {
 private enum Manifest {
     private static let magic = Data("HZDRAFT\n".utf8)
     private static let version: UInt32 = 1
-    private static let totalLimit = 32 * 1024 * 1024
-    private static let entryLimit = 32
+    static let totalLimit = 32 * 1024 * 1024
+    static let entryLimit = 32
     static let minimumSize = magic.count + 8 + SHA256.Digest.byteCount
     static let maximumSize = minimumSize + entryLimit * (16 + 8 + 4) + totalLimit
 
@@ -588,6 +626,7 @@ private enum Manifest {
         let total = drafts.reduce(0) { $0 + $1.source.utf8.count }
         guard drafts.count <= entryLimit, total <= totalLimit else { throw DraftRecoveryStore.StoreError.capacityExceeded }
         var bytes = magic
+        bytes.reserveCapacity(minimumSize + drafts.count * (16 + 8 + 4) + total)
         append(version, to: &bytes)
         append(UInt32(drafts.count), to: &bytes)
         for draft in drafts {

@@ -25,6 +25,7 @@ package struct ManuscriptOutline {
             guard first.contentEnd == 3 else { return 0 }
             var offset = first.end
             while offset < text.length {
+                if Task.isCancelled { return 0 }
                 let line = ManuscriptLine(text, at: offset)
                 if line.contentEnd - offset == 3 {
                     let marker = text.substring(with: NSRange(location: offset, length: 3))
@@ -37,7 +38,7 @@ package struct ManuscriptOutline {
         var inList = false
         var start = 0
         repeat {
-            guard rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
+            guard !Task.isCancelled, rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
             let line = ManuscriptLine(text, at: start)
             let body = text.substring(with: NSRange(location: start, length: line.contentEnd - start))
             let indented = body.hasPrefix("    ") || body.hasPrefix("\t")
@@ -85,9 +86,15 @@ package struct ManuscriptOutline {
         let prefix = content(second) + rows[first.upperBound - 1].ending
         let replacement = prefix + content(first) + rows[second.upperBound - 1].ending
         let start = rows[first.lowerBound].line.start
-        let offset = min(replacement.utf16.count, (up ? 0 : prefix.utf16.count) + selection.location - rows[current.lowerBound].line.start)
+        let offset = (up ? 0 : prefix.utf16.count) + selection.location - rows[current.lowerBound].line.start
+        // Separators stay at their positions. A selection through the final break
+        // now owns the destination's terminator (possibly CRLF or no break at EOF).
+        let last = rows[current.upperBound - 1].line
+        let destinationEnding = rows[neighbor.upperBound - 1].ending
+        let length = selection.upperBound > last.contentEnd
+            ? last.contentEnd - selection.location + destinationEnding.utf16.count : selection.length
         return .init(range: NSRange(location: start, length: rows[second.upperBound - 1].line.end - start),
-                     replacement: replacement, selectionInReplacement: NSRange(location: offset, length: min(selection.length, replacement.utf16.count - offset)))
+                     replacement: replacement, selectionInReplacement: NSRange(location: offset, length: length))
     }
 
     private func selectedRows(_ selection: NSRange) -> Range<Int>? {

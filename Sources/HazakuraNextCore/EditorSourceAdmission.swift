@@ -13,11 +13,21 @@ package enum EditorSourceAdmission {
     /// paragraph breaks reset the UTF-8 budget: a soft break still leaves one
     /// large paragraph for TextKit to lay out. Do not split or copy the text.
     package static func rejection(for source: String) -> Rejection? {
+        inspect(source).rejection
+    }
+
+    package static func admittedLineCount(in source: String) -> Int? {
+        let result = inspect(source)
+        return result.rejection == nil ? result.lines : nil
+    }
+
+    private static func inspect(_ source: String) -> (rejection: Rejection?, lines: Int) {
         var scan = Scan()
         if let result = source.utf8.withContiguousStorageIfAvailable({ scan.rejection(inUTF8: $0) }) {
-            return result
+            return (result, scan.lineCount)
         }
-        return scan.rejection(in: source.unicodeScalars)
+        let result = scan.rejection(in: source.unicodeScalars)
+        return (result, scan.lineCount)
     }
 
     /// Keep one scan state across slices, including CRLF across part boundaries.

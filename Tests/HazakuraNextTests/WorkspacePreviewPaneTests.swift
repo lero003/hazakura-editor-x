@@ -714,7 +714,27 @@ struct WorkspacePreviewPaneTests {
 
         // Relative workspace Markdown link opens the target tab and dismisses the Reader.
         let relative = try #require(URL(string: "chapter2.md"))
-        let task = try #require(session.openPreviewLinkTask(relative, from: doc1ID, previewID: reader.id))
+        session.fileNotice = nil
+        let cancelled = session.openPreviewLinkTask(relative, from: doc1ID, previewID: reader.id) { _, _ in
+            throw CancellationError()
+        }
+        try await #require(cancelled).value
+        #expect(session.fileNotice == nil)
+        let failed = session.openPreviewLinkTask(relative, from: doc1ID, previewID: reader.id) { _, _ in
+            throw CocoaError(.fileReadUnknown)
+        }
+        try await #require(failed).value
+        #expect(session.fileNotice != nil)
+        let stale = session.openPreviewLinkTask(relative, from: doc1ID, previewID: reader.id) { _, _ in
+            session.dismissMarkdownPreview(reader.id)
+            session.fileNotice = "新しい通知"
+            throw CocoaError(.fileReadUnknown)
+        }
+        try await #require(stale).value
+        #expect(session.fileNotice == "新しい通知")
+        session.requestMarkdownPreview()
+        let reopened = try #require(session.markdownPreview)
+        let task = try #require(session.openPreviewLinkTask(relative, from: doc1ID, previewID: reopened.id))
         await task.value
         #expect(session.markdownPreview == nil)
         #expect(session.tabs.selectedTab?.document.source.contains("# 二章") == true)

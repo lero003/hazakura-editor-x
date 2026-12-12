@@ -29,11 +29,13 @@ package enum MarkdownWritingAssist {
 
     /// Continues or terminates Markdown lists and simple blockquotes at line end.
     package static func planNewline(in source: String, at caret: String.Index) -> Edit? {
-        guard caret <= source.endIndex,
-              caret == source.endIndex || source.indices.contains(caret) else { return nil }
+        // Validate this boundary directly. Walking source.indices to find the
+        // caret would scan all preceding paragraphs on every non-EOF Return.
+        guard caret <= source.endIndex, let caret = String.Index(caret, within: source) else { return nil }
         let bytes = source.utf8
         guard caret == bytes.endIndex || bytes[caret] == 0x0A || bytes[caret] == 0x0D else { return nil }
-        if let line = boundedLinePrefix(in: source, endingAt: caret) {
+        let linePrefix = boundedLinePrefix(in: source, endingAt: caret)
+        if let line = linePrefix {
             let prefix = source[line]
             var scanner = LineScanner(prefix.utf8)
             if let fence = scanner.parseFenceDelimiter(),
@@ -48,9 +50,9 @@ package enum MarkdownWritingAssist {
                             selectionInReplacement: NSRange(location: lead.utf16.count, length: 0))
             }
         }
-        guard !isInsideFencedCodeBlock(in: source, at: caret) else { return nil }
-
+        // Only an actual continuation or deletion needs the document's fence state.
         if let insertion = MarkdownListContinuation.insertion(in: source, at: caret) {
+            guard !isInsideFencedCodeBlock(in: source, at: caret) else { return nil }
             let location = source.utf16.distance(from: source.startIndex, to: caret)
             return Edit(
                 range: NSRange(location: location, length: 0),
@@ -59,9 +61,10 @@ package enum MarkdownWritingAssist {
             )
         }
 
-        guard let linePrefixRange = boundedLinePrefix(in: source, endingAt: caret) else { return nil }
+        guard let linePrefixRange = linePrefix else { return nil }
         let prefix = source[linePrefixRange]
         if isEmptyListPrefix(prefix) {
+            guard !isInsideFencedCodeBlock(in: source, at: caret) else { return nil }
             return Edit(
                 range: NSRange(linePrefixRange, in: source),
                 replacement: "",
@@ -70,6 +73,7 @@ package enum MarkdownWritingAssist {
         }
 
         if let quote = parseQuotePrefix(prefix) {
+            guard !isInsideFencedCodeBlock(in: source, at: caret) else { return nil }
             if quote.hasBody {
                 let newline = resolvedLineEnding(in: source, lineStart: linePrefixRange.lowerBound, caret: caret)
                 let insertion = newline + quote.indent + "> "

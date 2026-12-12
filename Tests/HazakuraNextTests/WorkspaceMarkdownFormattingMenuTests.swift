@@ -99,7 +99,7 @@ struct WorkspaceMarkdownFormattingMenuTests {
         #expect(session.tabs.selectedTab?.document.source == command.expected)
     }
 
-    @Test func manuscriptMenuSmokeRestoresTheDraftThroughUndoAndKeepsChecksReadOnly() throws {
+    @Test func manuscriptMenuSmokeRestoresTheDraftThroughUndoAndKeepsChecksReadOnly() async throws {
         let source = "## 春\n\n\n桜　 花です。今日は春です。花見です。"
         let delegate = ScratchApplicationDelegate(source: source)
         let window = MenuWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
@@ -135,11 +135,16 @@ struct WorkspaceMarkdownFormattingMenuTests {
         try invoke(manuscript.item(withTitle: "Markdownメモを整形"))
         #expect(editor.string == "# 春\n\n桜 花です。今日は春です。花見です。")
         try invoke(manuscript.item(withTitle: "表記ゆれ・文末を点検"))
+        let completed = try #require(session.manuscriptCheck?.task)
+        await completed.value
         #expect(session.fileNotice?.contains("1件") == true)
         editor.cancelOperation(nil)
         #expect(session.fileNotice == nil)
         try invoke(manuscript.item(withTitle: "表記ゆれ・文末を点検"))
+        let pending = try #require(session.manuscriptCheck?.task)
         try invoke(manuscript.item(withTitle: "点検の強調を消す"))
+        await pending.value
+        #expect(pending.isCancelled)
         #expect(session.fileNotice == nil)
         try invoke(edit.item(withTitle: "取り消す"))
         #expect(editor.string == source && session.tabs.selectedTab?.document.source == source)

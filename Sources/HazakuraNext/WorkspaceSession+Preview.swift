@@ -107,8 +107,14 @@ extension WorkspaceSession {
     }
 
     @discardableResult
-    func openPreviewLinkTask(_ url: URL, from documentID: UUID, previewID: UUID? = nil) -> Task<Void, Never>? {
+    func openPreviewLinkTask(
+        _ url: URL, from documentID: UUID, previewID: UUID? = nil,
+        scan: @escaping @MainActor (SelectedFolderCatalog, URL) async throws -> WorkspaceQuickOpen = {
+            try await WorkspaceQuickOpen.scan(root: $0, at: $1)
+        }
+    ) -> Task<Void, Never>? {
         guard canOpenPreviewLink(from: documentID, previewID: previewID) else { return nil }
+        previewLinkRequestID = nil
         let language = savedMenuLanguage
         if let scheme = url.scheme?.lowercased() {
             if ["http", "https", "mailto", "tel"].contains(scheme) {
@@ -157,12 +163,21 @@ extension WorkspaceSession {
         guard let targetName = resolved.last else { return nil }
         let targetParentPath = resolved.dropLast().joined(separator: "/")
         let owner = window
+        let pane = workspacePreviewPresentationID
+        let requestID = UUID()
+        previewLinkRequestID = requestID
         return Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { if self.previewLinkRequestID == requestID { self.previewLinkRequestID = nil } }
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && self.previewLinkRequestID == requestID && self.window === owner
+                    && self.sidebarRootAccess === rootAccess && (previewID != nil || self.workspacePreviewPresentationID == pane)
+                    && self.canOpenPreviewLink(from: documentID, previewID: previewID)
+            }
+            guard isCurrent() else { return }
             do {
-                let snapshot = try await WorkspaceQuickOpen.scan(root: rootCatalog, at: rootAccess.url)
-                guard self.window === owner, self.sidebarRootAccess === rootAccess,
-                      self.canOpenPreviewLink(from: documentID, previewID: previewID) else { return }
+                let snapshot = try await scan(rootCatalog, rootAccess.url)
+                guard isCurrent() else { return }
                 guard let hit = snapshot.bookHits.first(where: { $0.parentPath == targetParentPath && $0.name == targetName }) else {
                     self.fileNotice = language.title("リンク先の対応ファイルがワークスペース内に見つかりません。",
                                                      "The linked supported file was not found in the workspace.",
@@ -170,8 +185,7 @@ extension WorkspaceSession {
                     return
                 }
                 let result = try await snapshot.read(hit.id, from: rootAccess.url)
-                guard self.window === owner, self.sidebarRootAccess === rootAccess,
-                      self.canOpenPreviewLink(from: documentID, previewID: previewID) else { return }
+                guard isCurrent() else { return }
                 if let existing = self.openTab(matching: result.file) {
                     _ = self.activateTab(existing.id)
                     if let id = self.markdownPreview?.id { self.dismissPresentation(id) }
@@ -204,8 +218,10 @@ extension WorkspaceSession {
                                                      "Close another tab before opening this file.",
                                                      "ひらけませんでした。べつのたぶをとじてからおためしください。")
                 }
+            } catch is CancellationError {
+                return
             } catch {
-                guard self.window === owner else { return }
+                guard isCurrent() else { return }
                 self.fileNotice = language.title("リンク先のファイルを開けませんでした。",
                                                  "Could not open the linked file.",
                                                  "りんくさきのふぁいるをひらけませんでした。")

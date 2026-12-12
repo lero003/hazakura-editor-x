@@ -7,6 +7,79 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct RecoveryCheckpointQueueTests {
+    @Test func explicitSaveWakesCoalescingWithoutCancellingTheWrite() async throws {
+        let waiting = Gate()
+        let store = ControlledStore()
+        let queue = RecoveryCheckpointQueue(backend: .init(
+            checkpoint: { draft in
+                try Task.checkCancellation()
+                try await store.checkpoint(draft)
+            }, candidates: { await store.candidates() }, discardConfirmed: store.discardConfirmed
+        ), waitForEdits: {
+            waiting.release()
+            try await Task.sleep(for: .seconds(5))
+            Issue.record("Explicit save waited for the entire coalescing interval")
+        })
+        let target = draft(1)
+        queue.enqueue(target)
+        await waiting.wait()
+        try await queue.checkpointBeforeOriginalSave(target) {}
+        await queue.waitForCurrentWorker()
+        #expect(queue.hasCheckpointed(target))
+        #expect(await store.history == [.checkpoint(target)])
+    }
+
+    @Test func failedPublicationNeverAcknowledgesAnyMemberOfTheBatch() async throws {
+        let store = ControlledStore()
+        let first = draft(1), second = draft(1)
+        let queue = RecoveryCheckpointQueue(backend: .init(
+            checkpoint: store.checkpoint,
+            checkpointPending: { _ in throw TestError.io },
+            candidates: { await store.candidates() }, discardConfirmed: store.discardConfirmed
+        ))
+        queue.enqueue(first)
+        queue.enqueue(second)
+        await queue.waitForCurrentWorker()
+        #expect(!queue.hasCheckpointed(first) && !queue.hasCheckpointed(second))
+        #expect(queue.canRetryFailedCheckpoints)
+        try await queue.checkpointBeforeOriginalSave(first) {}
+        await queue.waitForCurrentWorker()
+        #expect(queue.hasCheckpointed(first) && queue.hasCheckpointed(second))
+        #expect(await store.history == [.checkpoint(first), .checkpoint(second)])
+        #expect(queue.failure == nil)
+    }
+
+    @Test func oneBatchRetainsRejectedRevisionsAndNewerEdits() async throws {
+        let started = Gate(), finish = Gate()
+        defer { finish.release() }
+        let store = ControlledStore()
+        let first = draft(1), second = draft(1)
+        let latest = draft(2, id: first.id)
+        let queue = RecoveryCheckpointQueue(backend: .init(
+            checkpoint: store.checkpoint,
+            checkpointPending: { batch in
+                #expect(batch == [first, second])
+                started.release()
+                await finish.wait()
+                return [second.id]
+            }, candidates: { await store.candidates() }, discardConfirmed: store.discardConfirmed
+        ))
+        queue.enqueue(first)
+        queue.enqueue(second)
+        await started.wait()
+        queue.enqueue(latest)
+        finish.release()
+        await queue.waitForCurrentWorker()
+        #expect(queue.hasCheckpointed(latest))
+        #expect(!queue.hasCheckpointed(second))
+        #expect(queue.canRetryFailedCheckpoints)
+        queue.retryFailedCheckpoints()
+        await queue.waitForCurrentWorker()
+        #expect(queue.hasCheckpointed(second))
+        #expect(await store.history == [.checkpoint(latest), .checkpoint(second)])
+        #expect(queue.failure == nil)
+    }
+
     @Test func coalescesByRecoveryIDWithoutPuttingAnUpdatedIDAtTheBack() async throws {
         let gate = Gate()
         defer { gate.release() }
@@ -344,7 +417,7 @@ struct RecoveryCheckpointQueueTests {
         }
         #expect(await store.history == [.checkpoint(unrelated)])
         firstWrite.release()
-        try await preparation.value
+        _ = try await preparation.value
         #expect(queue.hasCheckpointed(target))
         #expect(await store.candidates().contains(target))
         await queue.waitForCurrentWorker()

@@ -15,6 +15,7 @@ package enum ManuscriptChecks {
         var repeated: [NSRange] = []
         var previous = "", consecutive = 0
         for row in outline.rows {
+            if Task.isCancelled { return [] }
             if row.protected || row.level > 0 || row.body.isEmpty {
                 previous = ""
                 consecutive = 0
@@ -35,6 +36,7 @@ package enum ManuscriptChecks {
             }
             var start = 0
             while start < text.length && repeated.count < displayLimit {
+                if Task.isCancelled { return [] }
                 let mark = text.rangeOfCharacter(from: terminals, options: [],
                                                  range: NSRange(location: start, length: text.length - start))
                 guard mark.location != NSNotFound else { break }
@@ -67,6 +69,7 @@ package enum ManuscriptChecks {
     package static func unlistedLinks(in outline: ManuscriptOutline, relativeParent: [String], files: Set<String>, caseSensitive: Bool = true) -> [NSRange] {
         var result: [NSRange] = []
         for row in outline.rows where !row.protected && row.body.contains("](") {
+            if Task.isCancelled { return [] }
             let text = row.body as NSString
             let masked = ManuscriptInlineCode(row.body).masked(row.body)
             for match in destinations.matches(in: masked, range: NSRange(location: 0, length: text.length)) {

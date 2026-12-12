@@ -14,17 +14,20 @@ final class RecoveryCheckpointQueue {
 
     struct Backend: Sendable {
         let checkpoint: @Sendable (RecoveryDraft) async throws -> Void
+        let checkpointPending: (@Sendable ([RecoveryDraft]) async throws -> Set<UUID>)?
         let candidates: @Sendable () async throws -> [RecoveryDraft]
         let discardConfirmed: @Sendable ([RecoveryDraft]) async throws -> Void
         let discardExact: (@Sendable (RecoveryDraft) async throws -> Bool)?
 
         init(
             checkpoint: @escaping @Sendable (RecoveryDraft) async throws -> Void,
+            checkpointPending: (@Sendable ([RecoveryDraft]) async throws -> Set<UUID>)? = nil,
             candidates: @escaping @Sendable () async throws -> [RecoveryDraft],
             discardConfirmed: @escaping @Sendable ([RecoveryDraft]) async throws -> Void,
             discardExact: (@Sendable (RecoveryDraft) async throws -> Bool)? = nil
         ) {
             self.checkpoint = checkpoint
+            self.checkpointPending = checkpointPending
             self.candidates = candidates
             self.discardConfirmed = discardConfirmed
             self.discardExact = discardExact
@@ -39,10 +42,10 @@ final class RecoveryCheckpointQueue {
 
     private static let unavailableMessage = "復旧用の保存先を利用できません。"
     private let backend: Backend?
-    private let checkpointInterval: Duration
+    private let waitForEdits: @MainActor () async throws -> Void
     // Keep only the latest snapshot per live ID, in first-pending order so edits cannot starve other IDs.
     @ObservationIgnored private var pending: [RecoveryDraft] = []
-    @ObservationIgnored private var inFlight: RecoveryDraft?
+    @ObservationIgnored private var inFlight: [RecoveryDraft] = []
     // Also retained across a pause for saved-version cleanup, which is not a retry gesture.
     @ObservationIgnored private var failedRevisions: [UUID: UInt64] = [:]
     private var worker: Task<Void, Never>?
@@ -51,15 +54,16 @@ final class RecoveryCheckpointQueue {
     convenience init(store: DraftRecoveryStore?) {
         self.init(backend: store.map { store in
             Backend(checkpoint: { try await store.checkpoint($0) },
+                    checkpointPending: { try await store.checkpointPending($0) },
                     candidates: { try await store.drafts() },
                     discardConfirmed: { try await store.discardConfirmed($0) },
                     discardExact: { try await store.discard($0) })
-        }, checkpointInterval: .milliseconds(180))
+        }, waitForEdits: { try await Task.sleep(for: .milliseconds(180)) })
     }
 
-    init(backend: Backend?, checkpointInterval: Duration = .zero) {
+    init(backend: Backend?, waitForEdits: @escaping @MainActor () async throws -> Void = {}) {
         self.backend = backend
-        self.checkpointInterval = checkpointInterval
+        self.waitForEdits = waitForEdits
     }
 
     func enqueue(_ draft: RecoveryDraft) {
@@ -67,7 +71,7 @@ final class RecoveryCheckpointQueue {
             failure = Self.unavailableMessage
             return
         }
-        if let inFlight, inFlight.id == draft.id, inFlight.revision > draft.revision || inFlight == draft {
+        if let writing = inFlight.first(where: { $0.id == draft.id }), writing.revision > draft.revision || writing == draft {
             return
         }
         if let index = pending.firstIndex(where: { $0.id == draft.id }) {
@@ -205,6 +209,9 @@ final class RecoveryCheckpointQueue {
         try Task.checkCancellation()
         // Reserve before suspension. Edits can still queue without starting another write.
         isCleaningUp = true
+        // The main actor publishes inFlight before suspending for I/O. Only wake a
+        // worker still coalescing edits. Never cancel a write that may have committed.
+        if inFlight.isEmpty { worker?.cancel() }
         defer {
             isCleaningUp = false
             startWorkerIfNeeded(backend, retryFailures: retryFailuresOnResume)
@@ -265,17 +272,28 @@ final class RecoveryCheckpointQueue {
         // draft can still make progress without waiting for another keystroke.
         while !isCleaningUp, pending.contains(where: canCheckpoint) {
             // Coalesce before selecting a snapshot. Sustained typing still makes progress.
-            if checkpointInterval > .zero {
-                do { try await Task.sleep(for: checkpointInterval) } catch { return }
-            }
+            do { try await waitForEdits() } catch { return }
             guard !isCleaningUp, let index = pending.firstIndex(where: canCheckpoint) else { break }
-            let draft = pending.remove(at: index)
-            inFlight = draft
-            defer { inFlight = nil }
+            if backend.checkpointPending != nil {
+                inFlight = pending.filter(canCheckpoint)
+                pending.removeAll(where: canCheckpoint)
+            } else {
+                inFlight = [pending.remove(at: index)]
+            }
+            defer { inFlight = [] }
+            let rejected: Set<UUID>
             do {
-                try await backend.checkpoint(draft)
-                acknowledge(draft)
+                if inFlight.count > 1, let checkpointPending = backend.checkpointPending {
+                    rejected = try await checkpointPending(inFlight)
+                } else {
+                    try await backend.checkpoint(inFlight[0])
+                    rejected = []
+                }
             } catch {
+                rejected = Set(inFlight.map(\.id))
+            }
+            for draft in inFlight {
+                guard rejected.contains(draft.id) else { acknowledge(draft); continue }
                 failedRevisions[draft.id] = draft.revision
                 // Let a newer pending snapshot win. Otherwise, retain the failed one.
                 if !pending.contains(where: { $0.id == draft.id }) { pending.append(draft) }
