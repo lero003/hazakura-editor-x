@@ -1,0 +1,13 @@
+{
+  "name": "hazakura-editor-x-resources",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check:okf": "node scripts/build-okf-resource.mjs --check",
+    "build:okf": "node scripts/build-okf-resource.mjs"
+  },
+  "devDependencies": {
+    "vite": "8.3.1",
+    "yaml": "2.9.1"
+  }
+}

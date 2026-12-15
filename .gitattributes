@@ -1,0 +1,4 @@
+# Patch context lines and the pinned Markdown starter contain significant spaces.
+scripts/patches/*.patch whitespace=-blank-at-eol,-blank-at-eof
+tools/okf/features/okf/scaffoldTemplates/assets/**/*.md whitespace=-blank-at-eol
+Resources/OKF.js linguist-generated=true whitespace=-blank-at-eol
