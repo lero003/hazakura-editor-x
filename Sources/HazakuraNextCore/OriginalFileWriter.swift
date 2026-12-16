@@ -364,6 +364,15 @@ package enum OriginalFileWriter {
         // Provenance is issued by the local OS. It is not a portable document property.
         replacementAttributes.provenance = initialAttributes.provenance
         replacementAttributes.quarantine = initialAttributes.quarantine
+        // A clone may have inherited attributes. Independently pin the stamp
+        // on the directory we just created, before either name can move.
+        let directoryProvenance: Data?
+        if let prior = attributes.provenance, let staged = initialAttributes.provenance,
+           prior != staged, before.st_mode & 0o111 == 0 {
+            directoryProvenance = try? readAttribute(provenanceName, from: directory, limit: 256)
+        } else {
+            directoryProvenance = nil
+        }
         guard created.st_dev == before.st_dev, created.st_ino != before.st_ino,
               (cloned || created.st_mode & 0o777 == 0o600),
               identifies(directoryInfo, name: stageDirectory, in: root),
@@ -446,6 +455,11 @@ package enum OriginalFileWriter {
             let publishedAttributes = try supportedAttributes(stage, current, expectedLinks: current.st_nlink)
             var expectedPublished = replacementAttributes
             var expectedDisplaced = attributes
+            if acceptsProvenanceRestamp(original: attributes.provenance, staged: initialAttributes.provenance,
+                                        directory: directoryProvenance, displaced: displacedAttributes.provenance,
+                                        published: publishedAttributes.provenance) {
+                expectedDisplaced.provenance = initialAttributes.provenance
+            }
             if root != parent,
                let pair = privateStageQuarantineExchange(original: attributes.quarantine, staged: initialAttributes.quarantine,
                                                          originalMode: before.st_mode),
@@ -464,14 +478,17 @@ package enum OriginalFileWriter {
                 // Check both predicted records byte for byte after the swap.
                 expectedPublished.quarantine = exchange.published
                 expectedDisplaced.quarantine = exchange.displaced
+            } else if attributes.provenance != nil, expectedDisplaced.provenance != attributes.provenance {
+                // A sibling exchange that replaced an existing provenance must
+                // keep the old quarantine record or add its first stamp at swap.
+                if attributes.quarantine == nil, let native = initialAttributes.quarantine,
+                   isNewDisplacedStamp(displacedAttributes.quarantine, matching: native,
+                                       from: exchangeStart, through: exchangeEnd) {
+                    expectedDisplaced.quarantine = displacedAttributes.quarantine
+                }
             } else if acceptsDisplacedStamp(original: attributes.quarantine, observed: displacedAttributes.quarantine,
                                             native: initialAttributes.quarantine) {
                 expectedDisplaced.quarantine = displacedAttributes.quarantine
-            }
-            // The OS may add the staging inode's provenance when moving an
-            // unmarked original into the private directory. Pin that exact value.
-            if attributes.provenance == nil, displacedAttributes.provenance == initialAttributes.provenance {
-                expectedDisplaced.provenance = displacedAttributes.provenance
             }
             if displacedAttributes != expectedDisplaced {
                 issue = displacedAttributes.mismatch(comparedTo: expectedDisplaced, old: true)
@@ -612,6 +629,18 @@ package enum OriginalFileWriter {
         }
     }
 
+    /// RENAME_SWAP can stamp the displaced document with the saving process's
+    /// provenance, even when another process already stamped it. For an existing
+    /// stamp require the same opaque bytes on the fresh directory and stage
+    /// before the swap and on both files afterwards. Never synthesize a stamp.
+    static func acceptsProvenanceRestamp(
+        original: Data?, staged: Data?, directory: Data?, displaced: Data?, published: Data?
+    ) -> Bool {
+        guard let staged, !staged.isEmpty, displaced == staged, published == staged else { return false }
+        guard let original else { return true }
+        return !original.isEmpty && original != staged && directory == staged
+    }
+
     /// Compare only values already present on the two files. An event-specific or
     /// unfamiliar record must match exactly. No security attribute is written here.
     static func canInheritQuarantine(from original: Data?, onNewFile replacement: Data?) -> Bool {
@@ -657,11 +686,12 @@ package enum OriginalFileWriter {
         return (Data("0082".utf8) + staged.dropFirst(4), displaced)
     }
 
-    /// Only for a previously unmarked file moving into the private stage.
+    /// Only for a previously unmarked file moving into a staging directory.
     /// Match the OS-issued agent and flags exactly, allowing only the swap time.
     static func isNewDisplacedStamp(_ observed: Data?, matching native: Data, from start: time_t, through end: time_t) -> Bool {
         guard let observed, let fields = localDocumentStamp(observed),
-              let expected = localDocumentStamp(native), expected[0].elementsEqual("0086".utf8),
+              let expected = localDocumentStamp(native),
+              expected[0].elementsEqual("0086".utf8) || expected[0].elementsEqual("0082".utf8),
               fields[0] == expected[0], fields[2] == expected[2],
               let seconds = time_t(String(decoding: fields[1], as: UTF8.self), radix: 16) else { return false }
         return start <= seconds && seconds <= end

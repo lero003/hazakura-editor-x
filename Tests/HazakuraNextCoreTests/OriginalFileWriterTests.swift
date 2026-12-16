@@ -1014,6 +1014,43 @@ struct OriginalFileWriterTests {
         }
     }
 
+    @Test func replacingExistingProvenanceRequiresBothFilesToMatchBothPreSwapStamps() {
+        // Opaque binary fixtures. Do not read or set the test process's system stamp.
+        let a = Data([1, 0, 2])
+        let b = Data([1, 0, 3])
+        let c = Data([1, 0, 4])
+        func accepted(_ original: Data?, _ staged: Data?, _ directory: Data?,
+                      _ displaced: Data?, _ published: Data?) -> Bool {
+            OriginalFileWriter.acceptsProvenanceRestamp(original: original, staged: staged, directory: directory,
+                                                        displaced: displaced, published: published)
+        }
+        #expect(accepted(a, b, b, b, b))
+        #expect(accepted(nil, b, nil, b, b))
+        #expect(!accepted(Data(), b, b, b, b))
+        #expect(!accepted(a, Data(), Data(), Data(), Data()))
+        #expect(!accepted(a, b, b, b, a))
+        #expect(!accepted(a, b, b, c, c))
+        for other in [nil, Data(), a, c] as [Data?] {
+            #expect(!accepted(a, other, b, b, b))
+            #expect(!accepted(a, b, other, b, b))
+            #expect(!accepted(a, b, b, other, b))
+            #expect(!accepted(a, b, b, b, other))
+        }
+    }
+
+    @Test func firstSiblingQuarantineStampMustMatchTheAgentFlagsAndExchangeTime() {
+        let native = Data("0082;65000001;HazakuraNext;".utf8)
+        func accepted(_ text: String) -> Bool {
+            OriginalFileWriter.isNewDisplacedStamp(Data(text.utf8), matching: native, from: 0x65000002, through: 0x65000003)
+        }
+        #expect(accepted("0082;65000003;HazakuraNext;"))
+        #expect(!accepted("0082;65000001;HazakuraNext;"))
+        #expect(!accepted("0082;65000004;HazakuraNext;"))
+        #expect(!accepted("0086;65000002;HazakuraNext;"))
+        #expect(!accepted("0082;65000002;Other;"))
+        #expect(!accepted("0082;65000002;HazakuraNext;event"))
+    }
+
     @Test func unmarkedDisplacedStampOnlyAcceptsTheNativeAgentAtExchangeTime() {
         let native = Data("0086;65000001;HazakuraNext;".utf8)
         func accepted(_ text: String) -> Bool {
