@@ -948,16 +948,28 @@ extension WorkspaceHTMLExportTests {
         #expect(try Data(contentsOf: file) == Data(source.utf8))
     }
 
+    @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub], [
+        "<html><body><p>前</p></body><p>後</p></html>",
+        "<html><body><p>前</p></body><body><p>後</p></body></html>"
+    ])
+    func contentAfterTheBodyPreventsPublication(_ format: WorkspaceSession.ExportFormat, _ html: String) async throws {
+        try await expectNoPartialExport(html, as: format)
+    }
+
     @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub])
     func interruptedHTMLNeverPublishesAnEarlierParagraph(_ format: WorkspaceSession.ExportFormat) async throws {
+        // These children are omitted from projection, but parsing can stop
+        // inside them before the final paragraph ever reaches the DOM.
+        let deep = String(repeating: "<div>", count: 400) + String(repeating: "</div>", count: 400)
+        try await expectNoPartialExport("<p>冒頭だけ</p><template>\(deep)</template><p>終章</p>", as: format)
+    }
+
+    private func expectNoPartialExport(_ html: String, as format: WorkspaceSession.ExportFormat) async throws {
         let root = try temporaryExportFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appending(path: "draft.html")
         let output = root.appending(path: "reading." + format.rawValue)
-        // These children are omitted from projection, but parsing can stop
-        // inside them before the final paragraph ever reaches the DOM.
-        let deep = String(repeating: "<div>", count: 400) + String(repeating: "</div>", count: 400)
-        let original = Data("<p>冒頭だけ</p><template>\(deep)</template><p>終章</p>".utf8)
+        let original = Data(html.utf8)
         try original.write(to: file)
         let session = WorkspaceSession(source: "")
         try #require(session.appendReadOnlyTab(try await SelectedTextFile.read(from: file)) != nil)
@@ -970,6 +982,7 @@ extension WorkspaceHTMLExportTests {
         await session.writeRequestedExport(id, to: output)
         #expect(session.completedExport == nil)
         #expect(session.fileNotice?.contains("本文") == true)
+        #expect(session.fileNotice?.contains("body") == true)
         #expect(!FileManager.default.fileExists(atPath: output.path))
         #expect(try Data(contentsOf: file) == original)
     }

@@ -219,6 +219,31 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(!editor.undo.canUndo)
     }
 
+    @Test(arguments: [ManuscriptCommand.tidy, .ruby])
+    func linkFormattingKeepsTheSameBytesInTheEditorRecoveryAndUndo(_ command: ManuscriptCommand) throws {
+        let link = "![図](\r\n  <img/か\u{3099}  夏｜花《はな》.png> (気温 < 10℃))"
+        let reference = "[A][｜春《はる》\\[\r\n季節][B](b)\r\n\r\n[｜春《はる》\\[ 季節]: a.md"
+        let source = link + "  ｜月《つき》  夜\r\n" + reference
+        let prose = command == .tidy ? " ｜月《つき》 夜" : "  <ruby>月<rt>つき</rt></ruby>  夜"
+        let expected = link + prose + "\r\n" + reference
+        let session = WorkspaceSession(source: source)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        editor.view.setSelectedRange(command == .tidy ? (source as NSString).range(of: "夏") : .init(location: 0, length: 0))
+        try #require(session.canRunManuscriptCommand(command))
+        session.runManuscriptCommand(command)
+        #expect(editor.view.string.utf8.elementsEqual(expected.utf8))
+        #expect(session.tabs.recoveryDraft(for: tab.id)?.source.utf8.elementsEqual(expected.utf8) == true)
+        try #require(editor.undo.canUndo)
+        editor.undo.undo()
+        #expect(editor.view.string.utf8.elementsEqual(source.utf8))
+        #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(source.utf8) == true)
+        #expect(!editor.undo.canUndo)
+    }
+
     @Test func movingASectionTwiceKeepsTheSelectionAndOneUndoPerMove() throws {
         let source = "# A\n# B\r\n# C"
         let session = WorkspaceSession(source: source)

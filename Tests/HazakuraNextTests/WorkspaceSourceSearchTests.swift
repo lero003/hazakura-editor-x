@@ -691,16 +691,32 @@ struct WorkspaceSourceSearchTests {
         }
     }
 
-    @Test func replaceAllRejectsAnOversizedResultWithoutConsumingTheSearch() async throws {
+    @Test func replaceAllRejectsAnOversizedParagraphWithoutConsumingTheSearch() async throws {
         let source = "!!" + String(repeating: "a", count: SelectedTextFile.byteLimit - 2)
         let session = WorkspaceSession(source: source)
         session.requestSourceSearch()
         let request = try #require(session.sourceSearchRequest)
         let report = try #require(await session.searchSource(request.id, query: "!"))
-        #expect(!session.requestAllSourceReplacements(request.id, reportID: report.id, text: "桜"))
+        var reason: EditorSourceAdmission.Rejection?
+        let accepted = session.requestAllSourceReplacements(request.id, reportID: report.id, text: "桜") { reason = $0 }
+        #expect(!accepted && reason == .paragraphTooLong)
         #expect(session.sourceSearchRequest?.id == request.id)
         #expect(session.tabs.selectedTab?.document.source == source)
         #expect(session.readySourceReplacementID == nil)
+    }
+
+    @Test func replacingOneByteAcrossTheFileLimitStillFitsTheEditingBudget() async throws {
+        let line = String(repeating: "桜", count: 341) + "\n"
+        let source = "!ab" + line.dropFirst() + String(repeating: line, count: SelectedTextFile.byteLimit / 1_024 - 1)
+        try #require(source.utf8.count == SelectedTextFile.byteLimit)
+        let session = WorkspaceSession(source: source)
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        let report = try #require(await session.searchSource(request.id, query: "!"))
+        try #require(session.requestAllSourceReplacements(request.id, reportID: report.id, text: "!!"))
+        let edit = try #require(session.pendingSourceReplacement)
+        #expect(edit.result.utf8.count == SelectedTextFile.byteLimit + 1)
+        #expect(edit.result.utf8.dropFirst().elementsEqual(source.utf8))
     }
 
     @Test func replaceAllRejectsAPartialParagraphOverflowButKeepsTheSingleReplacementAvailable() async throws {

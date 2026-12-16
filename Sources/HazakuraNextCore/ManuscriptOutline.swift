@@ -135,7 +135,7 @@ package struct ManuscriptOutline {
                 let rest = body.dropFirst(indent.count)
                 let trailing = suffix.isEmpty ? rest.reversed().prefix { $0 == " " }.count : 0
                 let prose = String(rest.dropLast(trailing))
-                body = indent + ManuscriptInlineCode.transformProse(prose, references: references.labels) {
+                body = indent + references.transformProse(prose, at: i) {
                     $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
                 }
                 output += prefix + body + suffix + (trailing >= 2 ? "  " : "") + ending
@@ -193,7 +193,7 @@ extension ManuscriptOutline {
                 case .ruby:
                     let marker = tables.contains(index) ? #"(?<!\\)｜"# : #"(?<!\\)[｜|]"#
                     let (prefix, prose, suffix) = references.split(body, at: index)
-                    body = prefix + ManuscriptInlineCode.transformProse(prose, references: references.labels) {
+                    body = prefix + references.transformProse(prose, at: index) {
                         $0.replacingOccurrences(of: marker + #"([^｜|《》<>\s&]+)《([^|《》<>\s&]+)》"#,
                             with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
                     } + suffix

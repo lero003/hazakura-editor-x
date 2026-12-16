@@ -118,14 +118,41 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
             guard usable(status), context.pointee.instate == XML_PARSER_EOF,
                   xmlByteConsumed(context) == byteCount, let doc = context.pointee.myDoc else { return nil }
             defer { withExtendedLifetime(self) {} }
-            var node = xmlDocGetRootElement(doc)?.pointee.children
+            // Consuming every byte doesn't imply that every paragraph is in
+            // the first body. libxml2 can leave siblings of both body and html.
+            // Check both levels before any renderer sees a partial document.
+            var root: xmlNodePtr?
+            var node = doc.pointee.children
             while let child = node {
-                if child.pointee.type == XML_ELEMENT_NODE, String(cString: child.pointee.name) == "body" {
-                    return project(child.pointee.children)
-                }
+                guard !Task.isCancelled else { return nil }
                 node = child.pointee.next
+                if child.pointee.type == XML_DTD_NODE || Self.isTrivia(child) { continue }
+                guard root == nil, child.pointee.type == XML_ELEMENT_NODE,
+                      String(cString: child.pointee.name) == "html" else { return nil }
+                root = child
             }
-            return project(nil)
+            var body: xmlNodePtr?
+            node = root?.pointee.children
+            while let child = node {
+                guard !Task.isCancelled else { return nil }
+                node = child.pointee.next
+                if Self.isTrivia(child) { continue }
+                guard child.pointee.type == XML_ELEMENT_NODE else { return nil }
+                switch String(cString: child.pointee.name) {
+                case "head": continue
+                case "body" where body == nil: body = child
+                default: return nil
+                }
+            }
+            return project(body?.pointee.children)
+        }
+
+        private static func isTrivia(_ node: xmlNodePtr) -> Bool {
+            switch node.pointee.type {
+            case XML_COMMENT_NODE, XML_PI_NODE: true
+            case XML_TEXT_NODE: xmlIsBlankNode(node) != 0
+            default: false
+            }
         }
     }
 

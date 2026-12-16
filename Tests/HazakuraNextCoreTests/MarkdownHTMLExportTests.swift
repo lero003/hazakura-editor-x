@@ -377,4 +377,32 @@ extension MarkdownHTMLExportTests {
         let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(html)
         #expect(blocks.map { $0.runs.map(\.text).joined() } == [" a  b \t一 二"])
     }
+
+    @Test(arguments: [
+        "<html><body><p>前</p></body><p>後</p></html>",
+        "<html><body><p>前</p></body><body><p>後</p></body></html>",
+        "<html><body><p>前</p></body>後</html>",
+        "<html><body><p>前</p></body></html><html><body><p>後</p></body></html>"
+    ])
+    func contentOutsideTheFirstBodyNeverProducesAPartialDocument(_ source: String) async throws {
+        #expect(HTMLPreviewFragment(source) == nil)
+        for purpose in [MarkdownPreview.HTMLTextPurpose.standard, .reader, .export] {
+            let result = try await MarkdownPreview.renderHTMLText(source, for: purpose)
+            #expect(result == .unavailable(.parseFailed))
+        }
+    }
+
+    @Test func documentWhitespaceHeadAndCommentsAreHarmless() async throws {
+        let html = """
+        <!doctype html><!-- before --><html>
+          <head><title>題</title></head><!-- header -->
+          <body><p>前</p><!-- 中 --><p>後</p></body>
+          <!-- footer -->
+        </html><!-- after -->
+        """
+        let fragment = try #require(HTMLPreviewFragment(html))
+        #expect(fragment.parts == [.markup("<p>前</p><p>後</p>")])
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(html)
+        #expect(blocks.flatMap(\.runs).map(\.text).joined() == "前後")
+    }
 }

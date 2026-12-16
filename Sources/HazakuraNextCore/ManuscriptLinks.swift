@@ -4,11 +4,16 @@ import Foundation
 /// selection for both shortcut definitions and the start of a continued URL.
 struct ManuscriptLinks {
     private(set) var lines = IndexSet()
-    private(set) var labels = Set<String>()
+    private var labels = Set<String>()
+    private var displayDepths: [Int: Int] = [:]
     private var prefixLengths: [Int: Int] = [:]
     private var suffixStarts: [Int: Int] = [:]
 
     func startsInDestination(_ row: Int) -> Bool { prefixLengths[row] != nil }
+
+    func transformProse(_ body: String, at row: Int, _ edit: (String) -> String) -> String {
+        ManuscriptInlineCode.transformProse(body, references: labels, initialDepth: displayDepths[row] ?? 0, edit)
+    }
 
     /// A paragraph can have prose between the end of one continued link
     /// and the beginning of another.
@@ -32,12 +37,27 @@ struct ManuscriptLinks {
             }
         }
         if !labels.isEmpty {
-            for i in rows.indices where !rows[i].protected && !lines.contains(i) {
+            var depth = 0
+            for i in rows.indices {
                 let body = rows[i].body
-                guard let opening = body.lastIndex(of: "[") else { continue }
+                guard !rows[i].protected, !lines.contains(i), !body.allSatisfy(\.isWhitespace) else {
+                    depth = 0
+                    continue
+                }
+                guard body.utf8.contains(91) || (depth > 0 && body.utf8.contains(93)) else { continue }
+                // The visible [text] can itself span lines. A closing bracket
+                // on this row may introduce [id] even for a one-line selection.
+                if depth > 0 { displayDepths[i] = depth }
+                let scan = ManuscriptInlineCode.Labels(body as NSString, from: prefixLengths[i] ?? 0,
+                                                       references: labels, initialDepth: depth)
+                depth = scan.depth
+                guard let opening = scan.continued else { continue }
                 var cursor = Reference(rows: rows, index: i)
                 guard let key = cursor.readLabel(startingAt: opening), cursor.index > i, labels.contains(key) else { continue }
-                suffixStarts[i] = body[..<opening].utf16.count
+                depth = 0
+                // Leave the delimiter in the scanned portion so the visible
+                // label preceding it isn't mistaken for a shortcut reference.
+                suffixStarts[i] = opening.offset + 1
                 lines.insert(integersIn: (i + 1)..<cursor.index)
                 prefixLengths[cursor.index] = cursor.offset
             }
@@ -45,23 +65,71 @@ struct ManuscriptLinks {
         guard source.contains("](") else { return }
         var pending: (start: Int, destination: ManuscriptInlineCode.Destination)?
         var first = 0
+        var quoteDepth = 0
         for i in rows.indices {
             let body = rows[i].body
-            if lines.contains(i) || body.allSatisfy(\.isWhitespace) {
+            // A repeated blockquote marker belongs to the container, not the
+            // URL. Leave all prefix bytes in the actual protection range.
+            let content = pending != nil && quoteDepth > 0
+                ? Self.continuation(body, depth: quoteDepth) ?? body[...] : body[...]
+            if lines.contains(i) || content.allSatisfy(\.isWhitespace) {
                 pending = nil
                 continue
             }
             var offset = prefixLengths[i] ?? 0
             if let start = pending?.start {
-                guard let end = pending?.destination.consume(body as NSString, after: 0) else { continue }
-                suffixStarts[first] = start
+                let next = content.startIndex.utf16Offset(in: body)
+                guard let end = pending?.destination.consume(body as NSString, after: next) else { continue }
+                suffixStarts[first] = start + 2 // keep ]( visible to the label scanner
                 lines.insert(integersIn: (first + 1)..<i)
                 prefixLengths[i] = end
                 offset = end
             }
             pending = rows[i].protected ? nil : ManuscriptInlineCode.unfinishedDestination(in: body, from: offset)
+            if pending != nil { quoteDepth = Self.blockStart(body).depth }
             first = i
         }
+    }
+
+    private static func space(_ c: Character) -> Bool { c == " " || c == "\t" }
+
+    private static func blockStart(_ body: String) -> (content: Substring, depth: Int) {
+        var rest = body.drop(while: space)
+        var depth = 0
+        while !rest.isEmpty {
+            if rest.first == ">" {
+                depth += 1
+                rest = rest.dropFirst().drop(while: space)
+            } else if let content = afterListMarker(rest) {
+                rest = content
+            } else { break }
+        }
+        return (rest, depth)
+    }
+
+    // Inspect only the marker. Running a regex on the entire remaining line
+    // for every level makes deeply nested lists quadratic.
+    private static func afterListMarker(_ input: Substring) -> Substring? {
+        var rest = input
+        var digits = 0
+        while let c = rest.first, c.isASCII && c.isNumber {
+            guard digits < 9 else { return nil }
+            digits += 1
+            rest = rest.dropFirst()
+        }
+        guard let marker = rest.first, (digits == 0 ? "-+*" : ".)").contains(marker) else { return nil }
+        rest = rest.dropFirst()
+        guard let first = rest.first, space(first) else { return nil }
+        return rest.drop(while: space)
+    }
+
+    private static func continuation(_ body: String, depth: Int) -> Substring? {
+        var next = body.drop(while: space)
+        for _ in 0..<depth {
+            guard next.first == ">" else { return nil }
+            next = next.dropFirst().drop(while: space)
+        }
+        return next
     }
 
     /// A reference label, destination and optional title have separate
@@ -76,38 +144,23 @@ struct ManuscriptLinks {
         init(rows: [ManuscriptOutline.Row], index: Int) {
             self.rows = rows
             self.index = index
-            rest = rows[index].body.drop(while: Self.space)
+            (rest, quoteDepth) = blockStart(rows[index].body)
         }
 
-        private static func space(_ c: Character) -> Bool { c == " " || c == "\t" }
-
         private mutating func advance() -> Bool {
-            guard index + 1 < rows.count else { return false }
-            var next = rows[index + 1].body.drop(while: Self.space)
-            for _ in 0..<quoteDepth {
-                guard next.first == ">" else { return false }
-                next = next.dropFirst().drop(while: Self.space)
-            }
-            guard !next.isEmpty, next.first != ">" else { return false }
+            guard index + 1 < rows.count, let next = continuation(rows[index + 1].body, depth: quoteDepth),
+                  !next.isEmpty, next.first != ">" else { return false }
             index += 1
             rest = next
             return true
         }
 
-        mutating func readLabel(startingAt opening: String.Index? = nil) -> String? {
+        mutating func readLabel(startingAt opening: ManuscriptInlineCode.Labels.Opening? = nil) -> String? {
             if let opening {
                 let body = rows[index].body
-                quoteDepth = body.prefix { $0.isWhitespace || $0 == ">" }.utf8.count(where: { $0 == 62 })
-                rest = body[opening...]
+                rest = body[String.Index(utf16Offset: opening.offset, in: body)...]
             }
-            while rest.first != "[" {
-                if rest.first == ">" {
-                    quoteDepth += 1
-                    rest = rest.dropFirst().drop(while: Self.space)
-                } else if let marker = rest.range(of: #"^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+"#, options: .regularExpression) {
-                    rest = rest[marker.upperBound...]
-                } else { return nil }
-            }
+            guard rest.first == "[" else { return nil }
             rest = rest.dropFirst()
             var label = ""
             while true {
@@ -117,9 +170,16 @@ struct ManuscriptLinks {
                     rest = rest[end...].dropFirst()
                     if opening == nil {
                         guard rest.first == ":" else { return nil }
-                        rest = rest.dropFirst().drop(while: Self.space)
-                    } else if rest.first == "(" || (rest.first == "[" && !rest.hasPrefix("[]")) {
-                        return nil
+                        rest = rest.dropFirst().drop(while: space)
+                    } else if opening?.explicit == false {
+                        // Only a shortcut can be the display text of a link
+                        // starting here. In [text][id][next](url), id is final.
+                        if rest.first == "[" && !rest.hasPrefix("[]") { return nil }
+                        if rest.first == "(" {
+                            var destination = ManuscriptInlineCode.Destination()
+                            _ = destination.consume(rows[index].body as NSString, after: offset + 1)
+                            guard destination.malformed else { return nil }
+                        }
                     }
                     let key = ManuscriptInlineCode.normalizedLabel(label)
                     return key.isEmpty ? nil : key
@@ -136,9 +196,9 @@ struct ManuscriptLinks {
                 guard let end = delimiter(">") else { return labelLine }
                 rest = rest[end...].dropFirst()
             } else {
-                rest = rest.drop(while: { !Self.space($0) })
+                rest = rest.drop(while: { !space($0) })
             }
-            rest = rest.drop(while: Self.space)
+            rest = rest.drop(while: space)
             let destinationLine = index
             if rest.isEmpty, !advance() { return destinationLine }
             let close: Character
@@ -151,7 +211,7 @@ struct ManuscriptLinks {
             rest = rest.dropFirst()
             while true {
                 if let end = delimiter(close, rejecting: close == ")" ? "(" : nil) {
-                    guard rest[end] == close, rest[end...].dropFirst().allSatisfy(Self.space) else { return destinationLine }
+                    guard rest[end] == close, rest[end...].dropFirst().allSatisfy(space) else { return destinationLine }
                     return index
                 }
                 guard advance() else { return destinationLine }
