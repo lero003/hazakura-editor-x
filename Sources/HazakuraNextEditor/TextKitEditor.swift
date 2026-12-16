@@ -579,6 +579,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         guard let first = start.samePosition(in: scalars), let last = end.samePosition(in: scalars) else {
             return .refused(nil)
         }
+        if SelectedTextFile.firstUnsupportedControl(in: replacement) != nil { return .refused(.unsupportedControl) }
         let parts = [scalars[..<first], replacement.unicodeScalars[...], scalars[last...]]
         if let limit = EditorSourceAdmission.rejection(inParts: parts, editing: source.utf8.count) { return .refused(limit) }
         return .pending
@@ -1393,6 +1394,10 @@ public struct TextKitEditor: NSViewRepresentable {
             range = extended
         }
         guard !target.source[range].utf8.elementsEqual(replacement.utf8) else { return false }
+        if SelectedTextFile.introducesUnsupportedControl(replacement, replacing: target.source[range]) {
+            onLimitExceeded(.unsupportedControl)
+            return false
+        }
         let resultingSelection: NSRange?
         if let relative = selectionInReplacement {
             let length = replacement.utf16.count
@@ -1435,6 +1440,10 @@ public struct TextKitEditor: NSViewRepresentable {
         let source = view.string
         guard SourceEquality.matches(source, expectedSource),
               !SourceEquality.matches(source, replacement) else { return false }
+        if SelectedTextFile.introducesUnsupportedControl(replacement, replacing: source[...]) {
+            onLimitExceeded(.unsupportedControl)
+            return false
+        }
         if let rejection = EditorSourceAdmission.rejection(for: replacement, editing: source.utf8.count) {
             onLimitExceeded(rejection)
             return false
@@ -1471,6 +1480,10 @@ public struct TextKitEditor: NSViewRepresentable {
               let range = reviewedCharacterRange(selection, in: source) else { return false }
         let candidate = source[..<range.lowerBound] + replacement + source[range.upperBound...]
         guard SourceEquality.matches(String(candidate), resultingSource) else { return false }
+        if SelectedTextFile.introducesUnsupportedControl(replacement, replacing: source[range]) {
+            onLimitExceeded(.unsupportedControl)
+            return false
+        }
         if let rejection = EditorSourceAdmission.rejection(for: resultingSource, editing: source.utf8.count) {
             onLimitExceeded(rejection)
             return false

@@ -28,6 +28,16 @@ extension WorkspaceSession {
 
     func setWorkspaceDisplayMode(_ mode: WorkspaceDisplayMode) {
         guard canToggleSidePane else { return }
+        applyDisplayMode(mode)
+    }
+
+    // A verified sheet action already owns the presentation slot. Activate
+    // its target before reserving work that only a visible editor can consume.
+    func prepareSourceEditor() {
+        if isPreviewOnly { applyDisplayMode(.editorOnly) }
+    }
+
+    private func applyDisplayMode(_ mode: WorkspaceDisplayMode) {
         preparePreviewTransition(to: mode)
         previewFindID = nil
         previewWasLastActive = mode == .previewOnly

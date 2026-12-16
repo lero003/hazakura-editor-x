@@ -70,7 +70,7 @@ package enum SourceSearch {
     package static func canUseReplacement(_ text: String) -> Bool {
         let bytes = text.utf8
         return bytes.prefix(inputByteLimit + 1).count <= inputByteLimit
-            && !bytes.contains { ($0 < 0x20 && $0 != 0x09) || $0 == 0x7F }
+            && SelectedTextFile.firstUnsupportedControl(in: text) == nil
             && !text.unicodeScalars.contains(where: CharacterSet.newlines.contains)
     }
 
@@ -78,13 +78,14 @@ package enum SourceSearch {
 
     /// Searches a read-only snapshot. Returns nil for invalid input or cancellation.
     package static func search(_ query: String, in source: String, collectingForReplacement: Bool = false,
-                               collectingDisplayRanges: Bool = false, collectingHighlights: Bool = false) -> Results? {
+                               collectingDisplayRanges: Bool = false, collectingHighlights: Bool = false,
+                               preferredMatch: NSRange? = nil) -> Results? {
         let limit = collectingForReplacement ? replacementLimit : matchLimit
         var highlights = Highlights(length: query.utf16.count)
         var overflow = false
         var matches: [Match] = []
         var displayUTF8Ranges: [Range<Int>] = []
-        guard let exhausted = visitMatches(query, in: source, visit: { match, utf8Range in
+        guard let exhausted = visitMatches(query, in: source, preferredMatch: preferredMatch, visit: { match, utf8Range in
             if collectingHighlights { highlights.offsets.append(UInt32(match.id)) }
             if matches.count == limit {
                 overflow = true
@@ -124,9 +125,27 @@ package enum SourceSearch {
     }
 
     /// Returns true at end of input, false when the visitor stops, and nil on rejection or cancellation.
-    private static func visitMatches(_ query: String, in source: String, visit: (Match, Range<Int>) -> Bool) -> Bool? {
+    private static func visitMatches(_ query: String, in source: String, preferredMatch: NSRange? = nil,
+                                     visit: (Match, Range<Int>) -> Bool) -> Bool? {
         guard !Task.isCancelled, canSearch(query), source.utf8.count <= sourceByteLimit else { return nil }
 
+        return visitLiteralMatches(query, in: source, singleLine: true, preferredMatch: preferredMatch, visit: visit)
+    }
+
+    // Confirmed replacement also supports multiline literals. Its caller
+    // validates the scope and query budgets and ignores line metadata.
+    static func visitLiteralMatches(_ query: String, in source: String, singleLine: Bool = false,
+                                    preferredMatch: NSRange? = nil, visit: (Match, Range<Int>) -> Bool) -> Bool? {
+        guard !query.isEmpty else { return nil }
+        // Reserve a byte-exact selection before accepting a hit that would
+        // consume its start. Highlight and replace the same non-overlapping set.
+        var anchor: Int?
+        if let seed = preferredMatch, seed.length == query.utf16.count, seed.location >= 0,
+           seed.location <= source.utf16.count - seed.length,
+           let range = Range(seed, in: source), range.lowerBound.samePosition(in: source) != nil,
+           range.upperBound.samePosition(in: source) != nil, source[range].utf8.elementsEqual(query.utf8) {
+            anchor = seed.location
+        }
         let pattern = Array(query.utf8)
         let fallback = prefixTable(for: pattern)
         let matchLength = query.utf16.count
@@ -164,12 +183,16 @@ package enum SourceSearch {
                 guard prefixLength == pattern.count else { continue }
 
                 let endOffset = offset + 1
-                // Queries cannot contain CR or LF. At a match, the last break has
-                // ended (including both bytes of CRLF) and is a known Character boundary.
-                start.advanceToLineStart(lineStart, in: text)
-                end.advanceToLineStart(lineStart, in: text)
+                if let anchor, utf16Offset - matchLength < anchor, anchor < utf16Offset {
+                    prefixLength = fallback[prefixLength - 1]
+                    continue
+                }
+                if singleLine {
+                    // Only skip complete lines for queries without CR or LF.
+                    start.advanceToLineStart(lineStart, in: text)
+                    end.advanceToLineStart(lineStart, in: text)
+                }
                 if start.contains(endOffset - pattern.count, in: text), end.contains(endOffset, in: text) {
-                    // No query contains CR or LF, so its start and end share the current line.
                     let range = NSRange(location: utf16Offset - matchLength, length: matchLength)
                     guard visit(Match(range: range, line: line), (endOffset - pattern.count)..<endOffset) else {
                         return Task.isCancelled ? nil : false

@@ -162,13 +162,14 @@ struct WholeDocumentEditTests {
         #expect(editor.changes.isEmpty)
     }
 
-    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded])
+    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded, .unsupportedControl])
     func reportsReplacementBudgetRejectionWithoutEditing(_ limit: EditorSourceAdmission.Rejection) throws {
         let editor = try EditorFixture("原稿")
         defer { editor.detach() }
         let selection = NSRange(location: 0, length: 1)
         editor.view.setSelectedRange(selection)
         let replacement = switch limit {
+        case .unsupportedControl: "\u{0C}"
         case .paragraphTooLong: String(repeating: "a", count: EditorSourceAdmission.maximumParagraphBytes + 1)
         case .recoveryCapacityExceeded:
             String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"

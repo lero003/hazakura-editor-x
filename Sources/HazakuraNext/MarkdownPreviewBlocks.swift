@@ -322,7 +322,8 @@ struct MarkdownPreviewBlockView: View {
                 MarkdownPreviewTableView(
                     table: table, points: fonts.calloutPoints,
                     viewport: paneWidth.map { max(1, $0 - CGFloat(min(block.containers.count, 4)) * 12 - (isQuote ? 30 : 0)) },
-                    language: language, label: annotations.table, readerMatch: readerMatch
+                    language: language, label: annotations.table,
+                    readerMatch: readerMatch ?? find.tableMatch(in: blockIndex)
                 ) { runs, isHeader, alignment, cell in
                     tableCell(runs, isHeader: isHeader, textAlignment: alignment, cell: cell)
                 }

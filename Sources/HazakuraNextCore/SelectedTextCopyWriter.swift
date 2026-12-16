@@ -373,7 +373,7 @@ public enum SelectedTextCopyWriter {
             throw WriteError.ambiguousLeadingBOM
         }
         // Test the text, not the serialized bytes (NUL bytes are common in UTF-16).
-        guard !source.utf8.contains(where: { ($0 < 32 && $0 != 9 && $0 != 10 && $0 != 13) || $0 == 127 }),
+        guard SelectedTextFile.firstUnsupportedControl(in: source) == nil,
               let body = source.data(using: bodyEncoding, allowLossyConversion: false) else {
             throw WriteError.invalidText
         }

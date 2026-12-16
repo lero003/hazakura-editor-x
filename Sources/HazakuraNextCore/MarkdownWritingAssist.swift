@@ -412,6 +412,7 @@ package enum MarkdownWritingAssist {
             if start.hasPrefix("<!--") { return "-->" }
             if start.hasPrefix("<?") { return "?>" }
             if start.hasPrefix("<![CDATA[") { return "]]>" }
+            if start.hasPrefix("<!"), let c = start.dropFirst(2).first, c.isASCII && c.isLetter { return ">" }
             let name = start.dropFirst().prefix { $0.isASCII && $0.isLetter }.lowercased()
             guard ["pre", "script", "style", "textarea"].contains(name) else { return nil }
             if let next = start.dropFirst(name.count + 1).first, !" \t>".contains(next) { return nil }

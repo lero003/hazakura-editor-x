@@ -80,6 +80,10 @@ enum ManuscriptReplacementPanel {
                 switch error {
                 case ManuscriptReplacement.Failure.noMatches:
                     alert.informativeText = language.title("一致する文字列がありません。", "No matches.", "いっちするもじれつがありません。")
+                case ManuscriptReplacement.Failure.incomplete:
+                    alert.informativeText = language.title("検索が途中で停止しました。置換は行っていません。範囲かパターンを絞ってください。",
+                        "Search stopped early. Nothing was replaced. Narrow the scope or pattern.",
+                        "けんさくがとまりました。おきかえていません。はんいかぱたーんをしぼってください。")
                 case ManuscriptReplacement.Failure.invalid:
                     alert.informativeText = language.title("検索パターンまたは置換文字列を確認してください。", "Check the search pattern and replacement.", "けんさくぱたーんをかくにんしてください。")
                 default:

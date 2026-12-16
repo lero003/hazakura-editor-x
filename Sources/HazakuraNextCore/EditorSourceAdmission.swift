@@ -2,6 +2,7 @@
 /// Disk byte limits are independent; this never rewrites source.
 package enum EditorSourceAdmission {
     package enum Rejection: Equatable, Sendable {
+        case unsupportedControl
         case paragraphTooLong
         case tooManyLines
         case recoveryCapacityExceeded

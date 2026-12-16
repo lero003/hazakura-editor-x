@@ -29,6 +29,11 @@ struct PreviewFind: Sendable {
     var count: Int { targets.count }
     var active: Target? { targets.isEmpty ? nil : targets[index] }
 
+    func tableMatch(in block: Int) -> MarkdownReaderSearch.Occurrence? {
+        guard let active, active.block == block, let cell = active.cell, let group = groups[active] else { return nil }
+        return .init(block: block, cell: cell, range: group.ranges[index - group.start], length: group.textLength)
+    }
+
     /// Align long paragraphs and tall tables near the active occurrence, including
     /// consecutive matches in the same block. The row stays visible for short blocks.
     var scrollAnchor: UnitPoint {

@@ -9,6 +9,21 @@ struct SourceSearchTests {
         #expect(SourceSearch.search(query, in: query) == nil)
     }
 
+    @Test func exactSelectionAnchorsBothLiteralReplacementPathsWithoutOverlaps() throws {
+        let source = "ははははは と はは"
+        let seed = NSRange(location: 1, length: 2)
+        let hits = try #require(SourceSearch.search("はは", in: source, collectingForReplacement: true,
+                                                    collectingHighlights: true, preferredMatch: seed))
+        #expect(hits.highlights.map(\.location) == [1, 3, 8])
+        #expect(hits.allMatches?.map(\.range) == Array(hits.highlights))
+        let plan = try ManuscriptReplacement.plan(source: source, scope: NSRange(source.startIndex..., in: source),
+                                                  query: "はは", replacement: "母", regex: false, selection: seed)
+        #expect(plan.edit.replacement == "は母母 と 母")
+        #expect(plan.count == hits.highlights.count)
+        let changed = try #require(SourceSearch.search("はは", in: "ははひ", preferredMatch: seed))
+        #expect(changed.matches.map(\.id) == [0])
+    }
+
     @Test func acceptsEightKiBOfJapaneseWithoutTrimming() throws {
         let query = " " + String(repeating: "あ", count: 2_730) + " "
         #expect(query.utf8.count == 8_192)

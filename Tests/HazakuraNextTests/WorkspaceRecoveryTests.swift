@@ -107,13 +107,15 @@ struct WorkspaceRecoveryTests {
         #expect(try await session.recoveryCandidates() == [stored])
     }
 
-    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded])
-    func rejectsRecoveryBeyondEditorLimitsWithoutConsumingIt(_ rejection: EditorSourceAdmission.Rejection) async throws {
-        let source = switch rejection {
-        case .paragraphTooLong: String(repeating: "あ", count: EditorSourceAdmission.maximumParagraphBytes / 3 + 1)
+    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded, .unsupportedControl])
+    func recoveryEnforcesSizeLimitsButAllowsRepairingExistingControls(_ rejection: EditorSourceAdmission.Rejection) async throws {
+        let source: String
+        switch rejection {
+        case .unsupportedControl: source = "旧版\u{0C}の本文"
+        case .paragraphTooLong: source = String(repeating: "あ", count: EditorSourceAdmission.maximumParagraphBytes / 3 + 1)
         case .recoveryCapacityExceeded:
-            String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
-        case .tooManyLines: String(repeating: "\r\n", count: EditorSourceAdmission.maximumLineCount)
+            source = String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
+        case .tooManyLines: source = String(repeating: "\r\n", count: EditorSourceAdmission.maximumLineCount)
         }
         let draft = RecoveryDraft(id: UUID(), revision: 2, source: source)
         let backend = RecoveryFixture(drafts: [draft])
@@ -124,6 +126,13 @@ struct WorkspaceRecoveryTests {
         let candidates = try await session.recoveryCandidates()
         let candidate = try #require(candidates.first)
 
+        if rejection == .unsupportedControl {
+            #expect(session.restore(candidate) == .restored)
+            #expect(session.tabs.selectedTab?.document.source == source)
+            await queue.waitForCurrentWorker()
+            #expect(try await session.recoveryCandidates().contains(draft))
+            return
+        }
         #expect(session.restore(candidate) == .exceedsEditorLimit(rejection))
         #expect(session.tabs.selectedID == selected)
         #expect(session.tabs.tabs.count == 1)

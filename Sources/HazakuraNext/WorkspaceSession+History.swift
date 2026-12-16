@@ -187,6 +187,7 @@ extension WorkspaceSession {
     func prepareSavedHistoryRestore(_ entryID: UUID, for panelID: UUID) -> Bool {
         guard canRestoreSavedHistory(entryID, for: panelID), let review = reviewedSavedHistoryRestore else { return false }
         fileNotice = nil
+        prepareSourceEditor()
         pendingSavedHistoryRestore = review
         dismissSavedHistory(panelID)
         return true

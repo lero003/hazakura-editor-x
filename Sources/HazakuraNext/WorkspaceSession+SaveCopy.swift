@@ -123,6 +123,7 @@ extension WorkspaceSession {
         guard let request = saveCopyRequest, request.id == requestID, !isWritingCopy else { return }
         defer { isWritingCopy = false; saveCopyRequest = nil }
         guard !Task.isCancelled, validateSaveCopySource(request) else { return }
+        guard validateNewFileDestination(destination, language: request.language) else { return }
         isWritingCopy = true
         do {
             let verifiedBytes: Int?
@@ -168,6 +169,8 @@ extension WorkspaceSession {
             // The writer only reports cancellation before publishing the new file.
         } catch {
             let language = request.language
+            if reportUnsupportedControl(error, source: request.source, documentID: request.documentID,
+                                        encoding: request.encoding, language: language) { return }
             if error as? SelectedTextCopyWriter.WriteError == .tooLarge {
                 fileNotice = request.language.title(
                     "コピーの上限を超えました。UTF-8で保存するか、原稿を分けてください。編集内容は残っています。",

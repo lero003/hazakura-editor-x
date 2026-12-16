@@ -251,7 +251,11 @@ private struct WorkspaceMarkdownResultView: View {
                            let columns = table.rows.first?.count, columns > 0 {
                             let row = cell / columns
                             let anchor = UnitPoint(x: 0.5, y: (CGFloat(row) + 0.5) / CGFloat(table.rows.count))
-                            proxy.scrollTo(target.block, anchor: anchor)
+                            if table.usesPageScroll {
+                                proxy.scrollTo(MarkdownTableColumnTarget(block: target.block, cell: cell), anchor: anchor)
+                            } else {
+                                proxy.scrollTo(target.block, anchor: anchor)
+                            }
                         } else {
                             proxy.scrollTo(target.block, anchor: visibleFind.scrollAnchor)
                         }

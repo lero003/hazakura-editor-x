@@ -13,6 +13,29 @@ public struct SelectedTextFile: Sendable {
         case nonTextControls, changedWhileReading
     }
 
+    /// All text encodings share this restriction. Inspect insertions separately
+    /// so a recovered draft can still be repaired one character at a time.
+    private static func unsupported(_ byte: UInt8) -> Bool {
+        (byte < 32 && byte != 9 && byte != 10 && byte != 13) || byte == 127
+    }
+
+    package static func firstUnsupportedControl(in text: String) -> String.Index? {
+        text.utf8.firstIndex(where: unsupported)
+    }
+
+    package static func introducesUnsupportedControl(_ replacement: String, replacing old: Substring) -> Bool {
+        guard firstUnsupportedControl(in: replacement) != nil else { return false }
+        // A single Undo operation can span unchanged gaps between matches.
+        var remaining = old.utf8.lazy.filter(unsupported).makeIterator()
+        for byte in replacement.utf8 where unsupported(byte) {
+            while true {
+                guard let original = remaining.next() else { return true }
+                if byte == original { break }
+            }
+        }
+        return false
+    }
+
     /// Available only when explicitly requested, never as fallback detection.
     public enum LegacyJapaneseEncoding: Equatable, Sendable {
         case shiftJIS, eucJP
@@ -308,7 +331,7 @@ public struct SelectedTextFile: Sendable {
         }
         // Inspect decoded text, whose ASCII scalar values are single UTF-8 bytes.
         // Allow tab and line separators only; reject DEL and other ASCII controls.
-        guard !source.utf8.contains(where: { ($0 < 32 && $0 != 9 && $0 != 10 && $0 != 13) || $0 == 127 }) else {
+        guard SelectedTextFile.firstUnsupportedControl(in: source) == nil else {
             throw ReadError.nonTextControls
         }
         let format = Format(encoding: encoding, lineEndings: detectLineEndings(source.utf8))

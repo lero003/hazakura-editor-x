@@ -125,12 +125,15 @@ extension WorkspaceSession {
             }
             return
         case .regexReplace, .replaceSame:
-            if let edit = ManuscriptReplacementPanel.review(target: target, regex: command == .regexReplace, language: savedMenuLanguage),
-               self.window === window, window.isVisible, window.attachedSheet == nil,
-               tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision {
-                window.makeKeyAndOrderFront(nil)
-                applyManuscriptEdit(edit, to: target, in: window, tab: tab)
+            guard let edit = ManuscriptReplacementPanel.review(target: target, regex: command == .regexReplace,
+                                                               language: savedMenuLanguage) else { return }
+            guard self.window === window, window.isVisible, window.attachedSheet == nil,
+                  tabs.selectedID == tab.id, tabs.selectedTab?.document.revision == tab.document.revision else {
+                currentFileNotice = .sourceReplacementRejected(savedMenuLanguage)
+                return
             }
+            window.makeKeyAndOrderFront(nil)
+            applyManuscriptEdit(edit, to: target, in: window, tab: tab, confirmedReplacement: true)
             return
         case .expand:
             let word = target.editor.selectionRange(forProposedRange: target.range, granularity: .selectByWord)
@@ -204,13 +207,21 @@ extension WorkspaceSession {
         return outline
     }
 
-    func applyManuscriptEdit(_ edit: MarkdownWritingAssist.Edit, to target: ExplicitEditTarget, in window: NSWindow, tab: ScratchTabs.Tab) {
-        _ = TextKitEditor.applyExplicitEdit(target, in: window, documentID: tab.id, replacement: edit.replacement,
+    func applyManuscriptEdit(_ edit: MarkdownWritingAssist.Edit, to target: ExplicitEditTarget, in window: NSWindow,
+                             tab: ScratchTabs.Tab, confirmedReplacement: Bool = false) {
+        var reported = false
+        let applied = TextKitEditor.applyExplicitEdit(target, in: window, documentID: tab.id, replacement: edit.replacement,
             replacementRange: edit.range, selectionInReplacement: edit.selectionInReplacement,
-            onLimitExceeded: { self.reportNativeEditLimit($0, for: tab.id) }, stillCurrent: {
+            onLimitExceeded: {
+                reported = true
+                self.reportNativeEditLimit($0, for: tab.id)
+            }, stillCurrent: {
                 self.window === window && window.isVisible && window.isKeyWindow && self.canChangeTab && self.canEditSource
                     && !self.hasUnconfirmedReviewedEdit && self.tabs.selectedID == tab.id
                     && self.tabs.selectedTab?.document.revision == tab.document.revision
             })
+        if confirmedReplacement && !applied && !reported {
+            currentFileNotice = .sourceReplacementRejected(savedMenuLanguage)
+        }
     }
 }

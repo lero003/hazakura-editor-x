@@ -228,7 +228,14 @@ extension WorkspaceSession {
         comparisonRequest = ComparisonRequest(presentation: .sheet, documentID: tab.id,
                                               revision: tab.document.revision, baseline: baseline,
                                               draftSource: tab.document.source, language: change.language,
-                                              diskSource: .captured(change.disk))
+                                              diskSource: comparisonSource(for: change, baseline: baseline))
+    }
+
+    private func comparisonSource(for change: ReopenedDiskChange, baseline: SelectedTextFile) -> ComparisonRequest.DiskSource {
+        if case .legacyJapanese = baseline.format.encoding, baseline.format.encoding != change.disk.format.encoding {
+            return .picker
+        }
+        return .captured(change.disk)
     }
 
     private func requestOriginalComparison(in presentation: ComparisonPresentation) {

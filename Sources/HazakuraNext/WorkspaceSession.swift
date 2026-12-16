@@ -286,6 +286,7 @@ final class WorkspaceSession {
     }
     var pendingSourceReplacement: SourceReplacement?
     @ObservationIgnored var sourceHeadings: [SourceHeading] = []
+    @ObservationIgnored var sourceSearchAutoSelection: NSRange?
     @ObservationIgnored var sourceSearchRunID: UUID?
     @ObservationIgnored var sourceSearchReport: SourceSearchReport?
     // Recall only the last completed query per live tab. Never carry match offsets across versions.
@@ -324,6 +325,14 @@ final class WorkspaceSession {
             case .completedExport(let export): return export.message
             case .reopenedDiskChange(let change):
                 guard matchesReopenedDiskChange(change) else { return nil }
+                if let previous = tabs.selectedTab?.originalSaveBaseline?.format.encoding,
+                   previous != change.disk.format.encoding {
+                    let pair = previous.displayName(in: change.language) + " → " + change.disk.format.encoding.displayName(in: change.language)
+                    return change.language.title(
+                        "ディスク上の原稿と文字コード（\(pair)）が変更されています。手元の本文はそのままです。原本の版を比較してください。",
+                        "The file changed on disk, including its encoding (\(pair)). Compare versions. Your open text is unchanged.",
+                        "でぃすくのげんこうともじこーど（\(pair)）がかわりました。てもとのほんぶんはそのままです。もとのはんをくらべてください。")
+                }
                 if change.skippedSearchJump {
                     return change.language.title(
                         "ディスク上の原稿が変更されています。手元の本文を変えず、検索結果の位置には移動しませんでした。",

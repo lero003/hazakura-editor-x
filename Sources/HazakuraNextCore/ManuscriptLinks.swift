@@ -199,6 +199,7 @@ struct ManuscriptLinks {
                     }
                     escaped = !escaped && c == "\\"
                 }
+                guard depth == 0 else { return nil }
                 rest = rest[url.endIndex...]
             }
             rest = rest.drop(while: space)

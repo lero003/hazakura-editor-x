@@ -294,6 +294,7 @@ extension WorkspaceSession {
                                         "ひらいているほんぶんがほぞんしたはんとちがうため、けんさくしたいちにいどうしませんでした。")
             return
         }
+        prepareSourceEditor()
         sourceReveal = SourceReveal(id: UUID(), documentID: documentID, revision: tab.document.revision,
                                     source: tab.document.source, range: range,
                                     changedNotice: language.title("原稿が変わったため、検索結果に移動しませんでした。",

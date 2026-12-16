@@ -159,7 +159,7 @@ extension WorkspaceSession {
 
     static func editorAdmissionNotice(_ rejection: EditorSourceAdmission.Rejection, language: WorkspaceMenuLanguage) -> String {
         switch rejection {
-        case .recoveryCapacityExceeded:
+        case .recoveryCapacityExceeded, .unsupportedControl:
             editorReplacementLimitNotice(rejection, language: language)
         case .paragraphTooLong:
             language.title("UTF-8換算で1 MiBを超える段落があるため、原稿タブに開けません。元の内容は変更していません。",
@@ -174,6 +174,10 @@ extension WorkspaceSession {
 
     static func editorReplacementLimitNotice(_ rejection: EditorSourceAdmission.Rejection, language: WorkspaceMenuLanguage) -> String {
         switch rejection {
+        case .unsupportedControl:
+            language.title("保存できない制御文字が含まれているため、変更していません。",
+                           "The edit contains a control character that cannot be saved. Nothing changed.",
+                           "ほぞんできないせいぎょもじがあるため、かえていません。")
         case .recoveryCapacityExceeded:
             language.title("復旧用の退避上限（UTF-8で16 MiB）を超えるため、変更していません。原稿を分けてください。",
                            "The edit exceeds the 16 MiB UTF-8 recovery limit. Split the draft into smaller files. Nothing changed.",

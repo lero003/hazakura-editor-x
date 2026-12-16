@@ -1983,6 +1983,28 @@ struct TextKitEditorTests {
         #expect(view.string == "()「")
     }
 
+    @Test(arguments: ["\u{0C}", "\u{7F}"])
+    func pasteAndTypingRefuseNewControlsButAllowCleanup(_ control: String) throws {
+        let original = "甲" + control + "乙" + control
+        let scroll = TextKitEditor.makeScrollView(initialText: original, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let editor = try #require(scroll.documentView as? MarkdownTextView)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("春" + control + "夏", forType: .string)
+        editor.setSelectedRange(NSRange(location: 0, length: 1))
+        #expect(!editor.pastePlainText(from: pasteboard))
+        editor.insertText(control, replacementRange: implicitRange)
+        #expect(editor.string == original)
+        #expect(editor.undoManager?.canUndo == false)
+        editor.setSelectedRange(NSRange(location: 1, length: 1))
+        editor.deleteBackward(nil)
+        #expect(editor.string == "甲乙" + control)
+        editor.undoManager?.undo()
+        #expect(editor.string == original)
+    }
+
     @Test func pastingURLOverSelectedTextIsOneUndo() throws {
         let scroll = TextKitEditor.makeScrollView(initialText: "参考資料", coordinator: nil)
         let window = makeWindow(containing: scroll)

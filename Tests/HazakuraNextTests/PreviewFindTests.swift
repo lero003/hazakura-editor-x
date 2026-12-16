@@ -39,6 +39,22 @@ struct PreviewFindTests {
         #expect(hits.active == .init(block: 0))
     }
 
+    @Test(arguments: [1, 65])
+    func previewFindTargetsTheActiveColumnInWideTables(_ rows: Int) async throws {
+        let header = "|" + String(repeating: " 見出し |", count: 16)
+        let separator = "|" + String(repeating: " --- |", count: 16)
+        let row = "| 先頭の桜 |" + String(repeating: " 本文 |", count: 14) + " 末尾の桜 |"
+        let blocks = try await render(([header, separator] + Array(repeating: row, count: rows)).joined(separator: "\n"))
+        var find = try await PreviewFind.search("桜", in: blocks)
+        #expect(find.tableMatch(in: 0)?.cell == 16)
+        #expect(find.tableMatch(in: 1) == nil)
+        find.step(1)
+        #expect(find.tableMatch(in: 0)?.cell == 31)
+        #expect(find.tableMatch(in: 0)?.range == NSRange(location: 3, length: 1))
+        find.step(-1)
+        #expect(find.tableMatch(in: 0)?.cell == 16)
+    }
+
     @Test func matchesStyledTextAndCountsOccurrencesWithinEachCell() async throws {
         let blocks = try await render("""
         🌸青い**桜**と[青い桜](https://example.org/hidden)

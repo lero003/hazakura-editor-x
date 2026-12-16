@@ -220,7 +220,7 @@ extension WorkspaceSession {
     func reopenedDiskChange(for tab: ScratchTabs.Tab, disk: SelectedTextFile,
                                     language: WorkspaceMenuLanguage, skippedSearchJump: Bool = false) -> ReopenedDiskChange? {
         // Callers have already verified the selected path and file identity.
-        guard let baseline = tab.originalSaveBaseline, baseline.format.encoding == disk.format.encoding,
+        guard let baseline = tab.originalSaveBaseline,
               baseline.originalBytes != disk.originalBytes else { return nil }
         return ReopenedDiskChange(language: language, documentID: tab.id, baselineVersion: baseline.version,
                                   disk: disk, skippedSearchJump: skippedSearchJump)
@@ -299,6 +299,43 @@ extension WorkspaceSession {
         fileNotice = nil
         exitNotice = nil
         return attempt.id
+    }
+
+    // Diagnose a rejected snapshot only. A later edit must never receive
+    // a selection computed from the bytes of an older save attempt.
+    func reportUnsupportedControl(_ error: Error, source: String, documentID: UUID,
+                                  encoding: SelectedTextFile.Encoding, language: WorkspaceMenuLanguage) -> Bool {
+        guard error as? SelectedTextCopyWriter.WriteError == .invalidText,
+              let index = SelectedTextFile.firstUnsupportedControl(in: source) else { return false }
+        let range = NSRange(location: index.utf16Offset(in: source), length: 1)
+        let code = String(format: "U+%04X", source.utf8[index])
+        let line = SourceLineLookup.lineCount(in: String(source[..<index]))
+        if let tab = tabs.selectedTab, tab.id == documentID, SourceEquality.matches(tab.document.source, source),
+           !hasUnconfirmedReviewedEdit, !tabs.isComposing, !hasNativeMarkedText {
+            revealEditor(range, in: tab)
+        }
+        let name = encoding.displayName(in: language)
+        fileNotice = language.title(
+            "\(line)行目にテキストとして扱えない制御文字（\(code)）があるため、\(name)で保存できません。文字を確認して取り除いてください。",
+            "Cannot save as \(name). Remove the unsupported control character \(code) on line \(line).",
+            "\(line)ぎょうめにせいぎょもじ（\(code)）があるため、\(name)でほぞんできません。もじをたしかめてとりのぞいてください。")
+        return true
+    }
+
+    // The open tab still owns this path if the original has moved off disk.
+    func validateNewFileDestination(_ url: URL, language: WorkspaceMenuLanguage) -> Bool {
+        let path = url.standardizedFileURL.path
+        guard !selectedOriginalAccess.values.contains(where: {
+            $0.url.standardizedFileURL.path.caseInsensitiveCompare(path) == .orderedSame
+        }) else {
+            fileNotice = language.title(
+                "開いているタブの保存先です。別の名前を選んでください。",
+                "An open tab uses this save location. Choose a different name.",
+                "ひらいているたぶのほぞんさきです。べつのなまえをえらんでください。"
+            )
+            return false
+        }
+        return true
     }
 
     func prepareFirstSaveDestination(_ id: UUID) -> FirstSaveRequest? {
@@ -387,19 +424,7 @@ extension WorkspaceSession {
             return
         }
         do {
-            // An open tab can still hold a path after its file is moved off disk.
-            // Neither first save nor Save As may publish a second original there.
-            let destination = access.url.standardizedFileURL.path
-            guard !selectedOriginalAccess.values.contains(where: {
-                $0.url.standardizedFileURL.path.caseInsensitiveCompare(destination) == .orderedSame
-            }) else {
-                fileNotice = language.title(
-                    "開いているタブの保存先です。別の名前を選んでください。",
-                    "An open tab uses this save location. Choose a different name.",
-                    "ひらいているたぶのほぞんさきです。べつのなまえをえらんでください。"
-                )
-                return
-            }
+            guard validateNewFileDestination(access.url, language: language) else { return }
             let receipt = try await writer(attempt, access.url)
             guard firstSaveWindowGeneration == generation, firstSaveRequest?.id == id,
                   selectedOriginalAccess[attempt.documentID] === priorAccess else { return }
@@ -472,6 +497,8 @@ extension WorkspaceSession {
             // Cancellation from the writer is only a pre-publication result.
         } catch {
             guard firstSaveWindowGeneration == generation else { return }
+            if reportUnsupportedControl(error, source: attempt.source, documentID: attempt.documentID,
+                                        encoding: attempt.encoding, language: language) { return }
             if error as? SelectedTextCopyWriter.WriteError == .tooLarge {
                 offerLargeDraftCopy(id: attempt.documentID, revision: attempt.revision, language: language)
                 return
@@ -813,6 +840,9 @@ extension WorkspaceSession {
                 } else if error as? SelectedTextCopyWriter.WriteError == .accessDenied {
                     fileNotice = Self.originalSaveRefusalNotice(.accessDenied, hasObservedParent: attempt.baseline.hasObservedParent,
                                                                 language: language)
+                } else if reportUnsupportedControl(error, source: attempt.source, documentID: id,
+                                                   encoding: attempt.baseline.format.encoding, language: language) {
+                    return
                 } else if case .legacyJapanese = attempt.baseline.format.encoding,
                    error as? SelectedTextCopyWriter.WriteError == .invalidText {
                     let encoding = attempt.baseline.format.encoding.displayName(in: language)

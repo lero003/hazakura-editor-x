@@ -222,7 +222,7 @@ extension WorkspaceSession {
 
     private func mutationTouchesOpenFile(_ entry: SelectedFolderCatalog.Entry, destination: String? = nil) -> Bool {
         if tabs.tabs.contains(where: { tab in
-            [tab.selectedFile, tab.originalSaveBaseline, tab.copyOrigin?.baseline].contains { snapshot in
+            [tab.selectedFile, tab.originalSaveBaseline ?? tab.copyOrigin?.baseline].contains { snapshot in
                 snapshot.map { entry.identifiesSameFile(as: $0) } == true
             }
         }) { return true }

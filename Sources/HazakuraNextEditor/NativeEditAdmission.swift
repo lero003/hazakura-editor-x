@@ -62,6 +62,9 @@ enum NativeEditAdmission {
             lowerBound = NSMaxRange(range)
             lastLocation = range.location
         }
+        if replacements.contains(where: { SelectedTextFile.firstUnsupportedControl(in: $0) != nil }) {
+            return .overLimit(.unsupportedControl)
+        }
         if edits.count == 1, let (range, replacement) = edits.first {
             let retained = source.length - range.length
             let safeUnits = min(EditorSourceAdmission.maximumParagraphBytes / 3,

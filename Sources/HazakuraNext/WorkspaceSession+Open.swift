@@ -494,7 +494,7 @@ extension WorkspaceSession {
                 }
                 // Otherwise reuse the native editor without changing its baseline or grant.
                 guard baseline.workspaceTabFingerprint == file.workspaceTabFingerprint,
-                      baseline.format.encoding == file.format.encoding else {
+                      baseline.format.encoding == file.format.encoding || baseline.originalBytes != file.originalBytes else {
                     fileNotice = language.title(
                         "同じ場所の原稿が開いています。原本の版を比較してください。",
                         "A manuscript at the same path is already open. Compare versions from its tab.",
