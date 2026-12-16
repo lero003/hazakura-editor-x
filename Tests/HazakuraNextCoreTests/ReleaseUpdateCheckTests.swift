@@ -106,7 +106,7 @@ struct ReleaseUpdateCheckTests {
             Issue.record("Expected upToDate for 5.0.0")
             return
         }
-        #expect(latestStable?.tagName == "direct-v5.0.0")
+        #expect(latestStable.tagName == "direct-v5.0.0")
     }
 
     @Test func redirectAndReleaseURLAllowlistsEnforceStrictOrigins() throws {
@@ -168,8 +168,8 @@ struct ReleaseUpdateCheckTests {
 
         // Stable 5.0.0 must not offer RC 9 as an update.
         let stableOutcome = try ReleaseUpdateCheck.evaluate(jsonData: Data(rcOnlyJSON.utf8), currentVersion: stable)
-        guard case .upToDate = stableOutcome else {
-            Issue.record("Expected stable 5.0.0 to ignore RC 9")
+        guard case .noComparableRelease = stableOutcome else {
+            Issue.record("Stable 5.0.0 cannot determine its status from RC 9")
             return
         }
 
@@ -192,5 +192,18 @@ struct ReleaseUpdateCheckTests {
             return
         }
         #expect(finalRelease.tagName == "direct-v5.0.0")
+    }
+}
+
+extension ReleaseUpdateCheckTests {
+    @Test func emptyOrFilteredPagesCannotEstablishThatTheCurrentReleaseIsLatest() throws {
+        let candidate = """
+        {"tag_name":"v11.0.0-rc.1","prerelease":true,"html_url":"https://github.com/lero003/hazakura-editor-x/releases/tag/v11.0.0-rc.1"}
+        """
+        let page = "[" + Array(repeating: candidate, count: 10).joined(separator: ",") + "]"
+        for json in ["[]", "[{}]", page] {
+            let outcome = try ReleaseUpdateCheck.evaluate(jsonData: Data(json.utf8), currentVersion: "10.4.3")
+            #expect(outcome == .noComparableRelease)
+        }
     }
 }

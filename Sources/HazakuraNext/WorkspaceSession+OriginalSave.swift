@@ -428,6 +428,7 @@ extension WorkspaceSession {
             if displayedWorkspaceImage?.target.revision.documentID == attempt.documentID ||
                 insertedWorkspaceImage?.revision.documentID == attempt.documentID { discardWorkspaceImage() }
             copyWrittenRevisions[attempt.documentID] = nil
+            verifiedCopyRevisions[attempt.documentID] = nil
             if attempt.priorOriginal != nil {
                 clearOriginalSaveConflict(for: attempt.documentID)
                 paneComparisonReport = nil
@@ -471,6 +472,10 @@ extension WorkspaceSession {
             // Cancellation from the writer is only a pre-publication result.
         } catch {
             guard firstSaveWindowGeneration == generation else { return }
+            if error as? SelectedTextCopyWriter.WriteError == .tooLarge {
+                offerLargeDraftCopy(id: attempt.documentID, revision: attempt.revision, language: language)
+                return
+            }
             fileNotice = language.title("原稿を保存できませんでした。", "Could not save the draft. ", "げんこうをほぞんできませんでした。")
                 + Self.copyWriteFailure(error, language: language)
         }
@@ -538,20 +543,25 @@ extension WorkspaceSession {
     /// A history association is ancillary to the already confirmed save. In particular it
     /// cannot change whether saving, recovery cleanup, or the pending exit succeeded.
     private func carryForwardSavedVersionHistory(_ receipt: OriginalFileWriter.Receipt,
-                                                 attempt: ScratchTabs.OriginalSaveAttempt, original: URL) async -> Bool {
+                                                 attempt: ScratchTabs.OriginalSaveAttempt, original: URL) async
+        -> (manualFailed: Bool, automaticFailed: Bool) {
         guard let store = savedVersionHistoryStore, case .saved(let saved) = receipt.outcome,
-              let transition = receipt.historyTransition else { return false }
-        do {
-            // Reject receipts produced for a different path, even if its inode matched the attempt.
-            let previous = try SavedVersionHistory.DocumentKey(exactFileURL: original, version: attempt.baseline.version)
-            let current = try SavedVersionHistory.DocumentKey(exactFileURL: original, version: saved.version)
-            guard previous == transition.previous, current == transition.current else { return true }
-            _ = try await store.carryForward(transition)
-            _ = try await store.automaticArchive.carryForward(transition)
-            return false
-        } catch {
-            return true
+              let transition = receipt.historyTransition else { return (false, false) }
+        // Reject receipts produced for a different path, even if its inode matched the attempt.
+        guard let previous = try? SavedVersionHistory.DocumentKey(exactFileURL: original, version: attempt.baseline.version),
+              let current = try? SavedVersionHistory.DocumentKey(exactFileURL: original, version: saved.version),
+              previous == transition.previous, current == transition.current else { return (true, true) }
+
+        // The archives share a lock but have independent manifests. A missing
+        // archive is a successful no-op, a thrown error only affects that archive.
+        func failed(_ archive: SavedVersionHistoryStore) async -> Bool {
+            do {
+                _ = try await archive.carryForward(transition)
+                return false
+            } catch { return true }
         }
+        let manual = await failed(store)
+        return (manual, await failed(store.automaticArchive))
     }
 
     private static func originalSaveRefusalNotice(_ failure: OriginalFileWriter.SaveError, hasObservedParent: Bool,
@@ -659,7 +669,7 @@ extension WorkspaceSession {
                 }
             }
             do {
-                try await Self.timedSavePhase("Checkpoint") {
+                _ = try await Self.timedSavePhase("Checkpoint") {
                     try await recovery.checkpointBeforeOriginalSave(attempt.draft, revalidate: requireCurrentTarget)
                 }
                 try requireCurrentTarget()
@@ -715,7 +725,7 @@ extension WorkspaceSession {
                             cleanupFailed = true
                         }
                         guard window === owner, selectedOriginalAccess[id] === access else { return }
-                        let historyCarryFailed = await Self.timedSavePhase("SavedHistory") {
+                        let history = await Self.timedSavePhase("SavedHistory") {
                             await carryForwardSavedVersionHistory(receipt, attempt: attempt, original: access.url)
                         }
                         guard window === owner, selectedOriginalAccess[id] === access else { return }
@@ -740,10 +750,15 @@ extension WorkspaceSession {
                                                       " A recovery copy of the saved version may remain.",
                                                       " ほぞんしたばんのふっきゅうきろくがのこっているばあいがあります。")
                         }
-                        if historyCarryFailed {
+                        if history.manualFailed {
                             message += language.title(" 保存版履歴を新しい原本に引き継げませんでした。既存の履歴は削除していません。",
                                                       " The saved-version history could not be carried forward. Existing history was not deleted.",
                                                       " ほぞんばんのりれきをあたらしいもとのふぁいるにひきつげませんでした。いままでのりれきはけしていません。")
+                        }
+                        if history.automaticFailed {
+                            message += language.title(" 自動バックアップを新しい原本に引き継げませんでした。過去の記録は削除していません。",
+                                                      " Automatic backups could not be carried forward. Previous records were kept.",
+                                                      " じどうばっくあっぷをひきつげませんでした。まえのきろくはのこっています。")
                         }
                         if listRefreshFailed { message += Self.sidebarSaveRefreshWarning(language) }
                         readyToExit = finishDocumentSave(tab: tab, savedRevision: attempt.draft.revision, followUp: followUp,
@@ -793,6 +808,8 @@ extension WorkspaceSession {
                     } else {
                         fileNotice = message
                     }
+                } else if error as? SelectedTextCopyWriter.WriteError == .tooLarge {
+                    offerLargeDraftCopy(id: id, revision: attempt.draft.revision, language: language)
                 } else if error as? SelectedTextCopyWriter.WriteError == .accessDenied {
                     fileNotice = Self.originalSaveRefusalNotice(.accessDenied, hasObservedParent: attempt.baseline.hasObservedParent,
                                                                 language: language)

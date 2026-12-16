@@ -2,6 +2,31 @@
 import Testing
 
 struct MarkdownHTMLExportTests {
+    @Test func staticHTMLReadingCopyKeepsRubyLineBreaksCellsAndPreformattedText() async throws {
+        let source = """
+        <body><section>一 <em>二</em>   三<br>四　五</section>
+        <ruby>桜<rp>(</rp><rt>さくら</rt><rp>)</rp></ruby>
+        <table><tr><td>左</td><td>右</td></tr></table>
+        <pre>   a  b
+          &lt;本文&gt;</pre></body>
+        """
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
+        let lines = blocks.map { $0.runs.map(\.text).joined() }
+        #expect(lines == ["一 二 三\n四　五", "桜（さくら）", "左\t右", "   a  b\n  <本文>"])
+        let html = try await MarkdownHTMLExport.renderHTMLDocument(source)
+        #expect(html.contains("<pre><code>   a  b\n  &lt;本文&gt;</code></pre>"))
+    }
+
+    @Test func htmlUsesTheSamePerParagraphComplexityLimitAndNeverReturnsATruncatedPrefix() async throws {
+        let limit = MarkdownPreview.runsPerBlockLimit
+        let full = String(repeating: "<b>文</b>", count: limit)
+        let exact = try await MarkdownHTMLExport.projectedHTMLDocument("<p>\(full)</p>")
+        #expect(exact.first?.runs.count == limit)
+        await #expect(throws: MarkdownHTMLExport.ExportError.unavailable(.tooComplex)) {
+            try await MarkdownHTMLExport.renderHTMLDocument("<p>開始</p><p>\(full)<i>末尾</i></p>")
+        }
+    }
+
     @Test func readerAndExportKeepTheLastRowAndCellBreaksInLongTables() async throws {
         let source = "|番号|本文|\n|---|---|\n"
             + String(repeating: "|項目|本文|\n", count: 999) + "|最後|上<BR />下|"
@@ -242,5 +267,43 @@ struct MarkdownHTMLExportTests {
             group.addTask { try await MarkdownHTMLExport.render(source: "") }
             await #expect(throws: CancellationError.self) { try await group.next() }
         }
+    }
+}
+
+extension MarkdownHTMLExportTests {
+    @Test(arguments: ["", "   ", "&nbsp;", "<b> </b>", "<br>", "<script>ignored</script>", "<!-- 空 -->"])
+    func emptyReadingIsNotBodyText(_ content: String) async throws {
+        let empty = "<ruby><rt>\(content)</rt></ruby>"
+        await #expect(throws: MarkdownHTMLExport.ExportError.unavailable(.parseFailed)) {
+            try await MarkdownHTMLExport.renderHTMLDocument(empty)
+        }
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument("木\(empty)立<ruby>桜<rt><b> さく</b>ら </rt></ruby>")
+        #expect(blocks.flatMap(\.runs).map(\.text).joined() == "木立桜（さくら）")
+    }
+
+    @Test func emptyCellsPreserveColumnOffsetsAndDoNotSupplyBodyText() async throws {
+        let source = """
+        <table><tr><th></th><th>表題</th><th></th></tr>
+        <tr>
+          <td> </td>
+          <td></td>
+          <td> 本文 </td>
+        </tr>
+        <tr><td>左</td><td></td><td>右</td></tr></table>
+        """
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
+        #expect(blocks.map { $0.runs.map(\.text).joined() } == ["\t表題\t", "\t\t本文", "左\t\t右"])
+        await #expect(throws: MarkdownHTMLExport.ExportError.unavailable(.parseFailed)) {
+            try await MarkdownHTMLExport.renderHTMLDocument("<table><tr><td></td><td></td></tr></table>")
+        }
+    }
+
+    @Test func imageAltUsesDecodedCharacterReferencesExactlyOnce() async throws {
+        let source = #"<img alt="星&amp;月 &#x685C; &lt;図&gt;" src="ignored.png">"#
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
+        #expect(blocks.flatMap(\.runs).map(\.text).joined() == "星&月 桜 <図>")
+        let html = try await MarkdownHTMLExport.renderHTMLDocument(source)
+        #expect(html.contains("星&amp;月 桜 &lt;図&gt;"))
+        #expect(!html.contains("ignored.png"))
     }
 }

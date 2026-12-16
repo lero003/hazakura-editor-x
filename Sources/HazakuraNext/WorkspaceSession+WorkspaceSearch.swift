@@ -191,15 +191,19 @@ extension WorkspaceSession {
                 try await selection.snapshot.read(selection.hitID, from: root.url)
             }
             guard stillCurrent() else { return }
-            if let existing = openTab(matching: result.file) {
+            switch openTab(matching: result.file, at: result.url) {
+            case .otherName:
+                fileNotice = Self.otherOpenNameNotice(language)
+                return
+            case .exact(let existing):
                 guard activateTab(existing.id) else { return }
                 if let match = selection.sourceMatch {
                     revealWorkspaceSourceMatch(match.range, in: existing.id, against: result.file, at: result.url, language: language)
-                } else if let held = selectedOriginalAccess[existing.id], SourceEquality.matches(held.url.path, result.url.path),
-                          let change = reopenedDiskChange(for: existing, disk: result.file, language: language) {
+                } else if let change = reopenedDiskChange(for: existing, disk: result.file, language: language) {
                     currentFileNotice = .reopenedDiskChange(change)
                 }
                 return
+            case .none: break
             }
             // Replacing a named file on disk must not create two editable tabs for its path.
             if selectedOriginalAccess.values.contains(where: { $0.url.pathComponents == result.url.pathComponents }) {
@@ -240,20 +244,37 @@ extension WorkspaceSession {
         }
     }
 
-    /// Use only after the selected file has been read and checked by its opening route.
-    func openTab(matching file: SelectedTextFile) -> ScratchTabs.Tab? {
+    enum OpenTabMatch {
+        case exact(ScratchTabs.Tab), otherName, none
+    }
+
+    static func otherOpenNameNotice(_ language: WorkspaceMenuLanguage) -> String {
+        language.title(
+            "同じファイルを別の場所または名前で開いています。保存すると開いた方だけが更新されます。今回選んだ方を編集するには、先にそのタブを閉じてください。",
+            "This file is open under a different path. Saving updates only the open path. Close that tab before editing the one you selected.",
+            "おなじ ふぁいるを べつの ばしょか なまえで ひらいています。ほぞんすると ひらいた ほうだけ かわります。さきに その たぶを とじてください。")
+    }
+
+    /// Replacement saves update a directory entry. Physical identity prevents
+    /// duplicate edits. Only the selected path permits activating that editor.
+    func openTab(matching file: SelectedTextFile, at url: URL) -> OpenTabMatch {
         let fingerprint = file.workspaceTabFingerprint
-        return tabs.tabs.first { tab in
+        let path = url.path(percentEncoded: false)
+        for tab in tabs.tabs {
+            let samePath = fullPath(for: tab.id).map { SourceEquality.matches($0, path) }
             // Never reload an editable tab, especially one holding a draft.
             if let baseline = tab.originalSaveBaseline {
-                return baseline.workspaceTabFingerprint == fingerprint
+                guard baseline.workspaceTabFingerprint == fingerprint else { continue }
+                return samePath == true ? .exact(tab) : .otherName
             }
             // Metadata can change without changing the text. Never reuse a comparison snapshot
             // or let a read-only tab stand in for an explicit open-for-editing operation.
-            guard !supportsEditableOriginals, !tab.isComparisonSnapshot, let snapshot = tab.selectedFile else { return false }
-            return snapshot.workspaceTabFingerprint == fingerprint && snapshot.format.encoding == file.format.encoding &&
-                snapshot.originalBytes == file.originalBytes
+            guard !supportsEditableOriginals, samePath != false, !tab.isComparisonSnapshot, let snapshot = tab.selectedFile,
+                  SourceEquality.matches(snapshot.name, file.name) else { continue }
+            if snapshot.workspaceTabFingerprint == fingerprint && snapshot.format.encoding == file.format.encoding &&
+                snapshot.originalBytes == file.originalBytes { return .exact(tab) }
         }
+        return .none
     }
 
     private func revealWorkspaceSourceMatch(_ range: NSRange, in documentID: UUID,

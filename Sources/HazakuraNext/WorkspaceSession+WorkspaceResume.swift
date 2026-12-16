@@ -4,6 +4,13 @@ import HazakuraNextCore
 import HazakuraNextEditor
 
 extension WorkspaceSession {
+    struct WorkspaceTabHistoryTarget {
+        let components: [String]
+        let fingerprint: Data
+        var retry: [RecentWorkspaceStore.SavedTabs.Tab] = []
+        var skippedAll = false
+    }
+
     var remembersWorkspace: Bool { recentWorkspaceStore != nil }
     var canRequestRecentWorkspace: Bool {
         recentWorkspace != nil && canRequestFolderCatalog && !hasUnconfirmedReviewedEdit
@@ -65,7 +72,12 @@ extension WorkspaceSession {
             if tab.id == tabs.selectedID { selected = saved.count }
             saved.append(record)
         }
-        store.saveTabs(saved, selectedIndex: selected, rootFingerprint: target.fingerprint)
+        // At capacity we may not have attempted even one original. Preserve
+        // the prior order, selection and positions unless we have new tabs.
+        guard !saved.isEmpty || !target.skippedAll else { return }
+        let paths = Set(saved.map(\.components))
+        let retry = target.retry.filter { !paths.contains($0.components) }
+        store.saveTabs(saved, selectedIndex: selected, rootFingerprint: target.fingerprint, retry: retry)
     }
 
     private var hasPristineStarterTab: Bool {
@@ -76,16 +88,18 @@ extension WorkspaceSession {
     func resumeWorkspaceTabs(
         _ saved: RecentWorkspaceStore.SavedTabs, root: SelectedOpenAccess,
         catalog: SelectedFolderCatalog, requestID: UUID, owner: NSWindow, language: WorkspaceMenuLanguage
-    ) async throws -> Bool {
+    ) async throws -> [RecentWorkspaceStore.SavedTabs.Tab] {
         // Collect candidates before publishing. A cancelled request or a new IME composition
         // leaves both the folder presentation and the live tabs untouched.
         var opened: [(index: Int, file: SelectedTextFile, url: URL, parent: URL, position: EditorResumePosition?)] = []
         defer { withExtendedLifetime(root) {} }
+        let records = saved.tabs
+        let rootPath = root.url.pathComponents
         let openedFingerprints = Set(tabs.tabs.compactMap { $0.originalSaveBaseline?.workspaceTabFingerprint })
         let available = ScratchTabs.limit - tabs.tabs.count + (hasPristineStarterTab ? 1 : 0)
         var skippedForCapacity = 0
         var legacyReadFailed = false
-        for (index, tab) in saved.tabs.enumerated() where !openedFingerprints.contains(tab.fingerprint) {
+        for (index, tab) in records.enumerated() where !openedFingerprints.contains(tab.fingerprint) {
             try Task.checkCancellation()
             guard window === owner, folderInputIsCommitted, !hasUnconfirmedReviewedEdit,
                   folderCatalogPresentation(for: requestID) != nil else {
@@ -120,8 +134,14 @@ extension WorkspaceSession {
         let previous = resumedTabs.selectedID
         let preserveSelection = workspaceDocumentURL(for: requestID) != nil || resumedTabs.selectedTab?.isDirty == true
         var restored: [Int: UUID] = [:]
-        for (index, tab) in saved.tabs.enumerated() {
+        var otherName = false
+        for (index, tab) in records.enumerated() {
             if let existing = resumedTabs.tabs.first(where: { $0.originalSaveBaseline?.workspaceTabFingerprint == tab.fingerprint }) {
+                guard let access = selectedOriginalAccess[existing.id],
+                      RecentWorkspaceStore.relativeComponents(of: access.url, below: rootPath) == tab.components else {
+                    otherName = true
+                    continue
+                }
                 restored[index] = existing.id
             } else if let candidate = opened.first(where: { $0.index == index }), let id = resumedTabs.openEditable(candidate.file) {
                 let parentAccess = candidate.parent == root.url ? root
@@ -135,7 +155,7 @@ extension WorkspaceSession {
         if let target = (preserveSelection ? previous : nil) ?? saved.selectedIndex.flatMap({ restored[$0] }) ??
             previous ?? restored.min(by: { $0.key < $1.key })?.value { resumedTabs.select(target) }
         publishRestoredTabs(resumedTabs)
-        let skipped = saved.tabs.count - restored.count
+        let skipped = records.count - restored.count
         if skipped > 0 {
             var notice = language.title("前回の原稿を\(skipped)件開けませんでした。",
                                         "Could not reopen \(skipped) previous manuscripts.",
@@ -149,12 +169,13 @@ extension WorkspaceSession {
                 notice += language.title("旧文字コードの原稿は「文字コードを指定して開く」から選び直してください。",
                                          " For legacy-encoded manuscripts, open them again with an explicit encoding.",
                                          "きゅうもじこーどのげんこうは「もじこーどをえらんでひらく」からえらびなおしてください。")
-            } else if skipped > skippedForCapacity {
+            } else if skipped > skippedForCapacity && !otherName {
                 notice += language.title("一覧から確認できます。", " Check the folder list.", "いちらんからかくにんできます。")
             }
+            if otherName { notice += " " + Self.otherOpenNameNotice(language) }
             fileNotice = notice
         }
-        return skipped == 0
+        return records.enumerated().compactMap { restored[$0.offset] == nil ? $0.element : nil }
     }
 
     func invalidateWindowWorkspaceResume() {

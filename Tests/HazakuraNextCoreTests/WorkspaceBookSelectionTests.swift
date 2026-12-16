@@ -419,3 +419,28 @@ struct WorkspaceBookSelectionTests {
         try await body(folder)
     }
 }
+
+extension WorkspaceBookSelectionTests {
+    @Test(arguments: ChapterScope.allCases)
+    func htmlChaptersUseTheFullReaderBudgetForBothFolderSelections(_ scope: ChapterScope) async throws {
+        func manuscript(_ bytes: Int) -> String {
+            let tail = "<h2>終章</h2>"
+            return String(repeating: " ", count: bytes - tail.utf8.count) + tail
+        }
+        let overStandard = manuscript(MarkdownPreview.standardInputByteLimit + 1)
+        let atLimit = manuscript(256 * 1_024)
+        let overReader = atLimit + " "
+        try await withChapterFiles(scope, [
+            ("medium.html", Data(overStandard.utf8)), ("exact.HTM", Data(atLimit.utf8)), ("large.html", Data(overReader.utf8))
+        ]) { read in
+            for name in ["medium.html", "exact.HTM"] {
+                guard case let .rendered(blocks) = try await read(name) else { Issue.record("Expected rendered HTML"); return }
+                #expect(blocks.last?.kind == .heading(level: 2))
+                #expect(blocks.flatMap(\.runs).map(\.text).joined() == "終章")
+            }
+            guard case let .plainSource(original) = try await read("large.html") else { Issue.record("Expected whole source"); return }
+            let matches = original.utf8.elementsEqual(overReader.utf8)
+            #expect(matches)
+        }
+    }
+}

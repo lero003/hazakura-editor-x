@@ -339,3 +339,49 @@ struct SavedVersionHistoryStoreTests {
         try await test(folder)
     }
 }
+
+extension SavedVersionHistoryStoreTests {
+    @Test func managementFreesOnlyTheConfirmedRecordWhenTheOriginalIsUnavailable() async throws {
+        try await Self.withFixture { directory in
+            let store = SavedVersionHistoryStore(directory: directory)
+            let old = try Self.key(7), current = try Self.key(8)
+            let previousNames = try Self.names(in: directory)
+            #expect(try await store.manualInventory().isEmpty)
+            #expect(try Self.names(in: directory) == previousNames)
+            let size = SavedVersionHistory.maximumSourceBytes
+            let padding = String(repeating: "x", count: size - 1)
+            var ids: [UUID] = []
+            for index in 0..<8 {
+                let entry = try await store.record("\(index)" + padding, for: old, at: Self.time)
+                ids.append(entry.id)
+            }
+            let other = SavedVersionHistoryStore(directory: directory)
+            await #expect(throws: SavedVersionHistory.Failure.capacityExceeded) {
+                _ = try await other.record("new manuscript", for: current, at: Self.time)
+            }
+            let inventory = try await other.manualInventory()
+            #expect(inventory.map(\.id) == Array(ids.reversed()))
+            #expect(inventory.map(\.number) == Array((1...8).reversed()))
+            #expect(inventory.reduce(0) { $0 + $1.byteCount } == SavedVersionHistory.maximumTotalSourceBytes)
+            let confirmed = inventory[3]
+            #expect(confirmed.excerpt.hasPrefix("4xxx"))
+            #expect(confirmed.excerpt.utf8.count <= 512)
+            #expect(try await other.removeConfirmedManualVersion(confirmed))
+            let fresh = try await other.record("new manuscript", for: current, at: Self.time)
+            #expect(try await !store.removeConfirmedManualVersion(confirmed))
+            #expect(try await store.versions(for: current) == [fresh])
+            #expect(try await store.versions(for: old).map(\.id) == ids.reversed().filter { $0 != confirmed.id })
+            let updated = try await store.manualInventory()
+            #expect(Set(updated.map(\.group)).count == 2)
+            #expect(updated.first?.number == 1)
+            #expect(updated.dropFirst().map(\.number) == Array((1...7).reversed()))
+            let automatic = store.automaticArchive
+            await #expect(throws: SavedVersionHistory.Failure.invalidDocument) {
+                _ = try await automatic.removeConfirmedManualVersion(confirmed)
+            }
+            await #expect(throws: SavedVersionHistory.Failure.invalidDocument) {
+                _ = try await automatic.manualInventory()
+            }
+        }
+    }
+}

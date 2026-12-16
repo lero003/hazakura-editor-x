@@ -34,6 +34,12 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
     }
 
     func paragraphs(english: Bool, isDirectRelease: Bool = false) -> [String] {
+        let draftLimits = english
+            ? "Save supports files up to 10 MiB. Save a Copy can preserve a larger draft in a new file. Split copies over 10 MiB before reopening here. Each recovery draft can hold 16 MiB of UTF-8 text."
+            : "通常の保存は10 MiBまでです。大きな原稿は「コピーを保存…」で新規ファイルに残せます。10 MiBを超えるコピーは分割してから開いてください。復旧用の退避は1原稿につきUTF-8で16 MiBまでです。"
+        let historyLimits = english
+            ? "Each manual version or automatic backup can hold 1 MiB of UTF-8 text. To free space in the 8 MiB manual archive, go to Settings → Save. You can review and delete individual versions even if the original is missing."
+            : "手動履歴と自動バックアップは1版につきUTF-8で1 MiBまでです。手動履歴の全体枠は8 MiBです。原本が見つからないときも、設定の「保存」から1件ずつ確認して削除できます。"
         if isDirectRelease {
             switch self {
             case .about:
@@ -50,10 +56,12 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
             case .localData:
                 return english ? [
                     "The GitHub edition stores preferences, workspace bookmarks, recovery drafts and version history in its own app container. To continue a draft from another app, save it there as a file and open it here.",
-                    "Use File → Restore Unsaved Drafts to review and open a recovery draft. Use Saved Version History to compare and manage saved versions. Recovery text and history are stored locally without app-level encryption."
+                    "Use File → Restore Unsaved Drafts to review and open a recovery draft. Use Saved Version History to compare and manage saved versions. Recovery text and history are stored locally without app-level encryption.",
+                    draftLimits, historyLimits
                 ] : [
                     "GitHub版は、設定、ワークスペースのブックマーク、復旧用の下書き、保存版履歴を専用のアプリコンテナに保管します。別のアプリで書いた下書きは、そのアプリでファイルに保存してから、このアプリで開いてください。",
-                    "下書きは「ファイル」→「未保存の原稿を復元…」で確認して開けます。保存版は「保存版履歴」で比較・管理できます。復旧用の本文と履歴には、アプリ独自の暗号化を施していません。"
+                    "下書きは「ファイル」→「未保存の原稿を復元…」で確認して開けます。保存版は「保存版履歴」で比較・管理できます。復旧用の本文と履歴には、アプリ独自の暗号化を施していません。",
+                    draftLimits, historyLimits
                 ]
             default: break
             }
@@ -76,11 +84,13 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
             english ? [
                 "Open the chapters you want to read. In View, choose Read Open Manuscripts Together. Review the order in the book window, then turn the pages or choose a chapter.",
                 "A workspace folder lists files. Book composition records a reading order independently of their names and locations. Changing the order does not rename, move or rewrite the chapters.",
-                "Export a composed book as PDF or EPUB from the book window. To export the current manuscript alone, use Export in the editor."
+                "Export a composed book as PDF or EPUB from the book window. To export the current manuscript alone, use Export in the editor.",
+                "HTML manuscripts export as text with basic formatting. Image alt text is included when available. Original layouts, links and scripts are omitted."
             ] : [
                 "読みたい章の原稿を開き、「表示」から「開いている原稿を続けて読む」を選びます。本の画面で順番を確認し、ページ送りや章移動で読み進めます。",
                 "ワークスペースにはフォルダ内のファイルが並びます。本の章順は別に記録されるため、並べ替えてもファイル名や本文は変わりません。",
-                "複数の章をまとめたPDF・EPUBは本の画面から、今開いている1原稿は編集画面の「書き出す」から書き出せます。"
+                "複数の章をまとめたPDF・EPUBは本の画面から、今開いている1原稿は編集画面の「書き出す」から書き出せます。",
+                "HTML文書では本文と見出しなどを取り出し、画像に代替テキストがあればその文を使います。元のレイアウトやリンク先、スクリプトは含みません。"
             ]
         case .privacy:
             english ? [
@@ -98,11 +108,13 @@ enum EditorHelpTopic: String, CaseIterable, Identifiable {
             english ? [
                 "Selecting a file or folder grants access through macOS. Editing changes the draft. Save commits it to disk. After an interruption, choose File → Restore Unsaved Drafts to check the saved text and reopen it in a new tab.",
                 "If you enable automatic backups, changes to the active original-backed manuscript are recorded locally every 30 seconds, up to 30 versions per manuscript within the shared storage limit. Use Saved Version History to compare and restore.",
+                draftLimits, historyLimits,
                 "Hazakura Editor X stores settings, chapter order and recovery drafts on this Mac. To continue writing a manuscript from another app, save it there as Markdown or text, then open the file in X.",
                 "Workspace PNG and JPEG images can appear in preview. External files and HTTPS images have separate permissions in Settings. Supported images can be embedded when exporting. Copy Full Path and Copy Diagnostics use the macOS clipboard only when you choose them."
             ] : [
                 "ファイルやフォルダはmacOSの選択画面で指定します。編集した本文は下書きになり、「保存」で原本に書き込みます。作業が中断したときは「ファイル」→「未保存の原稿を復元…」で退避した本文を確認して別タブに開けます。",
                 "自動バックアップをオンにすると、選択中の原本付き原稿の変更を30秒ごとに端末に記録します。保存枠全体の上限の範囲で1原稿につき最大30版です。「保存版履歴」から比較して復元できます。",
+                draftLimits, historyLimits,
                 "設定、章順、復旧用の下書きはこのMacのX専用の領域に保存します。別のアプリで書いた原稿は、そのアプリでMarkdownまたはテキストとして保存してからXで開いてください。",
                 "ワークスペース内のPNG・JPEGをプレビューできます。外部フォルダとHTTPS画像の許可は「設定」で個別に変更できます。対応する画像は書き出すファイルに同梱できます。フルパスと診断情報は「コピー」を選んだときにクリップボードへ送ります。"
             ]

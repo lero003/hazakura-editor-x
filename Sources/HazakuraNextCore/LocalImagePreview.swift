@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -16,9 +17,13 @@ package struct LocalImagePreview: Sendable {
     private static let maximumOutputSide = 1600
 
     package let image: CGImage
+    /// Equality only, computed from the same bounded bytes as the decoded
+    /// embedded raster. No URL or original file data is retained.
+    package let contentDigest: Data
 
-    private init(image: CGImage) {
+    private init(image: CGImage, contentDigest: Data) {
         self.image = image
+        self.contentDigest = contentDigest
     }
 
     // Standalone documents follow the editor's image-open contract. Embedded manuscript
@@ -135,7 +140,7 @@ package struct LocalImagePreview: Sendable {
         let image = bitmap.makeImage()
         try Task.checkCancellation()
         guard let image else { throw PreparationError.invalidImage }
-        return Self(image: image)
+        return Self(image: image, contentDigest: document ? Data() : Data(SHA256.hash(data: bytes)))
     }
 
     // ImageIO may accept a PNG that lacks IEND or has a damaged chunk. Also, a PNG

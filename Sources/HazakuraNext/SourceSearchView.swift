@@ -14,11 +14,17 @@ struct SourceSearchView: View {
     @State private var report: WorkspaceSession.SourceSearchReport?
     @State private var failed = false
     @State private var activeMatchIndex = 0
-    @State private var showsReplacement = false
+    @State private var showsReplacement: Bool
     @State private var replacement = ""
     @State private var replacementFailure: String?
     @FocusState private var isSearchFieldFocused: Bool
     @FocusState private var isReplacementFieldFocused: Bool
+
+    init(session: WorkspaceSession, request: WorkspaceSession.SourceNavigationRequest, showsReplacement: Bool = false) {
+        self.session = session
+        self.request = request
+        _showsReplacement = State(initialValue: showsReplacement)
+    }
 
     private struct Submission: Identifiable {
         let id = UUID()
@@ -45,7 +51,7 @@ struct SourceSearchView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             searchRow
-            if showsReplacement && session.canReplaceSourceSearchMatch {
+            if showsReplacement && session.showsSourceReplacementControls {
                 replacementRow
                 if let replacementFailure {
                     Text(verbatim: replacementFailure)
@@ -174,7 +180,7 @@ struct SourceSearchView: View {
                 .disabled(session.sourceSearchHasMarkedText)
             }
 
-            if session.canReplaceSourceSearchMatch {
+            if session.showsSourceReplacementControls {
                 Toggle(isOn: $showsReplacement) {
                     Text(language.title("置換", "Replace", "おきかえ"))
                         .font(.system(size: 12))
@@ -227,7 +233,7 @@ struct SourceSearchView: View {
                     requestReplacement(reportID: report.id, matchID: match.location)
                 }
                 .controlSize(.small)
-                .disabled(!SourceSearch.canUseReplacement(replacement) || session.sourceSearchHasMarkedText)
+                .disabled(!SourceSearch.canUseReplacement(replacement) || !session.canReplaceSourceSearchMatch)
 
                 if let total = report.results.allMatches?.count, total > 1 {
                     Button(replacement.isEmpty
@@ -236,7 +242,7 @@ struct SourceSearchView: View {
                         requestReplacement(reportID: report.id)
                     }
                     .controlSize(.small)
-                    .disabled(!SourceSearch.canUseReplacement(replacement) || session.sourceSearchHasMarkedText)
+                    .disabled(!SourceSearch.canUseReplacement(replacement) || !session.canReplaceSourceSearchMatch)
                 } else if report.results.allMatches == nil {
                     Text(language.title("一括上限\(SourceSearch.replacementLimit)件",
                                         "Max \(SourceSearch.replacementLimit)",

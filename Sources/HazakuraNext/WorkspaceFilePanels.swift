@@ -98,14 +98,16 @@ final class WorkspaceFilePanels {
     func presentCopySave(_ id: UUID) async {
         defer { session.cancelSaveCopy(id) }
         guard session.prepareSaveCopyDestination(id), let request = session.saveCopyRequest else { return }
-        await withSelectedDestination(for: .copy(request)) { destination in
+        let warnAboutSize = request.isEditRescue ? false : await request.mayExceedOpenLimit
+        guard session.prepareSaveCopyDestination(id) else { return }
+        await withSelectedDestination(for: .copy(request, warnAboutSize: warnAboutSize)) { destination in
             await session.writeRequestedCopy(id, to: destination.url)
         }
     }
 
     func presentExport(_ id: UUID) async {
         defer { session.cancelExport(id) }
-        guard let request = session.exportDestinationRequest(id) else { return }
+        guard let request = await session.prepareExportDestination(id) else { return }
         let purpose: SavePurpose
         if request.bookCount == nil {
             purpose = .export(request.format, request)
@@ -151,7 +153,7 @@ final class WorkspaceFilePanels {
 
     private enum SavePurpose {
         case firstSave(WorkspaceSession.FirstSaveRequest)
-        case copy(WorkspaceSession.SaveCopyRequest)
+        case copy(WorkspaceSession.SaveCopyRequest, warnAboutSize: Bool)
         case export(WorkspaceSession.ExportFormat, WorkspaceSession.ExportRequest)
         case bookEPUB(WorkspaceSession.ExportRequest)
         case bookPDF(WorkspaceSession.ExportRequest)
@@ -820,13 +822,13 @@ final class WorkspaceFilePanels {
             panel.prompt = language.title("保存", "Save", "ほぞん")
             panel.allowedContentTypes = []
             panel.isExtensionHidden = false
-        case let .copy(request) where request.isEditRescue:
+        case let .copy(request, _) where request.isEditRescue:
             panel.title = "本文の救出コピーを保存"
             panel.message = "保持中の本文をBOM付きUTF-8で保存します。既存ファイルは置き換えません。保存してもタブは閉じません。"
             panel.prompt = "救出コピーを保存"
             panel.nameFieldStringValue = "原稿-救出.md"
             panel.allowedContentTypes = [.plainText] + [UTType(filenameExtension: "md")].compactMap { $0 }
-        case let .copy(request):
+        case let .copy(request, warnAboutSize):
             let language = request.language
             let encodingName = request.encoding.displayName(in: language)
             panel.title = language.title("原稿のコピーを保存", "Save a Copy", "げんこうのこぴーをほぞん")
@@ -836,6 +838,12 @@ final class WorkspaceFilePanels {
                 "\(encodingName)でほぞんします。あたらしいふぁいるめいをえらんでください。いまあるふぁいるはおきかえません。"
             )
             panel.prompt = language.title("コピーを保存", "Save Copy", "こぴーをほぞん")
+            if warnAboutSize {
+                panel.message += language.title(
+                    " 10 MiBを超えるコピーは、このアプリで開く前に分割が必要です。",
+                    " Copies over 10 MiB must be split before reopening them in this app.",
+                    " 10 MiBをこえるこぴーは、このあぷりでひらくまえにわけてください。")
+            }
             panel.nameFieldStringValue = "原稿-コピー.md"
             panel.allowedContentTypes = []
             panel.isExtensionHidden = false
@@ -890,6 +898,13 @@ final class WorkspaceFilePanels {
             panel.nameFieldStringValue = isBook ? "選んだ原稿.epub" : "原稿.epub"
             panel.allowedContentTypes = [epub]
         }
+        switch purpose {
+        case let .export(_, request), let .bookPDF(request), let .bookEPUB(request):
+            if let notice = request.htmlContentNotice {
+                panel.message = [panel.message, notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+            }
+        case .firstSave, .copy: break
+        }
         panel.canCreateDirectories = false
         savePanel = panel
         let answer = await panel.beginSheetModal(for: window)
@@ -907,7 +922,7 @@ final class WorkspaceFilePanels {
             language = request.language
             isCurrent = { [session] in session.firstSaveRequest?.id == request.id }
             canChooseParent = { [session] in session.prepareFirstSaveDestination(request.id) != nil }
-        case .copy(let request):
+        case .copy(let request, _):
             language = request.language
             isCurrent = { [session] in session.saveCopyRequest?.id == request.id }
             canChooseParent = { [session] in session.prepareSaveCopyDestination(request.id) }

@@ -1049,3 +1049,119 @@ struct WorkspaceFirstSaveTests {
         }
     }
 }
+
+extension WorkspaceFirstSaveTests {
+    @Test(arguments: [10, 16])
+    func oversizedDraftAlwaysHasAnIndependentVerifiedCopy(_ mebibytes: Int) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = fixture.session
+        let tab = try #require(session.tabs.selectedID)
+        let line = String(repeating: "x", count: 1023) + "\n"
+        // Include a revision committed before the new native admission guard.
+        let source = String(repeating: line, count: mebibytes * 1024) + "か\u{3099}\r\n"
+        session.applyCommittedSource(source, to: tab)
+        let save = try #require(session.requestFirstSave())
+        await session.writeRequestedFirstSave(save, to: fixture.access)
+        let target = try #require(session.recoveryCopyTarget)
+        session.requestRecoveryCopy(target)
+        let request = try #require(session.saveCopyRequest)
+        #expect(await request.mayExceedOpenLimit)
+        await session.writeRequestedCopy(request.id, to: fixture.original)
+        await fixture.queue.waitForCurrentWorker()
+        let matches = try Data(contentsOf: fixture.original) == Data(source.utf8)
+        #expect(matches)
+        #expect(session.selectedCopySaveStatus == .currentRevision)
+        #expect(session.tabs.selectedTab?.isDirty == true)
+        #expect(session.fileNotice?.contains("10 MiB") == true)
+        #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
+    }
+
+    @Test func unreadableRecoveryNeedsEveryCurrentCopyAndExplicitDiscard() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = fixture.session
+        try await fixture.store.checkpoint(RecoveryDraft(id: UUID(), revision: 1, source: "旧版"))
+        let manifest = fixture.directory.appending(path: "recovery/drafts.manifest")
+        let damaged = Data("broken".utf8)
+        try damaged.write(to: manifest)
+        @MainActor func tryExit() async throws -> Bool {
+            let confirmed = try #require(session.reserveExitDiscard())
+            var result = false
+            await session.finishExitDiscard(confirmed) { result = $0 }
+            return result
+        }
+        @MainActor func copy(_ name: String) async throws {
+            session.requestSaveCopy()
+            let request = try #require(session.saveCopyRequest)
+            await session.writeRequestedCopy(request.id, to: fixture.directory.appending(path: name))
+        }
+        let first = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("コピー前", to: first)
+        #expect(try await !tryExit())
+        #expect(session.exitNotice?.contains("コピー") == true)
+        try await copy("earlier.md")
+        session.applyCommittedSource("一つ目", to: first)
+        #expect(try await !tryExit())
+        try await copy("first.md")
+        session.newTab()
+        let second = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("二つ目", to: second)
+        #expect(try await !tryExit())
+        try await copy("second.md")
+        #expect(session.tabs.recoveryDrafts.count == 2)
+        session.prepareTabClose()
+        let cancel = try #require(session.pendingDiscard?.id)
+        #expect(session.resolveTabDiscard(cancel, discard: false) == nil)
+        #expect(session.tabs.recoveryDrafts.count == 2)
+        session.prepareTabClose()
+        let close = try #require(session.pendingDiscard?.id)
+        let task = try #require(session.resolveTabDiscard(close, discard: true))
+        await task.value
+        #expect(session.tabs.selectedID == first)
+        #expect(try await tryExit())
+        await fixture.queue.waitForCurrentWorker()
+        #expect(fixture.queue.failure == nil)
+        #expect(try Data(contentsOf: manifest) == damaged)
+        #expect(try Data(contentsOf: fixture.directory.appending(path: "first.md")) == Data("一つ目".utf8))
+        #expect(try Data(contentsOf: fixture.directory.appending(path: "second.md")) == Data("二つ目".utf8))
+    }
+}
+
+extension WorkspaceFirstSaveTests {
+    @Test func copiedTabAloneCanCloseWithoutDroppingTheOtherUncopiedDraftOrDamagedStore() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = fixture.session
+        try await fixture.store.checkpoint(RecoveryDraft(id: UUID(), revision: 1, source: "以前の版"))
+        let manifest = fixture.directory.appending(path: "recovery/drafts.manifest")
+        let damaged = Data("broken".utf8)
+        try damaged.write(to: manifest)
+        let first = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("残す原稿", to: first)
+        let draft = try #require(session.tabs.recoveryDraft(for: first))
+        session.newTab()
+        let second = try #require(session.tabs.selectedID)
+        session.applyCommittedSource("閉じる原稿", to: second)
+        @MainActor func discardSelected() async throws {
+            session.prepareTabClose()
+            let confirmation = try #require(session.pendingDiscard)
+            let task = try #require(session.resolveTabDiscard(confirmation.id, discard: true))
+            await task.value
+        }
+        try await discardSelected()
+        #expect(session.tabs.selectedID == second)
+        session.requestSaveCopy()
+        await session.writeRequestedCopy(try #require(session.saveCopyRequest).id, to: fixture.file)
+        try await discardSelected()
+        #expect(session.tabs.tabs.map(\.id) == [first])
+        try await discardSelected()
+        #expect(session.tabs.selectedID == first)
+        #expect(session.tabs.recoveryDrafts == [draft])
+        #expect(session.exitNotice?.contains("コピー") == true)
+        await fixture.queue.waitForCurrentWorker()
+        #expect(!fixture.queue.hasCheckpointed(draft))
+        #expect(try Data(contentsOf: fixture.file) == Data("閉じる原稿".utf8))
+        #expect(try Data(contentsOf: manifest) == damaged)
+    }
+}

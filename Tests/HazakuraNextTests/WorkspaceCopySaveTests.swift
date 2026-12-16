@@ -9,6 +9,38 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct WorkspaceCopySaveTests {
+    @Test(arguments: [SelectedTextFile.LegacyJapaneseEncoding.shiftJIS, .eucJP])
+    func copyWarningUsesTheSelectedEncodingAtTheExactOpenLimit(_ encoding: SelectedTextFile.LegacyJapaneseEncoding) async throws {
+        // 2 bytes per character in both supported codecs, 3 in UTF-8.
+        let line = String(repeating: "日", count: 511) + "\r\n"
+        let exact = String(repeating: line, count: SelectedTextFile.byteLimit / 1_024)
+        for extra in ["", "A"] {
+            let session = WorkspaceSession(source: exact + extra)
+            session.requestSaveCopy(encoding: .legacyJapanese(encoding))
+            let request = try #require(session.saveCopyRequest)
+            let warns = await request.mayExceedOpenLimit
+            #expect(warns == !extra.isEmpty)
+            session.cancelSaveCopy(request.id)
+        }
+    }
+
+    @Test(arguments: [SelectedTextFile.Encoding.utf8, .utf8BOM, .utf16LE, .utf16BE])
+    func unicodeCopyWarningIncludesTheByteOrderMark(_ encoding: SelectedTextFile.Encoding) async {
+        let limit = SelectedTextFile.byteLimit
+        let units: Int
+        switch encoding {
+        case .utf8: units = limit
+        case .utf8BOM: units = limit - 3
+        case .utf16LE, .utf16BE: units = (limit - 2) / 2
+        case .legacyJapanese: Issue.record("Expected Unicode"); return
+        }
+        let exact = String(repeating: "a", count: units)
+        let atLimit = await encoding.exceedsOpenLimit(for: exact)
+        let overLimit = await encoding.exceedsOpenLimit(for: exact + "a")
+        #expect(!atLimit)
+        #expect(overLimit)
+    }
+
     @Test func accessibleSaveParentNeedsNoAdditionalSelection() async throws {
         let folder = try makeCopyFixtureFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

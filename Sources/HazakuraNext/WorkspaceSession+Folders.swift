@@ -767,13 +767,17 @@ extension WorkspaceSession {
             if case .success(let destination)? = originalDestination {
                 let url = destination.url
                 // The row is a hint until the parent and selected file have been checked.
-                if let existing = editableTab(forSidebarEntry: opening.entry) {
+                switch openTab(matching: file, at: url) {
+                case .otherName:
+                    fileNotice = Self.otherOpenNameNotice(opening.language)
+                    return
+                case .exact(let existing):
                     guard activateTab(existing.id) else { return }
-                    if let held = selectedOriginalAccess[existing.id], SourceEquality.matches(held.url.path, url.path),
-                       let change = reopenedDiskChange(for: existing, disk: file, language: opening.language) {
+                    if let change = reopenedDiskChange(for: existing, disk: file, language: opening.language) {
                         currentFileNotice = .reopenedDiskChange(change)
                     }
                     return
+                case .none: break
                 }
                 if selectedOriginalAccess.values.contains(where: { SourceEquality.matches($0.url.path, url.path) }) {
                     fileNotice = opening.language.title("同じ場所の原稿が開いています。原本の版を比較してください。",
@@ -947,14 +951,23 @@ extension WorkspaceSession {
             }
             // A reauthorization can resume the old tabs only for the same root identity.
             let fingerprint = snapshot.workspaceRootFingerprint
-            var completeTabResume = true
+            var historyTarget = newRootAccess.map {
+                WorkspaceTabHistoryTarget(components: $0.url.pathComponents, fingerprint: fingerprint)
+            }
             if supportsEditableOriginals, let store = recentWorkspaceStore, let access = newRootAccess,
                let saved = store.loadTabs(rootFingerprint: fingerprint), !saved.tabs.isEmpty {
                 if case .sidebarRecent = request.presentation, let owner = window {
-                    completeTabResume = try await resumeWorkspaceTabs(saved, root: access, catalog: snapshot,
-                                                                      requestID: id, owner: owner, language: request.language)
+                    let retry = try await resumeWorkspaceTabs(saved, root: access, catalog: snapshot,
+                                                              requestID: id, owner: owner, language: request.language)
+                    historyTarget?.retry = retry
+                    historyTarget?.skippedAll = retry.count == saved.tabs.count
+                } else if let previous = workspaceTabHistoryTarget, previous.fingerprint == fingerprint {
+                    historyTarget?.retry = previous.retry
+                    historyTarget?.skippedAll = previous.skippedAll
                 } else {
-                    completeTabResume = workspaceTabHistoryTarget?.fingerprint == fingerprint
+                    // A root selection alone does not authorize replacing an
+                    // unattempted list of manuscripts from the last session.
+                    historyTarget = nil
                 }
             }
             guard !Task.isCancelled, folderInputIsCommitted, folderCatalogPresentation(for: id) != nil else { return }
@@ -978,9 +991,7 @@ extension WorkspaceSession {
                     hiddenSidePanes.remove(.documents)
                 }
                 sidebar.rootAccess = newRootAccess
-                workspaceTabHistoryTarget = completeTabResume ? newRootAccess.map {
-                    ($0.url.pathComponents, snapshot.workspaceRootFingerprint)
-                } : nil
+                workspaceTabHistoryTarget = historyTarget
                 sidebar.trail = [report]
                 sidebar.folderURLs = newRootAccess.map { [$0.url] } ?? []
             case .sidebarRootRefresh: sidebar.trail = [report]

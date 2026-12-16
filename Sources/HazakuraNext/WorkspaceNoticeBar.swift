@@ -22,6 +22,7 @@ struct WorkspaceNoticeBar: View {
             || session.hasUnconfirmedReviewedEdit
             || session.recoveryUnavailable
             || session.recovery?.failure != nil
+            || session.selectedAutomaticBackupNotice != nil
         if !message.isEmpty || hasDetails {
             VStack(alignment: .leading, spacing: 5) {
                 if !message.isEmpty {
@@ -98,6 +99,9 @@ struct WorkspaceNoticeBar: View {
                 }
                 if session.hasUnconfirmedReviewedEdit {
                     editRescueActions
+                }
+                if let backup = session.selectedAutomaticBackupNotice {
+                    noticeRow(backup, symbol: "clock.badge.exclamationmark", tint: theme.warning)
                 }
                 if session.recoveryUnavailable {
                     noticeRow("復旧用の保存先を利用できません。この起動中の原稿は退避されません。",

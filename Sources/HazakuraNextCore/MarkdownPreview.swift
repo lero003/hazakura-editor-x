@@ -67,6 +67,10 @@ package enum MarkdownPreview {
         package fileprivate(set) var paneHTML: HTMLPreviewFragment?
         package fileprivate(set) var isHiddenInWorkspacePane = false
         package let table: Table?
+
+        static func staticText(_ kind: Kind, runs: [Run]) -> Block {
+            Block(kind: kind, containers: [], runs: runs, table: nil)
+        }
     }
 
     package struct Table: Sendable, Equatable {
@@ -98,6 +102,10 @@ package enum MarkdownPreview {
         fileprivate(set) var siblingFigure: SiblingFigure? = nil
         /// Inert name only, available to opted-in projections for a later explicit file selection.
         package var siblingImage: LocalMarkdownImageReference.Leaf? { siblingFigure?.leaf }
+
+        static func staticText(_ text: String, emphasis: Bool, strong: Bool, code: Bool, strikethrough: Bool) -> Run {
+            Run(text: text, emphasis: emphasis, strong: strong, code: code, strikethrough: strikethrough)
+        }
     }
 
     /// Inert metadata for one standalone image, independent of the display fallback.
@@ -110,6 +118,9 @@ package enum MarkdownPreview {
     package static let htmlDocumentInputByteLimit = 2 * 1_024 * 1_024
     private static let readerByteLimit = 256 * 1_024
     package static let exportInputByteLimit = 1_024 * 1_024
+    package static func isHTMLDocument(named name: String) -> Bool {
+        ["html", "htm"].contains((name as NSString).pathExtension.lowercased())
+    }
     private static let readerProjection = ReaderProjection()
 
     // Foundation's parser cannot be interrupted mid-call. Keep explicit Reader
@@ -127,7 +138,8 @@ package enum MarkdownPreview {
         }
     }
     private static let blockLimit = 2_000
-    private static let runsPerBlockLimit = 512
+    private static let exportBlockLimit = 12_000
+    static let runsPerBlockLimit = 512
     package static let tableColumnLimit = 32
     private static let tableRowLimit = 1_001 // Header + 1,000 body rows.
     private static let intentDepthLimit = 32
@@ -279,6 +291,28 @@ package enum MarkdownPreview {
                                  includesQuoteMarkers: false, includesSiblingImages: includesSiblingImages, forExport: true)
     }
 
+    enum HTMLTextPurpose { case standard, reader, export }
+
+    /// HTML manuscripts have an explicit format. Never reinterpret their body
+    /// as Markdown or pass author markup to a renderer.
+    @concurrent
+    static func renderHTMLText(_ source: String, for purpose: HTMLTextPurpose) async throws -> Result {
+        try Task.checkCancellation()
+        let byteLimit = switch purpose {
+        case .standard: standardInputByteLimit
+        case .reader: readerByteLimit
+        case .export: exportInputByteLimit
+        }
+        guard source.utf8.prefix(byteLimit + 1).count <= byteLimit else { return .unavailable(.inputTooLarge) }
+        guard let parser = HTMLPreviewFragment.Parser(byteLimit: byteLimit),
+              parser.append(source) else { return .unavailable(.parseFailed) }
+        var projection = HTMLDocumentProjection(blockLimit: purpose == .export ? exportBlockLimit : blockLimit,
+                                                nodeLimit: purpose == .export ? HTMLPreviewFragment.htmlDocumentNodeLimit : projectionWorkLimit)
+        let result: Result? = parser.withBody { projection.render($0) }
+        try Task.checkCancellation()
+        return result ?? .unavailable(.parseFailed)
+    }
+
     private static func projectBounded(
         _ source: String, byteLimit: Int, includesReadingAnchors: Bool, includesQuoteMarkers: Bool,
         includesSiblingImages: Bool = false, paneHTML: Bool = false, forExport: Bool = false,
@@ -324,7 +358,7 @@ package enum MarkdownPreview {
         var currentKey: BlockKey?
         var currentTable: TableProjection?
         var seenListItems: Set<Int> = []
-        let maximumBlocks = forExport ? 12_000 : blockLimit
+        let maximumBlocks = forExport ? Self.exportBlockLimit : blockLimit
         var budget = ProjectionBudget(remaining: forExport ? 65_536 : projectionWorkLimit)
         var sourceLines: SourceLines?
         var headingSpans: [HeadingSpan?] = []

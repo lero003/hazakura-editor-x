@@ -50,4 +50,138 @@ struct ManuscriptInlineCode {
     func masked(_ line: String) -> String {
         transform(line, prose: { $0 }, code: { String(repeating: " ", count: $0.utf16.count) })
     }
+
+    private static func isEscaped(in text: NSString, at position: Int) -> Bool {
+        var i = position
+        while i > 0 && text.character(at: i - 1) == 92 { i -= 1 }
+        return !(position - i).isMultiple(of: 2)
+    }
+
+    private static func labelEnd(in text: NSString, at start: Int) -> Int? {
+        var i = start + 1
+        while i < text.length {
+            switch text.character(at: i) {
+            case 91: return nil // No nested unescaped brackets in an identifier.
+            case 93: return i > start + 1 ? i + 1 : nil
+            case 92: i += 2
+            default: i += 1
+            }
+        }
+        return nil
+    }
+
+    private static func label(in text: NSString, from start: Int, to end: Int) -> String {
+        text.substring(with: NSRange(location: start + 1, length: end - start - 2))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
+    }
+
+    static func referenceDefinition(in line: String) -> String? {
+        guard line.utf8.contains(58), line.drop(while: { $0.isWhitespace || $0 == ">" }).first == "[" else { return nil }
+        let text = line as NSString
+        let start = text.range(of: "[").location
+        guard let end = labelEnd(in: text, at: start), end < text.length, text.character(at: end) == 58 else { return nil }
+        let key = label(in: text, from: start, to: end)
+        return key.isEmpty ? nil : key
+    }
+
+    private static func isIdentifier(in text: NSString, from start: Int, to end: Int, references: Set<String>) -> Bool {
+        if start > 0, text.character(at: start - 1) == 93, !isEscaped(in: text, at: start - 1) { return true } // [text][id]
+        if end < text.length {
+            switch text.character(at: end) {
+            case 40: return false // [text](url)
+            case 91: return end + 1 < text.length && text.character(at: end + 1) == 93 // [id][]
+            default: break
+            }
+        }
+        return !references.isEmpty && references.contains(label(in: text, from: start, to: end))
+    }
+
+    /// Formatting may change a link's visible label, never its identifier, destination or title.
+    /// Advance past each protected interval once, including unfinished destinations.
+    static func transformProse(_ line: String, references: Set<String>, _ edit: (String) -> String) -> String {
+        let code = ManuscriptInlineCode(line)
+        let checkLabels = line.contains("][") || (!references.isEmpty && line.utf8.contains(91))
+        guard checkLabels || line.contains("](") || line.contains("<") else {
+            return code.transform(line, prose: edit)
+        }
+        let text = line as NSString
+        let lastAngle = text.range(of: ">", options: .backwards).location
+        var result = ""
+        var start = 0, i = 0, span = 0
+        while i < text.length {
+            while span < code.ranges.count && code.ranges[span].upperBound <= i { span += 1 }
+            let c = text.character(at: i)
+            let end: Int
+            if span < code.ranges.count, code.ranges[span].location <= i {
+                end = code.ranges[span].upperBound
+            } else if c == 93, i + 1 < text.length, text.character(at: i + 1) == 40, !isEscaped(in: text, at: i) { // ](
+                end = destinationEnd(in: text, after: i + 2)
+            } else if checkLabels, c == 91, !isEscaped(in: text, at: i), let close = labelEnd(in: text, at: i),
+                      isIdentifier(in: text, from: i, to: close, references: references) {
+                end = close
+            } else if c == 60, lastAngle != NSNotFound, i < lastAngle, !isEscaped(in: text, at: i),
+                      let close = markupEnd(in: text, after: i + 1) {
+                end = close
+            } else {
+                i += 1
+                continue
+            }
+            if start < i { result += edit(text.substring(with: NSRange(location: start, length: i - start))) }
+            result += text.substring(with: NSRange(location: i, length: end - i))
+            i = end
+            start = i
+        }
+        return result + edit(text.substring(from: start))
+    }
+
+    // Require a tag name or a complete autolink. A comparison like
+    // x<10 or x<yで must not consume prose up to an unrelated '>'.
+    private static func markupEnd(in text: NSString, after start: Int) -> Int? {
+        let range = NSRange(location: start, length: text.length - start)
+        let options: NSString.CompareOptions = [.regularExpression, .anchored]
+        let autolink = #"(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[^\s<>@]+@[a-zA-Z0-9.-]+)>"#
+        let link = text.range(of: autolink, options: options, range: range)
+        if link.location != NSNotFound { return link.upperBound }
+        let tag = #"[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=/?>|[ \t]+(?:/?>|[a-zA-Z_:]))"#
+        guard text.range(of: tag, options: options, range: range).location != NSNotFound else { return nil }
+
+        // An attribute's quoted value may contain '>'.
+        var quote: unichar?
+        var afterEquals = false
+        for i in start..<text.length {
+            let c = text.character(at: i)
+            if let delimiter = quote {
+                if c == delimiter { quote = nil }
+            } else if c == 62 {
+                return i + 1
+            } else if c != 32 && c != 9 {
+                if afterEquals && (c == 34 || c == 39) { quote = c }
+                afterEquals = c == 61
+            }
+        }
+        return text.length
+    }
+
+    private static func destinationEnd(in text: NSString, after start: Int) -> Int {
+        var depth = 1, i = start
+        var closing: unichar?
+        while i < text.length {
+            let c = text.character(at: i)
+            i += 1
+            if c == 92 { i = min(text.length, i + 1); continue } // escaped punctuation
+            if let delimiter = closing {
+                if delimiter == c { closing = nil }
+            } else if c == 60 {
+                closing = 62
+            } else if (c == 34 || c == 39), i > start + 1, [9, 32].contains(text.character(at: i - 2)) {
+                closing = c
+            } else if c == 40 {
+                depth += 1
+            } else if c == 41 {
+                depth -= 1
+                if depth == 0 { break }
+            }
+        }
+        return i
+    }
 }

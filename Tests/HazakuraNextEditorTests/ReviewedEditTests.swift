@@ -328,10 +328,12 @@ struct ReviewedEditTests {
         #expect(TextKitEditor.captureReviewedEdit(in: window, documentID: documentID) == "原稿")
     }
 
-    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines])
+    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded])
     func oversizedReviewedResultLeavesNativeSourceAndHistoryUnchanged(_ expected: EditorSourceAdmission.Rejection) throws {
         let replacement = switch expected {
         case .paragraphTooLong: String(repeating: "a", count: EditorSourceAdmission.maximumParagraphBytes)
+        case .recoveryCapacityExceeded:
+            String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
         case .tooManyLines: String(repeating: "\n", count: EditorSourceAdmission.maximumLineCount)
         }
         let documentID = UUID()

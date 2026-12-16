@@ -6,11 +6,13 @@ package enum MarkdownBookPreview {
         package let id: UUID
         package let title: String
         package let text: String
+        package let isHTMLDocument: Bool
 
-        package init(id: UUID, title: String, text: String) {
+        package init(id: UUID, title: String, text: String, isHTMLDocument: Bool = false) {
             self.id = id
             self.title = title
             self.text = text
+            self.isHTMLDocument = isHTMLDocument
         }
     }
 
@@ -51,7 +53,11 @@ package enum MarkdownBookPreview {
         for source in sources {
             try Task.checkCancellation()
             // Parsing each chapter separately keeps fences and reference definitions local.
-            let result = try await MarkdownPreview.render(source.text)
+            let result = if source.isHTMLDocument {
+                try await MarkdownPreview.renderHTMLText(source.text, for: .standard)
+            } else {
+                try await MarkdownPreview.render(source.text)
+            }
             try Task.checkCancellation()
             switch result {
             case .rendered(let blocks):

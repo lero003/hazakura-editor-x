@@ -10,7 +10,8 @@ package enum EPUBStoredArchive {
     }
 
     // Up to 128 chapters, container.xml, the OPF, the nav, and an optional cover page and image.
-    private static let entryLimit = 128 + 3 + 2
+    package static let chapterLimit = 128
+    private static let entryLimit = chapterLimit + 3 + 2
     package static let bodyFigurePath = "EPUB/" + MarkdownHTMLExport.EPUBBodyFigure.href
     private static let pathByteLimit = 255
     private static let localHeaderSize = 30
@@ -30,12 +31,15 @@ package enum EPUBStoredArchive {
     }
 
     /// Inserts the required `mimetype` first. Callers supply the remaining generated paths in order.
-    package static func build(entries: [(path: String, data: Data)]) throws -> Data {
+    package static func build(entries: [(path: String, data: Data)],
+                              assets: [MarkdownHTMLExport.RasterAsset] = []) throws -> Data {
         try Task.checkCancellation()
-        // Only the fixed body figure asset may use the extra slot. It still counts
-        // toward the same byte, path, and uniqueness checks as every other entry.
-        guard entries.count <= entryLimit
-                || (entries.count == entryLimit + 1 && entries.contains { $0.path == bodyFigurePath }) else {
+        // Only generated, validated images have a separate allowance. Arbitrary
+        // paths cannot borrow it. All images still count toward the ZIP byte limit.
+        guard entries.count <= entryLimit + 1 else { throw ArchiveError.tooManyEntries }
+        let fixedFigureCount = entries.contains { $0.path == bodyFigurePath } ? 1 : 0
+        guard entries.count <= entryLimit + fixedFigureCount,
+              assets.count <= MarkdownHTMLExport.capturedImageLimit - fixedFigureCount else {
             throw ArchiveError.tooManyEntries
         }
 
@@ -43,7 +47,7 @@ package enum EPUBStoredArchive {
         var validated = [mimetype]
         var paths: Set<String> = ["mimetype"]
         var totalBytes = endRecordSize + mimetype.headerBytes + mimetypeData.count
-        for (path, data) in entries {
+        for (path, data) in entries + assets.map({ (path: "EPUB/" + $0.href, data: $0.png) }) {
             try Task.checkCancellation()
             let entry = Entry(name: try safeNameBytes(for: path), data: data)
             guard paths.insert(path.lowercased()).inserted else { throw ArchiveError.duplicatePath }

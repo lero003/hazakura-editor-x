@@ -581,3 +581,35 @@ struct SelectedTextCopyWriterTests {
         try await test(folder)
     }
 }
+
+extension SelectedTextCopyWriterTests {
+    @Test func copyReceiptRequiresTheSameNameAndBytesAfterPublication() async throws {
+        try await withFixture { folder in
+            let copy = folder.appending(path: "copy.md")
+            let receipt = try await SelectedTextCopyWriter.writeVerifiedCopy(source: "ab", encoding: .utf8, to: copy) {
+                try Data("cd".utf8).write(to: copy, options: .atomic)
+            }
+            #expect(receipt == .unverifiedAfterPublication)
+            await #expect(throws: WriteError.alreadyExists) {
+                try await SelectedTextCopyWriter.writeVerifiedCopy(source: "ab", encoding: .utf8, to: copy)
+            }
+            #expect(try Data(contentsOf: copy) == Data("cd".utf8))
+        }
+    }
+
+    @Test func fullUTF16RecoverySnapshotCanOnlyBeWrittenAsANewCopy() async throws {
+        try await withFixture { folder in
+            let copy = folder.appending(path: "large.txt")
+            let source = String(repeating: "a", count: EditorSourceAdmission.maximumEditBytes)
+            await #expect(throws: WriteError.tooLarge) {
+                try await SelectedTextCopyWriter.write(source: source, encoding: .utf16LE, to: copy)
+            }
+            let receipt = try await SelectedTextCopyWriter.writeVerifiedCopy(source: source, encoding: .utf16LE, to: copy)
+            #expect(receipt == .verified(bytes: SelectedTextCopyWriter.copyByteLimit))
+            let actual = try Data(contentsOf: copy)
+            let body = try #require(source.data(using: .utf16LittleEndian))
+            let matches = actual == Data([0xFF, 0xFE]) + body
+            #expect(matches)
+        }
+    }
+}

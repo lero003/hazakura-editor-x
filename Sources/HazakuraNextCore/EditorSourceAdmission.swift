@@ -4,16 +4,27 @@ package enum EditorSourceAdmission {
     package enum Rejection: Equatable, Sendable {
         case paragraphTooLong
         case tooManyLines
+        case recoveryCapacityExceeded
     }
 
     package static let maximumParagraphBytes = 1_024 * 1_024
     package static let maximumLineCount = 250_000
+    package static let maximumEditBytes = RecoveryDraft.sourceByteLimit
+
+    /// Reading a legacy file can expand it beyond the recovery budget. Keep it
+    /// accessible for copying and allow edits that shrink it back into range.
+    package static func permitsEdit(from originalBytes: Int, to resultBytes: Int) -> Bool {
+        resultBytes <= maximumEditBytes || resultBytes < originalBytes
+    }
 
     /// Count Foundation's line boundaries, including a final empty line. Only
     /// paragraph breaks reset the UTF-8 budget: a soft break still leaves one
     /// large paragraph for TextKit to lay out. Do not split or copy the text.
-    package static func rejection(for source: String) -> Rejection? {
-        inspect(source).rejection
+    package static func rejection(for source: String, editing originalBytes: Int? = nil) -> Rejection? {
+        if let originalBytes, !permitsEdit(from: originalBytes, to: source.utf8.count) {
+            return .recoveryCapacityExceeded
+        }
+        return inspect(source).rejection
     }
 
     package static func admittedLineCount(in source: String) -> Int? {
@@ -32,7 +43,12 @@ package enum EditorSourceAdmission {
 
     /// Keep one scan state across slices, including CRLF across part boundaries.
     /// Iterating the concrete scalar slices avoids a joined iterator on every scalar.
-    package static func rejection(inParts parts: [String.UnicodeScalarView.SubSequence]) -> Rejection? {
+    package static func rejection(inParts parts: [String.UnicodeScalarView.SubSequence],
+                                  editing originalBytes: Int? = nil) -> Rejection? {
+        if let originalBytes {
+            let bytes = parts.reduce(0) { $0 + Substring($1).utf8.count }
+            guard permitsEdit(from: originalBytes, to: bytes) else { return .recoveryCapacityExceeded }
+        }
         var scan = Scan()
         for part in parts {
             let limit: Rejection?

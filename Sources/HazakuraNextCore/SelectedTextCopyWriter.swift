@@ -83,6 +83,41 @@ public enum SelectedTextCopyWriter {
         try writeNewFile(bytes, to: destination)
     }
 
+    package enum CopyPublication: Equatable, Sendable {
+        case verified(bytes: Int)
+        case unverifiedAfterPublication
+    }
+
+    /// A live draft can be larger than a file we will open. Allow even a full
+    /// recovery snapshot encoded as UTF-16 plus BOM, only for a new copy.
+    package static let copyByteLimit = 2 * RecoveryDraft.sourceByteLimit + 2
+
+    @concurrent
+    package static func writeVerifiedCopy(
+        source: String, encoding: SelectedTextFile.Encoding, to url: URL,
+        afterPublication: @Sendable () throws -> Void = {}
+    ) async throws -> CopyPublication {
+        try Task.checkCancellation()
+        let destination = try Destination(url)
+        let bytes = try encode(source, encoding: encoding, byteLimit: copyByteLimit)
+        return try publishNewFile(bytes, to: destination, stageAccess: O_RDWR) { publication in
+            do {
+                try sync(publication.parent)
+                try afterPublication()
+                let current = try prepareReadback(publication, byteCount: bytes.count)
+                let (published, version) = try SelectedFileBytes.readPinned(
+                    publication.stage, before: current, byteLimit: bytes.count
+                )
+                guard published == bytes else { return .unverifiedAfterPublication }
+                try validatePublishedName(publication, at: destination, version: version, links: current.st_nlink)
+                return .verified(bytes: bytes.count)
+            } catch {
+                // The exclusive rename already succeeded. Do not suggest retrying the same name.
+                return .unverifiedAfterPublication
+            }
+        }
+    }
+
     /// Rescue only: preserve a stored draft's bytes, even when it cannot re-enter the editor.
     /// The caller has matched the snapshot against the recovery store and holds the save selection.
     @concurrent
@@ -200,39 +235,49 @@ public enum SelectedTextCopyWriter {
         return inspect(Publication(stage: stage, parent: parent, stagedInfo: stageInfo, parentInfo: parentInfo))
     }
 
-    private static func verifiedFirstSave(
-        _ publication: Publication, at destination: Destination, bytes: Data, encoding: SelectedTextFile.Encoding,
-        duringVerification: () throws -> Void
-    ) throws -> SelectedTextFile {
+    private static func prepareReadback(_ publication: Publication, byteCount: Int) throws -> stat {
         try Task.checkCancellation()
         let stage = publication.stage
         let staged = publication.stagedInfo
         var current = stat()
         // Once published a sync service can add a hard link, changing ctime.
         // Pin the published version while verifying the selected name and all bytes.
-        guard fstat(stage, &current) == 0, isPrivateFile(current), current.st_size == bytes.count,
+        guard fstat(stage, &current) == 0, isPrivateFile(current), current.st_size == byteCount,
               SelectedTextFile.Version(current).matchesContentVersion(of: .init(staged)),
               lseek(stage, 0, SEEK_SET) == 0 else { throw WriteError.accessDenied }
         try requireNoACL(stage)
+        return current
+    }
+
+    private static func validatePublishedName(_ publication: Publication, at destination: Destination,
+                                              version: SelectedTextFile.Version, links: nlink_t) throws {
+        let parent = try openParent(destination.parentPath)
+        defer { _ = Darwin.close(parent) }
+        let parentInfo = try trustedParentInfo(parent)
+        var named = stat()
+        guard SelectedTextFile.Version(parentInfo).identifiesSameObject(as: .init(publication.parentInfo)),
+              fstatat(parent, destination.leaf, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              isPrivateFile(named), SelectedTextFile.Version(named).matchesContentVersion(of: version) else {
+            throw WriteError.invalidLocation
+        }
+        guard named.st_nlink == links, SelectedTextFile.Version(named) == version else {
+            throw SelectedTextFile.ReadError.changedWhileReading
+        }
+    }
+
+    private static func verifiedFirstSave(
+        _ publication: Publication, at destination: Destination, bytes: Data, encoding: SelectedTextFile.Encoding,
+        duringVerification: () throws -> Void
+    ) throws -> SelectedTextFile {
+        let current = try prepareReadback(publication, byteCount: bytes.count)
         try duringVerification()
 
         let legacy: SelectedTextFile.LegacyJapaneseEncoding?
         if case let .legacyJapanese(codec) = encoding { legacy = codec } else { legacy = nil }
         let selectedParentVersion = SelectedTextFile.Version(publication.parentInfo)
-        let saved = try SelectedTextFile.readPinned(stage, name: destination.leaf, before: current, legacyEncoding: legacy,
+        let saved = try SelectedTextFile.readPinned(publication.stage, name: destination.leaf, before: current, legacyEncoding: legacy,
                                                    selectedParentVersion: selectedParentVersion) { version in
-            let parent = try openParent(destination.parentPath)
-            defer { _ = Darwin.close(parent) }
-            let parentInfo = try trustedParentInfo(parent)
-            var named = stat()
-            guard SelectedTextFile.Version(parentInfo).identifiesSameObject(as: selectedParentVersion),
-                  fstatat(parent, destination.leaf, &named, AT_SYMLINK_NOFOLLOW) == 0,
-                  isPrivateFile(named), SelectedTextFile.Version(named).matchesContentVersion(of: version) else {
-                throw WriteError.invalidLocation
-            }
-            guard named.st_nlink == current.st_nlink, SelectedTextFile.Version(named) == version else {
-                throw SelectedTextFile.ReadError.changedWhileReading
-            }
+            try validatePublishedName(publication, at: destination, version: version, links: current.st_nlink)
         }
         guard saved.originalBytes == bytes, saved.format.encoding == encoding else { throw WriteError.accessDenied }
         return saved

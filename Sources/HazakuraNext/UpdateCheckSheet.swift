@@ -128,6 +128,14 @@ struct UpdateCheckSheet: View {
             }
             .padding(.top, 8)
 
+        case .outcome(.noComparableRelease):
+            Label(language.title(
+                "取得した一覧に比較できるリリースがないため、最新かどうか確認できません。GitHub Releases で公開状況を確認できます。",
+                "No comparable release was found in the results. Check GitHub Releases to see which versions are available.",
+                "くらべられる りりーすが いちらんに ないため、さいしんかどうか わかりません。GitHub Releases で かくにんできます。"),
+                  systemImage: "questionmark.circle")
+                .foregroundStyle(theme.mutedText)
+                .fixedSize(horizontal: false, vertical: true)
         case .outcome(.upToDate(_, let latest)):
             VStack(alignment: .leading, spacing: 8) {
                 Label(
@@ -137,15 +145,13 @@ struct UpdateCheckSheet: View {
                 .font(.body.weight(.medium))
                 .foregroundStyle(theme.accent)
 
-                if let latest {
-                    Text(language.title(
-                        "公開中の最新版：\(latest.tagName)",
-                        "Latest published release: \(latest.tagName)",
-                        "こうかいちゅうのさいしんばん：\(latest.tagName)"
-                    ))
-                    .font(.callout)
-                    .foregroundStyle(theme.mutedText)
-                }
+                Text(language.title(
+                    "公開中の最新版：\(latest.tagName)",
+                    "Latest published release: \(latest.tagName)",
+                    "こうかいちゅうのさいしんばん：\(latest.tagName)"
+                ))
+                .font(.callout)
+                .foregroundStyle(theme.mutedText)
             }
             .padding(.top, 6)
 
@@ -247,6 +253,12 @@ struct UpdateCheckSheet: View {
             state = .outcome(outcome)
         } catch is CancellationError {
             return
+        } catch is ReleaseUpdateCheck.ParseError {
+            guard !Task.isCancelled, case .checking(token) = state else { return }
+            state = .failed(language.title(
+                "バージョン情報を読み取れませんでした。GitHub Releases で公開状況を確認できます。",
+                "Could not read the version information. Check GitHub Releases for available versions.",
+                "ばーじょんの じょうほうを よめませんでした。GitHub Releases で かくにんできます。"))
         } catch {
             guard !Task.isCancelled, case .checking(token) = state else { return }
             state = .failed(language.title(

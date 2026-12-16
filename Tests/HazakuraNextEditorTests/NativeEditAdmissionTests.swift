@@ -207,3 +207,29 @@ struct NativeEditAdmissionTests {
         }
     }
 }
+
+extension NativeEditAdmissionTests {
+    @Test func localAndDisjointEditsCannotCrossRecoveryBudget() throws {
+        let line = String(repeating: "a", count: 1023) + "\n"
+        let budget = EditorSourceAdmission.maximumEditBytes
+        let source = String(repeating: line, count: budget / 1024)
+        let full = source as NSString
+        let start = NSRange(location: 0, length: 0)
+        let end = NSRange(location: full.length, length: 0)
+        for (ranges, replacements) in [([end], ["日"]), ([end], ["\r"]), ([start, end], ["a", "b"])] {
+            guard case .overLimit(.recoveryCapacityExceeded) = NativeEditAdmission.check(
+                full, ranges: ranges, replacements: replacements, sourceIsAdmitted: true,
+                lineCountUpperBound: budget / 1024 + 1, sourceByteUpperBound: budget
+            ) else { Issue.record("Edit would leave the latest draft without recovery"); continue }
+        }
+        guard case .allowed = NativeEditAdmission.check(full, ranges: [.init(location: 0, length: 3)],
+                                                        replacements: ["日"], sourceIsAdmitted: true) else {
+            Issue.record("An exact fit should be accepted")
+            return
+        }
+        let larger = source + "超過"
+        #expect(EditorSourceAdmission.rejection(for: larger) == nil)
+        #expect(EditorSourceAdmission.rejection(for: larger, editing: budget) == .recoveryCapacityExceeded)
+        #expect(EditorSourceAdmission.rejection(for: source + "超", editing: larger.utf8.count) == nil)
+    }
+}

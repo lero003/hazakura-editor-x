@@ -376,6 +376,13 @@ struct SavedVersionHistoryView: View {
                 let versions = entries.map(Version.init)
                 if requestedScope == .exactFile { exactVersions = versions } else { earlierVersions = versions }
             case .record:
+                if let source = session.tabs.selectedTab?.originalSaveBaseline?.source,
+                   source.utf8.count > SavedVersionHistory.maximumSourceBytes {
+                    notice = language.title("この保存版はUTF-8で1 MiBを超えるため、履歴に記録できません。",
+                                            "This saved version exceeds the history limit of 1 MiB in UTF-8.",
+                                            "この ほぞんばんは UTF-8で1 MiBを こえるため、りれきに きろくできません。")
+                    return
+                }
                 let entry = try await session.recordSavedHistory(panel.id)
                 guard canPublish() else { return }
                 guard let entry else { notice = unavailable; return }
@@ -408,8 +415,9 @@ struct SavedVersionHistoryView: View {
             if canPublish() { notice = language.title("処理を中止しました。", "The operation was canceled.", "しょりを とりけしました。") }
         } catch SavedVersionHistory.Failure.capacityExceeded {
             if canPublish() {
-                notice = language.title("履歴の容量上限を超えるため、記録できませんでした。", "The version could not be recorded because a history limit was reached.",
-                                        "りれきの おおきさの じょうげんを こえるため、きろくできませんでした。")
+                notice = language.title("履歴の上限に達しました。設定の「保存」から、手動で記録した履歴を整理できます。",
+                                        "The history limit was reached. Manage manual versions in Settings under Save.",
+                                        "りれきの じょうげんに たっしました。せっていの「ほぞん」から しゅどうの りれきを せいりできます。")
             }
         } catch {
             if canPublish() { notice = unavailable }

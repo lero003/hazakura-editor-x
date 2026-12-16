@@ -3,6 +3,8 @@ import Darwin
 @testable import HazakuraNext
 import Foundation
 import HazakuraNextCore
+import ImageIO
+import PDFKit
 import Testing
 
 @MainActor
@@ -894,5 +896,215 @@ struct ExportSuspension: Sendable {
     func resume() {
         began.continuation.finish()
         unblock.continuation.finish()
+    }
+}
+
+extension WorkspaceHTMLExportTests {
+    @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub])
+    func htmlDocumentExportsTheVisibleBodyWithoutLoadingAuthorMarkup(_ format: WorkspaceSession.ExportFormat) async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: format == .html ? "sample.HTM" : "sample.html")
+        let output = root.appending(path: "output." + format.rawValue)
+        let source = """
+        <!doctype html><html><head><title>private-title</title><style>body{display:none}</style></head>
+        <body><h1>見出し</h1><section>本文検証用</section><p><b>大切</b>な &lt;例&gt; &amp; [text]</p>
+        <img src="https://example.invalid/path" alt="画像の代替文"><script>private-script</script>
+        <a href="file:///private-path" onclick="never-run()">リンク本文</a></body></html>
+        """
+        try Data(source.utf8).write(to: file)
+        let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+        let session = WorkspaceSession(source: "", recovery: queue, isDirectRelease: true)
+        session.requestOpenForEditing()
+        await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(url: file) }
+        try #require(session.selectedDocumentIsHTML)
+        session.requestExport(format)
+        let request = try #require(session.exportRequest)
+        let notice = try #require(request.htmlContentNotice)
+        #expect(notice.contains("代替テキスト"))
+        if format == .epub {
+            try #require(session.confirmEPUBMetadata(request.id, metadata: .standard))
+            session.startPickingExportDestination(request.id)
+        }
+        await session.writeRequestedExport(request.id, to: output)
+        try #require(session.completedExport?.id == request.id)
+        #expect(session.fileNotice?.contains(notice) == true)
+        let bytes = try Data(contentsOf: output)
+        let text: String
+        if format == .pdf {
+            text = try #require(PDFDocument(data: bytes)?.string)
+        } else {
+            // EPUB uses ZIP STORE. Check both the body and the escaped inline runs.
+            text = String(decoding: bytes, as: UTF8.self)
+            #expect(text.contains("<h1>見出し</h1>"))
+            #expect(text.contains("<strong>大切</strong>な &lt;例&gt; &amp; [text]"))
+        }
+        for expected in ["本文検証用", "画像の代替文", "リンク本文"] { #expect(text.contains(expected)) }
+        for omitted in ["HTMLの表示には対応していません", "private-title", "example.invalid", "private-script",
+                        "private-path", "never-run", "display:none"] {
+            #expect(!text.contains(omitted))
+        }
+        #expect(try Data(contentsOf: file) == Data(source.utf8))
+    }
+
+    @Test func htmlDocumentWithNoPrintableBodyCannotBePublishedAsASuccess() async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "sample.html")
+        let output = root.appending(path: "out.html")
+        try Data("<body><script>hidden</script><img src='absent.png'></body>".utf8).write(to: file)
+        let session = WorkspaceSession(source: "")
+        try #require(session.appendReadOnlyTab(try await SelectedTextFile.read(from: file)) != nil)
+        session.requestExport(.html)
+        await session.writeRequestedExport(try #require(session.exportRequest).id, to: output)
+        #expect(session.completedExport == nil)
+        #expect(session.fileNotice?.contains("本文") == true)
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+    }
+}
+
+extension WorkspaceHTMLExportTests {
+    enum EmbeddedImageChange: CaseIterable { case previewed, beforePanel, evicted, revoked, sourceChanged, missing }
+
+    @Test(arguments: EmbeddedImageChange.allCases)
+    func freezesAutomaticArtworkAndNeverSubstitutesAFileThatChanged(_ change: EmbeddedImageChange) async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let domain = "hazakura-next-tests.image-export.\(UUID())"
+        defer { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+        let store = try #require(AppearancePreferenceStore(suiteName: domain))
+        let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+        let session = WorkspaceSession(source: "", recovery: queue, appearanceStore: store, isDirectRelease: true)
+        let (_, owner, _) = try nativeExportFixture(session: session)
+        defer { withExtendedLifetime(owner) {} }
+        let file = root.appending(path: "draft.md")
+        let image = root.appending(path: "asset.png")
+        let destination = root.appending(path: "reading-copy.html")
+        let manuscript = "![挿絵](./asset.png)\n\n本文\n\n![再掲](./asset.png)"
+        try Data(manuscript.utf8).write(to: file)
+        if change != .missing { try EPUBCoverTests.raster(width: 17, height: 18, type: .png).write(to: image) }
+        session.workspaceDocumentsLayoutChanged(width: 900)
+        session.requestFolderCatalog(in: .sidebar)
+        let request = try #require(session.folderCatalogRequest)
+        await session.readFolderCatalog(request, chooseSidebarRoot: { SelectedOpenAccess(droppedURL: root) }) { nil }
+        session.requestOpenForEditing()
+        await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(url: file) }
+        let id = try #require(session.tabs.selectedID)
+        let relative = try #require(URL(string: "./asset.png"))
+        let ref = try #require(ManuscriptImages.Reference(relative, manuscript: session.mediaBase(for: id)))
+        let options = session.imageOptions(for: ref, document: id)
+        try #require(options.allowExternalFiles && session.writingOptions.embedImages)
+        if change == .previewed || change == .evicted {
+            let seen = try await session.manuscriptImages.read(ref, for: id, options: options)
+            try #require(seen?.width == 17)
+        }
+        if change == .evicted {
+            // Replace the cached raster through a separate HTML view. Its
+            // dimensions match the approved one but its pixels differ.
+            try EPUBCoverTests.raster(width: 17, height: 18, type: .png, transparent: true).write(to: image, options: .atomic)
+            _ = try await session.manuscriptImages.read(ref, for: id, options: options, forExportPreview: false)
+        }
+        session.requestExport(.html)
+        let export = try #require(session.exportRequest).id
+        if change == .evicted {
+            #expect(await session.prepareExportDestination(export) == nil)
+            #expect(session.fileNotice?.contains("画像") == true)
+            session.cancelExport(export)
+        } else {
+            if change != .previewed { try #require(await session.prepareExportDestination(export) != nil) }
+            try EPUBCoverTests.raster(width: 31, height: 18, type: .png).write(to: image, options: .atomic)
+            if change == .previewed {
+                // A later render may already have observed the replacement.
+                let updated = try await session.manuscriptImages.read(ref, for: id, options: options)
+                #expect(updated?.width == 31)
+            } else if change == .revoked {
+                let previous = session.manuscriptImages.previewGeneration
+                session.manuscriptImages.reset()
+                #expect(session.manuscriptImages.previewGeneration != previous)
+            } else if change == .sourceChanged {
+                session.applyCommittedSource("入力の続き", to: id)
+            }
+            await session.writeRequestedExport(export, to: destination)
+        }
+        if change == .revoked || change == .evicted || change == .sourceChanged {
+            #expect(session.completedExport == nil)
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+        } else {
+            try #require(session.completedExport?.id == export)
+            let html = try String(contentsOf: destination, encoding: .utf8)
+            let payloads = html.components(separatedBy: "data:image/png;base64,").dropFirst()
+            #expect(payloads.count == (change == .missing ? 0 : 2))
+            if change == .missing { #expect(session.fileNotice?.contains("2件") == true) }
+            for payload in payloads {
+                let data = try #require(Data(base64Encoded: String(payload.prefix(while: { $0 != "\"" }))))
+                let src = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+                let exported = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+                #expect(exported.width == 17)
+            }
+        }
+        #expect(try Data(contentsOf: file) == Data(manuscript.utf8))
+        await queue.waitForCurrentWorker()
+    }
+}
+
+extension WorkspaceHTMLExportTests {
+    @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub], [true, false])
+    func allDocumentRenderersUseTheInjectedOperations(_ format: WorkspaceSession.ExportFormat, _ isHTML: Bool) async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let domain = "hazakura-next-tests.renderers.\(UUID())"
+        defer { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+        let store = try #require(AppearancePreferenceStore(suiteName: domain))
+        let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+        let session = WorkspaceSession(source: "", recovery: queue, appearanceStore: store, isDirectRelease: true)
+        let (_, owner, _) = try nativeExportFixture(session: session)
+        defer { withExtendedLifetime(owner) {} }
+        let file = root.appending(path: isHTML ? "draft.html" : "draft.md")
+        let source = isHTML ? "<p>本文</p>" : "![挿絵](./asset.png)\n\n本文"
+        try Data(source.utf8).write(to: file)
+        if !isHTML {
+            try EPUBCoverTests.raster(width: 17, height: 18, type: .png).write(to: root.appending(path: "asset.png"))
+            session.workspaceDocumentsLayoutChanged(width: 900)
+            session.requestFolderCatalog(in: .sidebar)
+            let folder = try #require(session.folderCatalogRequest)
+            await session.readFolderCatalog(folder, chooseSidebarRoot: { SelectedOpenAccess(droppedURL: root) }) { nil }
+        }
+        session.requestOpenForEditing()
+        await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(url: file) }
+        session.requestExport(format)
+        let request = try #require(session.exportRequest).id
+        let metadata = try MarkdownEPUBExport.Metadata(title: "試験用")
+        if format == .epub {
+            try #require(session.confirmEPUBMetadata(request, metadata: metadata))
+            session.startPickingExportDestination(request)
+        }
+        try #require(await session.prepareExportDestination(request) != nil)
+        let output = root.appending(path: "output." + format.rawValue)
+        @Sendable func payload(_ text: String, _ images: [MarkdownHTMLExport.CapturedImage] = []) -> String {
+            #expect(text == source)
+            #expect(images.map(\.image.width) == (isHTML ? [] : [17]))
+            return "injected-" + format.rawValue
+        }
+        let expected = "injected-" + format.rawValue
+        var operations = WorkspaceSession.ExportOperations()
+        operations.renderHTMLDocumentAsHTML = { payload($0) }
+        operations.renderHTMLWithImages = { payload($0, $1) }
+        operations.renderHTMLDocumentAsPDF = { Data(payload($0).utf8) }
+        operations.renderPDFWithImages = { Data(payload($0, $1).utf8) }
+        operations.renderHTMLDocumentAsEPUB = { text, details, cover in
+            #expect(details == metadata && cover == nil)
+            return Data(payload(text).utf8)
+        }
+        operations.renderEPUBWithImages = { text, details, cover, images in
+            #expect(details == metadata && cover == nil)
+            return Data(payload(text, images).utf8)
+        }
+        operations.writeHTML = { result, path in #expect(result == expected && path == output) }
+        operations.writePDF = { result, path in #expect(result == Data(expected.utf8) && path == output) }
+        operations.writeEPUB = operations.writePDF
+        await session.writeRequestedExport(request, to: output, using: operations)
+        #expect(session.completedExport?.id == request)
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+        await queue.waitForCurrentWorker()
     }
 }

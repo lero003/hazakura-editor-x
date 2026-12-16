@@ -17,6 +17,12 @@ enum MarkdownPDFExport {
         try await render(source: source, didStartCapture: {})
     }
 
+    static func renderHTMLDocument(_ source: String) async throws -> Data {
+        let html = try await MarkdownHTMLExport.renderHTMLDocument(source)
+        try Task.checkCancellation()
+        return try await Capture().run(html: html)
+    }
+
     /// Integration tests can observe navigation and tile requests and control assembly completion.
     static func render(
         source: String,

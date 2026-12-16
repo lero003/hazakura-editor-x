@@ -159,6 +159,8 @@ extension WorkspaceSession {
 
     static func editorAdmissionNotice(_ rejection: EditorSourceAdmission.Rejection, language: WorkspaceMenuLanguage) -> String {
         switch rejection {
+        case .recoveryCapacityExceeded:
+            editorReplacementLimitNotice(rejection, language: language)
         case .paragraphTooLong:
             language.title("UTF-8換算で1 MiBを超える段落があるため、原稿タブに開けません。元の内容は変更していません。",
                            "This cannot open in a document tab because a paragraph exceeds 1 MiB in UTF-8. The source is unchanged.",
@@ -172,6 +174,10 @@ extension WorkspaceSession {
 
     static func editorReplacementLimitNotice(_ rejection: EditorSourceAdmission.Rejection, language: WorkspaceMenuLanguage) -> String {
         switch rejection {
+        case .recoveryCapacityExceeded:
+            language.title("復旧用の退避上限（UTF-8で16 MiB）を超えるため、変更していません。原稿を分けてください。",
+                           "The edit exceeds the 16 MiB UTF-8 recovery limit. Split the draft into smaller files. Nothing changed.",
+                           "ふっきゅうようにのこせるおおきさ（UTF-8で16 MiB）をこえるため、かえていません。げんこうをわけてください。")
         case .paragraphTooLong:
             language.title("変更後の段落がUTF-8換算で1 MiBを超えるため、反映していません。変更を小さくするか、段落を分けてください。",
                            "The edit was not applied because a paragraph would exceed 1 MiB in UTF-8. Try a smaller change or split the paragraph.",

@@ -80,6 +80,32 @@ extension WorkspaceSession {
         }
     }
 
+    enum AutomaticBackupProblem { case tooLarge, failed }
+
+    var selectedAutomaticBackupNotice: String? {
+        guard writingOptions.automaticBackups, let id = tabs.selectedID,
+              let issue = automaticBackupProblems[id] else { return nil }
+        switch issue {
+        case .tooLarge:
+            return savedMenuLanguage.title(
+                "前回はUTF-8で1 MiBを超えていたため、自動バックアップできませんでした。復旧用の退避状況は下部で確認できます。",
+                "The last automatic backup exceeded the 1 MiB UTF-8 limit. Check the separate recovery status below.",
+                "ぜんかいは UTF-8 で1 MiBをこえたため、じどうばっくあっぷできませんでした。ふっきゅうのじょうたいはしたにあります。")
+        case .failed:
+            return savedMenuLanguage.title("この原稿の自動バックアップに失敗しました。原本への保存と復旧用の退避は別に行われます。",
+                                           "Automatic backup failed for this draft. Saving and recovery are separate.",
+                                           "このげんこうのじどうばっくあっぷにしっぱいしました。ほぞんやふっきゅうとはべつです。")
+        }
+    }
+
+    var automaticBackupNotice: String? {
+        guard writingOptions.automaticBackups, !automaticBackupProblems.isEmpty else { return nil }
+        if let selectedAutomaticBackupNotice { return selectedAutomaticBackupNotice }
+        return savedMenuLanguage.title("別のタブで自動バックアップに失敗しています。各タブで詳細を確認できます。",
+                                       "Automatic backup failed in another tab. Check each tab for details.",
+                                       "べつのたぶでじどうばっくあっぷにしっぱいしています。")
+    }
+
     func checkpointAutomaticBackup() async {
         guard writingOptions.automaticBackups, !Task.isCancelled, !isBusy, !tabs.isComposing,
               !hasNativeMarkedText, !hasUnconfirmedReviewedEdit, let store = savedVersionHistoryStore?.automaticArchive,
@@ -87,12 +113,22 @@ extension WorkspaceSession {
               let association = selectedOriginalAccess[tab.id], let version = tab.originalSaveBaseline?.version,
               unverifiedOriginalSaves[tab.id] == nil, backedUpRevisions[tab.id] != tab.document.revision,
               let key = try? SavedVersionHistory.DocumentKey(exactFileURL: association.url, version: version) else { return }
+        if tab.document.source.utf8.count > SavedVersionHistory.maximumSourceBytes {
+            automaticBackupProblems[tab.id] = .tooLarge
+            return
+        }
+        func stillCurrent() -> Bool {
+            selectedOriginalAccess[tab.id] === association &&
+                tabs.recoveryDraft(for: tab.id)?.revision == tab.document.revision &&
+                unverifiedOriginalSaves[tab.id] == nil
+        }
         do {
             _ = try await store.record(tab.document.source, for: key, at: .now)
-            if selectedOriginalAccess[tab.id] === association { backedUpRevisions[tab.id] = tab.document.revision }
-            automaticBackupNotice = nil
+            guard stillCurrent() else { return }
+            backedUpRevisions[tab.id] = tab.document.revision
+            automaticBackupProblems[tab.id] = nil
         } catch is CancellationError { } catch {
-            automaticBackupNotice = "直近の自動バックアップを記録できませんでした。"
+            if stillCurrent() { automaticBackupProblems[tab.id] = .failed }
         }
     }
 

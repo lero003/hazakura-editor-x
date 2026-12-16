@@ -74,6 +74,23 @@ package struct SavedVersionHistory: Sendable {
         let sourceBytes: Int
     }
 
+    /// A snapshot for explicit management of the whole manual archive. It
+    /// conveys no path or file grant and cannot be used to restore a document.
+    package struct ManagedVersion: Identifiable, Equatable, Sendable {
+        fileprivate let key: DocumentKey
+        fileprivate let entry: Entry
+        /// A display number scoped to this list, never stored as a file identifier.
+        package let group: Int
+        package let number: Int
+        package var id: UUID { entry.id }
+        package var recordedAt: Date { entry.recordedAt }
+        package var byteCount: Int { entry.source.utf8.count }
+        package var excerpt: String {
+            String(decoding: entry.source.utf8.prefix(512), as: UTF8.self)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+    }
+
     package static let maximumSourceBytes = 1 * 1_024 * 1_024
     package static let maximumTotalSourceBytes = 8 * 1_024 * 1_024
     package static let maximumEntriesPerDocument = 8
@@ -98,6 +115,29 @@ package struct SavedVersionHistory: Sendable {
     /// Newest captured first, irrespective of wall-clock changes.
     func versions(for key: DocumentKey) -> [Entry] {
         records.reversed().filter { $0.key == key }.map(\.entry)
+    }
+
+    var inventory: [ManagedVersion] {
+        var groups: [DocumentKey: Int] = [:]
+        // Two versions may have the same time, byte count and opening lines.
+        // Distinguish them even with excerpts hidden. The oldest is number 1.
+        var remaining = Dictionary(grouping: records, by: \.key).mapValues(\.count)
+        return records.reversed().map { record in
+            let group = groups[record.key] ?? groups.count + 1
+            groups[record.key] = group
+            let number = remaining[record.key, default: 0]
+            remaining[record.key] = number - 1
+            return ManagedVersion(key: record.key, entry: record.entry, group: group, number: number)
+        }
+    }
+
+    mutating func removeConfirmed(_ version: ManagedVersion) -> Bool {
+        // Even if the UUID survived a carry-forward, require fresh consent
+        // for its new identity. Check the timestamp and exact source as well.
+        guard records.contains(where: {
+            $0.key == version.key && $0.key.location == version.key.location && $0.entry == version.entry
+        }) else { return false }
+        return remove(version.id, for: version.key)
     }
 
     /// Read-only fallback at the exact selection; it never treats other objects as this document's versions.

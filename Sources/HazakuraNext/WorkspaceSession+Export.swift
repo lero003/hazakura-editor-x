@@ -30,13 +30,20 @@ extension WorkspaceSession {
     struct ExportRequest: Identifiable {
         enum Phase { case waitingForBookMetadata, waitingForMetadata, waitingForDestination, picking, rendering, cancelled, writing }
         enum Input {
-            case document(id: UUID, revision: UInt64, source: String)
+            case document(id: UUID, revision: UInt64, source: String, isHTML: Bool)
             case book(BookExportInput)
 
             func includesDocument(_ id: UUID) -> Bool {
                 switch self {
-                case .document(let documentID, _, _): documentID == id
+                case .document(let documentID, _, _, _): documentID == id
                 case .book(let book): book.revisions[id] != nil
+                }
+            }
+
+            var includesHTMLDocument: Bool {
+                switch self {
+                case .document(_, _, _, let isHTML): isHTML
+                case .book(let book): book.sources.contains(where: \.isHTMLDocument)
                 }
             }
         }
@@ -49,6 +56,15 @@ extension WorkspaceSession {
         func failure(_ reason: String) -> String {
             format.failure(reason, language: language)
         }
+
+        /// Explain lossy presentation changes before the user chooses the destination.
+        var htmlContentNotice: String? {
+            guard input.includesHTMLDocument else { return nil }
+            return language.title(
+                "HTML文書は本文と見出しなどの簡易書式で出力します。画像は代替テキストがあればその文を使い、元のレイアウトやリンク先は含めません。",
+                "HTML documents use simplified text formatting and image alt text when available. Original layouts and link destinations are omitted.",
+                "HTMLぶんしょは ほんぶんと みだしなどを かきだします。がぞうは せつめいぶんが あれば つかいます。もとの れいあうとや りんくさきは ふくみません。")
+        }
         var phase: Phase = .picking
         fileprivate struct EPUBDetails {
             let metadata: MarkdownEPUBExport.Metadata
@@ -57,7 +73,7 @@ extension WorkspaceSession {
         fileprivate var epubDetails: EPUBDetails?
         // A consent token, not a file URL, security scope, or a retained raster.
         fileprivate var workspaceFigureTargetID: UUID? = nil
-        fileprivate var includesManuscriptImages = false
+        fileprivate var imagePlan: ExportImagePlan?
 
         var waitsForBookMetadata: Bool { phase == .waitingForBookMetadata }
         var waitsForDestination: Bool { phase == .waitingForDestination }
@@ -69,15 +85,25 @@ extension WorkspaceSession {
     }
 
     struct ExportOperations {
+        typealias Captures = [MarkdownHTMLExport.CapturedImage]
+
         var renderHTML: @Sendable (String) async throws -> String = MarkdownHTMLExport.render
+        var renderHTMLDocumentAsHTML: @Sendable (String) async throws -> String = MarkdownHTMLExport.renderHTMLDocument
+        var renderHTMLWithImages: @Sendable (String, Captures) async throws -> String = MarkdownHTMLExport.render
         var renderHTMLIncludingFigure: @Sendable (String, Int, LocalMarkdownImageReference.Leaf, CGImage) async throws -> String =
             MarkdownHTMLExport.renderIncludingFigure
         var writeHTML: @Sendable (String, URL) async throws -> Void = SelectedTextCopyWriter.writeHTML
         var renderPDF: @MainActor (String) async throws -> Data = MarkdownPDFExport.render
+        var renderHTMLDocumentAsPDF: @MainActor (String) async throws -> Data = MarkdownPDFExport.renderHTMLDocument
+        var renderPDFWithImages: @MainActor (String, Captures) async throws -> Data = MarkdownPDFExport.render
         var renderPDFIncludingFigure: @MainActor (String, Int, LocalMarkdownImageReference.Leaf, CGImage) async throws -> Data =
             MarkdownPDFExport.renderIncludingFigure
         var writePDF: @Sendable (Data, URL) async throws -> Void = SelectedTextCopyWriter.writePDF
         var renderEPUB: @Sendable (String, MarkdownEPUBExport.Metadata, EPUBCover?) async throws -> Data = MarkdownEPUBExport.render
+        var renderHTMLDocumentAsEPUB: @Sendable (String, MarkdownEPUBExport.Metadata, EPUBCover?) async throws -> Data =
+            MarkdownEPUBExport.renderHTMLDocument
+        var renderEPUBWithImages: @Sendable (String, MarkdownEPUBExport.Metadata, EPUBCover?, Captures) async throws -> Data =
+            MarkdownEPUBExport.render
         var renderEPUBIncludingFigure: @Sendable (
             String, MarkdownEPUBExport.Metadata, EPUBCover?, Int, LocalMarkdownImageReference.Leaf, CGImage
         ) async throws -> Data = MarkdownEPUBExport.renderIncludingFigure
@@ -115,7 +141,7 @@ extension WorkspaceSession {
     }
 
     func canExportWorkspaceFigure(for revision: MarkdownPreviewRevision) -> Bool {
-        guard canExport, let window, window.isKeyWindow, window.isVisible else { return false }
+        guard canExport, !selectedDocumentIsHTML, let window, window.isKeyWindow, window.isVisible else { return false }
         return hasWorkspaceFigureForExport(for: revision)
     }
 
@@ -125,7 +151,7 @@ extension WorkspaceSession {
     }
 
     func requestExport(_ format: ExportFormat) {
-        let includesImages = appearanceStore != nil && writingOptions.embedImages
+        let includesImages = !selectedDocumentIsHTML && appearanceStore != nil && writingOptions.embedImages
         let target = includesImages ? displayedWorkspaceImage?.target : nil
         requestExport(format, workspaceFigureTargetID: target.flatMap { matchesWorkspaceImage($0) ? $0.id : nil },
                       includesManuscriptImages: includesImages)
@@ -143,11 +169,15 @@ extension WorkspaceSession {
             fileNotice = format.failure(format.inputLimitMessage(language: language), language: language)
             return
         }
+        let imagePlan = includesManuscriptImages && source.contains("!")
+            ? ExportImagePlan(snapshot: manuscriptImages.exportSnapshot(for: selected.id),
+                              base: mediaBase(for: selected.id), root: sidebarRootAccess.map(ObjectIdentifier.init),
+                              options: writingOptions) : nil
         fileNotice = nil
         exportRequest = ExportRequest(format: format, language: language, input: .document(
-            id: selected.id, revision: selected.document.revision, source: source
+            id: selected.id, revision: selected.document.revision, source: source, isHTML: Self.isHTMLDocument(selected)
         ), phase: format == .epub ? .waitingForMetadata : .picking, workspaceFigureTargetID: workspaceFigureTargetID,
-           includesManuscriptImages: includesManuscriptImages)
+           imagePlan: imagePlan)
     }
 
     var epubMetadataRequestID: UUID? {
@@ -205,6 +235,25 @@ extension WorkspaceSession {
         guard let request = exportRequest, request.id == id, request.phase == .picking,
               !Task.isCancelled, validateExportSource(request) else { return nil }
         return request
+    }
+
+    /// Resolve local rasters before the destination sheet. Opening or
+    /// cancelling that sheet must never fetch a remote image.
+    func prepareExportDestination(_ id: UUID) async -> ExportRequest? {
+        guard let request = exportDestinationRequest(id) else { return nil }
+        guard let plan = request.imagePlan, plan.pending == nil else { return request }
+        do {
+            let prepared = try await resolveImages(request, includeRemote: false)
+            guard exportDestinationRequest(id) != nil else { return nil }
+            exportRequest?.imagePlan = prepared
+            return exportRequest
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard exportDestinationRequest(id) != nil else { return nil }
+            fileNotice = request.failure(Self.exportRenderFailure(error, format: request.format, language: request.language))
+            return nil
+        }
     }
 
     var cancellableExportRenderID: UUID? { exportRequest?.phase == .rendering ? exportRequest?.id : nil }
@@ -269,49 +318,19 @@ extension WorkspaceSession {
             await renderAndWriteExport(request, to: destination, render: {
                 try await operations.renderBookEPUB(book.sources, details.metadata, details.cover)
             }, write: operations.writeEPUB)
-        case .document(let documentID, _, let source):
+        case .document(_, _, let source, let isHTML):
             var unreadableImages = 0
             func captures() async throws -> [MarkdownHTMLExport.CapturedImage] {
-                guard request.includesManuscriptImages, source.contains("!"),
-                      sidebarRootAccess != nil || writingOptions.allowExternalFiles || writingOptions.allowHTTPSImages ||
-                          manuscriptImages.hasSelections(for: documentID) else { return [] }
-                guard case .rendered(let blocks) = try await MarkdownPreview.renderForExport(source, includesSiblingImages: true) else {
-                    return []
-                }
-                var captures: [MarkdownHTMLExport.CapturedImage] = []
-                var decodedBytes = 0
-                for (index, block) in blocks.enumerated() {
-                    try Task.checkCancellation()
-                    guard let run = block.runs.first, let destination = run.imageDestination,
-                          let ref = ManuscriptImages.Reference(destination, manuscript: mediaBase(for: documentID)) else { continue }
-                    guard validateExportSource(request) else { throw CancellationError() }
-                    let image: CGImage?
-                    if let id = request.workspaceFigureTargetID, let selected = currentWorkspaceFigure(id),
-                       selected.target.blockIndex == index, selected.target.leaf == run.siblingImage {
-                        image = selected.image
-                    } else {
-                        do {
-                            image = try await manuscriptImages.read(ref, for: documentID, options: imageOptions(for: ref, document: documentID))
-                        } catch {
-                            try Task.checkCancellation()
-                            if error is CancellationError { throw error }
-                            unreadableImages += 1
-                            continue
-                        }
-                    }
-                    if let image {
-                        decodedBytes += image.bytesPerRow * image.height
-                        guard captures.count < 16, decodedBytes <= 64 * 1024 * 1024 else { throw MarkdownHTMLExport.ExportError.tooLarge }
-                        captures.append(.init(blockIndex: index, destination: destination, image: image))
-                    }
-                }
-                return captures
+                guard let images = try await resolveImages(request, includeRemote: true) else { return [] }
+                unreadableImages = images.unreadable
+                return images.captures.sorted { $0.blockIndex < $1.blockIndex }
             }
             switch request.format {
             case .html:
                 await renderAndWriteExport(request, to: destination, render: {
+                    if isHTML { return try await operations.renderHTMLDocumentAsHTML(source) }
                     let images = try await captures()
-                    if !images.isEmpty { return try await MarkdownHTMLExport.render(source: source, captures: images) }
+                    if !images.isEmpty { return try await operations.renderHTMLWithImages(source, images) }
                     if let targetID = request.workspaceFigureTargetID {
                         guard let figure = self.currentWorkspaceFigure(targetID) else { throw CancellationError() }
                         return try await operations.renderHTMLIncludingFigure(source, figure.target.blockIndex,
@@ -321,8 +340,9 @@ extension WorkspaceSession {
                 }, write: operations.writeHTML)
             case .pdf:
                 await renderAndWriteExport(request, to: destination, render: {
+                    if isHTML { return try await operations.renderHTMLDocumentAsPDF(source) }
                     let images = try await captures()
-                    if !images.isEmpty { return try await MarkdownPDFExport.render(source: source, captures: images) }
+                    if !images.isEmpty { return try await operations.renderPDFWithImages(source, images) }
                     if let targetID = request.workspaceFigureTargetID {
                         guard let figure = self.currentWorkspaceFigure(targetID) else { throw CancellationError() }
                         return try await operations.renderPDFIncludingFigure(source, figure.target.blockIndex,
@@ -333,8 +353,13 @@ extension WorkspaceSession {
             case .epub:
                 guard let details = request.epubDetails else { return }
                 await renderAndWriteExport(request, to: destination, render: {
+                    if isHTML {
+                        return try await operations.renderHTMLDocumentAsEPUB(source, details.metadata, details.cover)
+                    }
                     let images = try await captures()
-                    if !images.isEmpty { return try await MarkdownEPUBExport.render(source: source, metadata: details.metadata, cover: details.cover, captures: images) }
+                    if !images.isEmpty {
+                        return try await operations.renderEPUBWithImages(source, details.metadata, details.cover, images)
+                    }
                     if let targetID = request.workspaceFigureTargetID {
                         guard let figure = self.currentWorkspaceFigure(targetID) else { throw CancellationError() }
                         return try await operations.renderEPUBIncludingFigure(
@@ -374,7 +399,15 @@ extension WorkspaceSession {
             return
         } catch {
             guard canFinishRendering(request, owner: owner) else { return }
-            fileNotice = request.failure(Self.exportRenderFailure(error, format: request.format, language: language))
+            if request.input.includesHTMLDocument,
+               case .unavailable(.parseFailed) = error as? MarkdownHTMLExport.ExportError {
+                fileNotice = request.failure(language.title(
+                    "HTML文書から書き出せる本文を読み取れませんでした。本文や画像の代替テキストを確認してください。",
+                    "Could not extract text from the HTML document. Check the body and image alt text.",
+                    "HTMLぶんしょから ほんぶんを よめませんでした。ほんぶんや がぞうの せつめいを たしかめてください。"))
+            } else {
+                fileNotice = request.failure(Self.exportRenderFailure(error, format: request.format, language: language))
+            }
             return
         }
         // Recheck authorization after rendering; a late native callback can still commit text.
@@ -384,9 +417,10 @@ extension WorkspaceSession {
             try await write(payload, destination)
             // The writer may return after cancellation if it already published the file.
             let filename = destination.lastPathComponent
-            let message = language.title("\(name)を書き出しました：「\(filename)」。原稿はそのままです。",
+            var message = language.title("\(name)を書き出しました：「\(filename)」。原稿はそのままです。",
                                          "Exported \(name): “\(filename)”. The draft is unchanged.",
                                          "\(name)をかきだしました：「\(filename)」。げんこうはそのままです。")
+            if let notice = request.htmlContentNotice { message += " " + notice }
             currentFileNotice = .completedExport(.init(id: request.id, language: language, destination: destination, message: message))
         } catch is CancellationError {
             // The writer only reports cancellation before publishing the new file.
@@ -462,8 +496,15 @@ extension WorkspaceSession {
             return false
         }
         switch request.input {
-        case .document(let id, let revision, let source):
+        case .document(let id, let revision, let source, let isHTML):
+            if let plan = request.imagePlan,
+               !manuscriptImages.isCurrent(plan.snapshot) || plan.base != mediaBase(for: id)
+                || plan.root != sidebarRootAccess.map(ObjectIdentifier.init) || plan.options != writingOptions {
+                fileNotice = request.failure(Self.imageChangeNotice(language))
+                return false
+            }
             if let selected = tabs.selectedTab, selected.id == id, selected.document.revision == revision,
+               Self.isHTMLDocument(selected) == isHTML,
                request.workspaceFigureTargetID == nil || SourceEquality.matches(selected.document.source, source) { return true }
         case .book(let book):
             if bookVersionsMatch(book) { return true }
@@ -475,6 +516,7 @@ extension WorkspaceSession {
     }
 
     private static func exportRenderFailure(_ error: Error, format: ExportFormat, language: WorkspaceMenuLanguage) -> String {
+        if error is ManuscriptImages.ExportError { return imageChangeNotice(language) }
         let structureLimit = language.title("原稿の構造が変換処理の上限を超えています。",
                                             "The draft is too complex to export.",
                                             "げんこうのこうぞうがかきだしのじょうげんをこえています。")
@@ -566,5 +608,94 @@ extension WorkspaceSession {
         return language.title("生成した\(format.name)が書き出しの上限（\(mib) MiB）を超えています。",
                               "The generated \(format.name) exceeds the \(mib) MiB export limit.",
                               "つくった\(format.name)がかきだしのじょうげん（\(mib) MiB）をこえています。")
+    }
+}
+
+extension WorkspaceSession {
+    fileprivate struct ExportImagePlan {
+        struct Item {
+            let index: Int
+            let destination: URL
+            let reference: ManuscriptImages.Reference
+            let leaf: LocalMarkdownImageReference.Leaf?
+        }
+        let snapshot: ManuscriptImages.ExportSnapshot
+        let base: URL?
+        let root: ObjectIdentifier?
+        let options: WritingOptions
+        var pending: [Item]?
+        var captures: [MarkdownHTMLExport.CapturedImage] = []
+        var decodedBytes = 0
+        var unreadable = 0
+    }
+
+    private static func imageChangeNotice(_ language: WorkspaceMenuLanguage) -> String {
+        language.title("画像の内容または読み込みの許可が変わりました。プレビューで確認してから書き出し直してください。",
+                       "An image or its access permission changed. Check the preview before exporting again.",
+                       "がぞうか よみこみの きょかが かわりました。ぷれびゅーで たしかめて かきだしなおしてください。")
+    }
+
+    /// A single plan serves HTML, PDF and EPUB. Once local images are prepared,
+    /// no path is read again even if a sync provider replaces it under the sheet.
+    private func resolveImages(_ request: ExportRequest, includeRemote: Bool) async throws -> ExportImagePlan? {
+        guard var plan = request.imagePlan, case .document(let documentID, _, let source, _) = request.input,
+              sidebarRootAccess != nil || writingOptions.allowExternalFiles || writingOptions.allowHTTPSImages ||
+                manuscriptImages.hasSelections(for: documentID) else { return nil }
+        let items: [ExportImagePlan.Item]
+        if let pending = plan.pending {
+            items = pending
+        } else {
+            let result = try await MarkdownPreview.renderForExport(source, includesSiblingImages: true)
+            guard case .rendered(let blocks) = result else { return nil }
+            items = blocks.enumerated().compactMap { index, block in
+                guard let run = block.runs.first, let url = run.imageDestination,
+                      let reference = ManuscriptImages.Reference(url, manuscript: plan.base) else { return nil }
+                return .init(index: index, destination: url, reference: reference, leaf: run.siblingImage)
+            }
+        }
+        var resolved: [ManuscriptImages.Reference: CGImage] = [:]
+        var failed: Set<ManuscriptImages.Reference> = []
+        plan.pending = []
+        for item in items {
+            try Task.checkCancellation()
+            guard exportRequest?.id == request.id, validateExportSource(request) else { throw CancellationError() }
+            let reference = item.reference
+            if !includeRemote, case .remote = reference {
+                plan.pending?.append(item)
+                continue
+            }
+            let image: CGImage?
+            if let id = request.workspaceFigureTargetID, let selected = currentWorkspaceFigure(id),
+               selected.target.blockIndex == item.index, selected.target.leaf == item.leaf {
+                image = selected.image
+            } else if let previous = resolved[reference] {
+                image = previous
+            } else if failed.contains(reference) {
+                plan.unreadable += 1
+                continue
+            } else {
+                do {
+                    image = try await manuscriptImages.readForExport(
+                        reference, snapshot: plan.snapshot, options: imageOptions(for: reference, document: documentID)
+                    )
+                    resolved[reference] = image
+                } catch {
+                    try Task.checkCancellation()
+                    if error is CancellationError || error is ManuscriptImages.ExportError { throw error }
+                    failed.insert(reference)
+                    plan.unreadable += 1
+                    continue
+                }
+            }
+            if let image {
+                plan.decodedBytes += image.bytesPerRow * image.height
+                guard plan.captures.count < MarkdownHTMLExport.capturedImageLimit,
+                      plan.decodedBytes <= ManuscriptImages.ExportSnapshot.maximumDecodedBytes else {
+                    throw MarkdownHTMLExport.ExportError.tooLarge
+                }
+                plan.captures.append(.init(blockIndex: item.index, destination: item.destination, image: image))
+            }
+        }
+        return plan
     }
 }

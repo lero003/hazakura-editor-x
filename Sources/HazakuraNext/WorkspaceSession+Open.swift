@@ -164,14 +164,18 @@ extension WorkspaceSession {
                     try await SelectedTextFile.read(from: access.url)
                 }
                 guard stillCurrent() else { return }
-                if let existing = openTab(matching: file) {
+                switch openTab(matching: file, at: access.url) {
+                case .otherName:
+                    failed += 1
+                    firstFailure = firstFailure ?? Self.otherOpenNameNotice(language)
+                    continue
+                case .exact(let existing):
                     if firstSelected == nil {
                         firstSelected = existing.id
-                        if let held = selectedOriginalAccess[existing.id], SourceEquality.matches(held.url.path, access.url.path) {
-                            firstDiskChange = reopenedDiskChange(for: existing, disk: file, language: language)
-                        }
+                        firstDiskChange = reopenedDiskChange(for: existing, disk: file, language: language)
                     }
                     continue
+                case .none: break
                 }
                 // A replaced path may still have an unsaved editable tab. Do not open it for writing again.
                 if selectedOriginalAccess.values.contains(where: { $0.url.pathComponents == access.url.pathComponents }) {
@@ -515,6 +519,10 @@ extension WorkspaceSession {
             guard admitSourceToEditor(file.source, language: language) else { return }
             if pendingOpen.forEditing {
                 guard let access, supportsEditableOriginals else { return }
+                if case .otherName = openTab(matching: file, at: access.url) {
+                    fileNotice = Self.otherOpenNameNotice(language)
+                    return
+                }
                 guard tabs.canCreateTab else {
                     fileNotice = language.title("新しい原稿を開くには、別のタブを閉じてください。",
                                                 "Close another tab to open a new manuscript.",

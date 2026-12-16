@@ -24,7 +24,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
     private let imageLimit: Int
     private var imageCount = 0
 
-    private static let elements: Set<String> = [
+    static let elements: Set<String> = [
         "a", "abbr", "address", "article", "aside", "b", "bdi", "bdo", "blockquote", "br", "caption",
         "center", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn", "div", "dl", "dt",
         "em", "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
@@ -84,27 +84,43 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
             maxDepth: Int = HTMLPreviewFragment.defaultMaxDepth,
             imageLimit: Int = HTMLPreviewFragment.defaultImageLimit
         ) -> HTMLPreviewFragment? {
+            withBody { HTMLPreviewFragment(body: $0, nodeLimit: nodeLimit, maxDepth: maxDepth, imageLimit: imageLimit) }
+        }
+
+        /// The parser owns the document. Both the pane and the static text
+        /// projection inspect only the body, while the parser is still alive.
+        func withBody<Result>(_ project: (xmlNodePtr?) -> Result?) -> Result? {
             htmlParseChunk(context, nil, 0, 1)
             guard let doc = context.pointee.myDoc else { return nil }
-            return HTMLPreviewFragment(document: doc, nodeLimit: nodeLimit, maxDepth: maxDepth, imageLimit: imageLimit)
+            defer { withExtendedLifetime(self) {} }
+            var node = xmlDocGetRootElement(doc)?.pointee.children
+            while let child = node {
+                if child.pointee.type == XML_ELEMENT_NODE, String(cString: child.pointee.name) == "body" {
+                    return project(child.pointee.children)
+                }
+                node = child.pointee.next
+            }
+            return project(nil)
         }
     }
 
-    private init?(document doc: xmlDocPtr, nodeLimit: Int, maxDepth: Int, imageLimit: Int) {
+    private init?(body: xmlNodePtr?, nodeLimit: Int, maxDepth: Int, imageLimit: Int) {
         self.remainingNodes = nodeLimit
         self.maxDepth = maxDepth
         self.imageLimit = imageLimit
-        guard let root = xmlDocGetRootElement(doc) else { return }
-        var node = root.pointee.children
-        while let child = node {
-            if child.pointee.type == XML_ELEMENT_NODE, String(cString: child.pointee.name) == "body" {
-                guard append(child.pointee.children, depth: 0) else { return nil }
-                break
-            }
-            node = child.pointee.next
-        }
+        guard append(body, depth: 0) else { return nil }
         if !markup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(.markup(markup)) }
         markup = ""
+    }
+
+    // Keep character references already decoded by the HTML parser. Never
+    // expand unresolved entities or return only part of a mixed attribute.
+    static func textAttribute(_ name: String, on node: xmlNodePtr) -> String? {
+        guard let attr = xmlHasProp(node, name) else { return nil }
+        guard let text = attr.pointee.children else { return "" }
+        guard text.pointee.type == XML_TEXT_NODE, text.pointee.next == nil,
+              let value = text.pointee.content else { return nil }
+        return String(cString: value)
     }
 
     private mutating func append(_ first: xmlNodePtr?, depth: Int) -> Bool {
@@ -123,11 +139,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
             guard Self.elements.contains(tag) else { continue }
             markup += "<" + tag
             func attribute(_ name: String) -> String? {
-                guard let attr = xmlHasProp(current, name) else { return nil }
-                guard let text = attr.pointee.children else { return "" }
-                guard text.pointee.type == XML_TEXT_NODE, text.pointee.next == nil,
-                      let value = text.pointee.content else { return nil }
-                return String(cString: value)
+                Self.textAttribute(name, on: current)
             }
             for key in ["alt", "title", "lang", "dir", "align", "scope"] {
                 if let value = attribute(key) { markup += " " + key + "=\"" + Self.escaped(value) + "\"" }

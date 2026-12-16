@@ -20,6 +20,14 @@ extension WorkspaceSession {
         requestSaveCopy()
     }
 
+    func offerLargeDraftCopy(id: UUID, revision: UInt64, language: WorkspaceMenuLanguage) {
+        let message = language.title(
+            "保存時の上限（10 MiB）を超えたため、保存を中止しました。「コピーを保存…」で本文を新しいファイルに残せます。再び開くには分割が必要です。",
+            "The draft exceeds the 10 MiB save limit. Use Save a Copy to keep the text in a new file. Split it before reopening.",
+            "10 MiBをこえるため、ほぞんしていません。「こぴーをほぞん…」でのこせます。もういちどひらくにはわけてください。")
+        currentFileNotice = .recoveryCopy(.init(id: id, revision: revision), message)
+    }
+
     func offerCopyAfterCheckpointFailure(id: UUID, revision: UInt64, language: WorkspaceMenuLanguage) {
         let message = language.title(
             "この版を復旧用に退避できなかったため、保存を中止しました。「コピーを保存…」で編集中の本文を別のファイルに残せます。",
@@ -297,7 +305,7 @@ extension WorkspaceSession {
         }
         // Validate only on an explicit open, before the new tab can reach TextKit.
         // The persisted snapshot remains available to the separate full-copy path.
-        if let rejection = EditorSourceAdmission.rejection(for: draft.source) {
+        if let rejection = EditorSourceAdmission.rejection(for: draft.source, editing: 0) {
             return .exceedsEditorLimit(rejection)
         }
         guard appendRecoveredTab(draft) != nil else { return .unavailable }
@@ -347,7 +355,19 @@ extension WorkspaceSession {
         }
         exitNotice = nil
         do {
-            try await recovery?.discardConfirmed(confirmed)
+            let copiesVerified = confirmed.allSatisfy { draft in
+                // The tab identity and its recovery record have independent lifetimes.
+                tabs.tabs.contains { tab in
+                    verifiedCopyRevisions[tab.id] == draft.revision && tabs.recoveryDraft(for: tab.id) == draft
+                }
+            }
+            try await recovery?.discardConfirmed(confirmed, copiesVerified: copiesVerified)
+        } catch let error as DraftRecoveryStore.StoreError where error == .corruptManifest || error == .unsupportedVersion {
+            exitNotice = savedMenuLanguage.title(
+                "復旧記録を読み取れないため、閉じていません。未保存の各タブで「コピーを保存…」を実行し、内容を確認してから変更を破棄してください。復旧記録は残ります。",
+                "Recovery records cannot be read. Save and verify a copy of each unsaved tab before discarding changes. Recovery records will be kept.",
+                "ふっきゅうきろくをよめません。ほぞんしていないたぶごとにこぴーをほぞんし、なかみをかくにんしてからへんこうをすててください。きろくはのこります。")
+            return false
         } catch {
             exitNotice = "復旧記録を整理できなかったため、原稿は閉じていません。もう一度お試しください。"
             return false

@@ -67,6 +67,7 @@ struct WorkspaceHTMLFragmentView: View {
                                 accent: cssColor(theme.accent), border: cssColor(theme.borderStrong),
                                 surface: cssColor(theme.navigation), isFullDocument: isFullDocument, height: $height)
                     .id(images)
+                    .id(images.isEmpty ? nil : session.manuscriptImages.previewGeneration)
                     // Text-only HTML updates in place. Loaded image data belongs to one revision.
                     .id(images.isEmpty ? nil : revision)
             } else { Color.clear }
@@ -134,7 +135,7 @@ private struct HTMLPaneContent: View {
                         } else {
                             let options = session.imageOptions(for: reference, document: revision.documentID)
                             guard let raster = try await session.manuscriptImages.read(reference, for: revision.documentID,
-                                                                                      options: options) else { continue }
+                                                                                      options: options, forExportPreview: false) else { continue }
                             data = try await Self.png(raster)
                             mime = "image/png"
                         }

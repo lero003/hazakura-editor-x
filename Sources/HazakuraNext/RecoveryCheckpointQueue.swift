@@ -92,7 +92,7 @@ final class RecoveryCheckpointQueue {
         try await requireBackend().candidates()
     }
 
-    func discardConfirmed(_ drafts: [RecoveryDraft]) async throws {
+    func discardConfirmed(_ drafts: [RecoveryDraft], copiesVerified: Bool = false) async throws {
         let backend = try requireBackend()
         guard !drafts.isEmpty else { return }
         try await withPausedCheckpoints(backend) {
@@ -102,7 +102,15 @@ final class RecoveryCheckpointQueue {
                 }
             }
             guard !consentChanged else { throw QueueError.newerQueuedDraft }
-            try await backend.discardConfirmed(drafts)
+            do {
+                try await backend.discardConfirmed(drafts)
+            } catch let error as DraftRecoveryStore.StoreError where copiesVerified &&
+                    (error == .corruptManifest || error == .unsupportedVersion) {
+                // The store rejected the manifest before any write. The user
+                // explicitly discarded these copied revisions. Retire only their
+                // pending writes, keeping the unreadable file intact.
+                try Task.checkCancellation()
+            }
 
             // Do not check cancellation after a committed deletion: the stale writes must be dropped
             // even if the caller was cancelled. Newer edits and unrelated IDs can still write.
@@ -287,6 +295,7 @@ final class RecoveryCheckpointQueue {
             }
             defer { inFlight = [] }
             let rejected: Set<UUID>
+            var message = "原稿を復旧用に保存できませんでした。"
             do {
                 if inFlight.count > 1, let checkpointPending = backend.checkpointPending {
                     rejected = try await checkpointPending(inFlight)
@@ -295,6 +304,10 @@ final class RecoveryCheckpointQueue {
                     rejected = []
                 }
             } catch {
+                if let failure = error as? DraftRecoveryStore.StoreError,
+                   failure == .corruptManifest || failure == .unsupportedVersion {
+                    message = "復旧記録を読み取れません。未保存の各タブで「コピーを保存…」を実行してください。コピーを確認してから変更を破棄すると、復旧記録を残して閉じられます。"
+                }
                 rejected = Set(inFlight.map(\.id))
             }
             for draft in inFlight {
@@ -302,7 +315,7 @@ final class RecoveryCheckpointQueue {
                 failedRevisions[draft.id] = draft.revision
                 // Let a newer pending snapshot win. Otherwise, retain the failed one.
                 if !pending.contains(where: { $0.id == draft.id }) { pending.append(draft) }
-                failure = "原稿を復旧用に保存できませんでした。"
+                failure = message
             }
         }
         if pending.isEmpty { failure = nil }

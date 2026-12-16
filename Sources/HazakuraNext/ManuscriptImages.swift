@@ -1,9 +1,10 @@
 import AppKit
 import HazakuraNextCore
+import Observation
 
 /// Manuscript references become file or network reads only after the matching user preference
 /// or an explicit file selection. Only decoded raster pixels are shared with export.
-@MainActor
+@MainActor @Observable
 final class ManuscriptImages {
     enum Reference: Hashable {
         case local(URL), remote(URL)
@@ -50,41 +51,139 @@ final class ManuscriptImages {
     }
 
     private struct Key: Hashable { let document: UUID; let reference: Reference }
-    private var confirmed: [Key: CGImage] = [:]
+    @ObservationIgnored private var confirmed: [Key: CGImage] = [:]
     private let cache = NSCache<NSString, Raster>()
-    private final class Raster { let image: CGImage; init(_ image: CGImage) { self.image = image } }
+    private final class Raster {
+        let preview: LocalImagePreview
+        init(_ preview: LocalImagePreview) { self.preview = preview }
+    }
+    // Reset the views as well as the export evidence on a permission change.
+    // A manual choice only invalidates export requests, not unrelated image loads.
+    private(set) var previewGeneration = UUID()
+    @ObservationIgnored private var generation = UUID()
+    fileprivate enum PreviewObservation { case loaded(Data), unavailable }
+    @ObservationIgnored private var observations: [UUID: [Reference: PreviewObservation]] = [:]
+
+    struct ExportSnapshot {
+        fileprivate let document: UUID
+        fileprivate let generation: UUID
+        fileprivate let observed: [Reference: PreviewObservation]
+        fileprivate let retained: [Reference: CGImage]
+        static let maximumDecodedBytes = 64 * 1024 * 1024
+    }
+
+    enum ExportError: Error { case changed }
 
     init() {
         cache.totalCostLimit = 24 * 1024 * 1024
         cache.countLimit = 32
     }
     func hasSelections(for id: UUID) -> Bool { confirmed.keys.contains { $0.document == id } }
-    func reset() { cache.removeAllObjects(); confirmed.removeAll() }
+    func reset() {
+        previewGeneration = UUID()
+        generation = UUID()
+        cache.removeAllObjects()
+        confirmed.removeAll()
+        observations.removeAll()
+    }
     func retainDocuments(_ ids: Set<UUID>) {
+        for (id, previews) in observations where !ids.contains(id) {
+            for reference in previews.keys {
+                cache.removeObject(forKey: cacheKey(reference, id))
+            }
+            observations[id] = nil
+        }
         if confirmed.keys.contains(where: { !ids.contains($0.document) }) {
             confirmed = confirmed.filter { ids.contains($0.key.document) }
         }
     }
 
-    func read(_ reference: Reference, for document: UUID, options: WritingOptions) async throws -> CGImage? {
+    private func cacheKey(_ reference: Reference, _ document: UUID) -> NSString {
+        (document.uuidString + reference.url.absoluteString) as NSString
+    }
+
+    func read(_ reference: Reference, for document: UUID, options: WritingOptions,
+              forExportPreview: Bool = true) async throws -> CGImage? {
         if let image = confirmed[Key(document: document, reference: reference)] { return image }
         guard reference.permits(options) else { return nil }
-        let key = (document.uuidString + reference.url.absoluteString) as NSString
-        if case .remote = reference, let hit = cache.object(forKey: key) { return hit.image }
-        let preview: LocalImagePreview
+        let key = cacheKey(reference, document)
+        let started = previewGeneration
+        if forExportPreview, let prior = observations[document], prior[reference] == nil, prior.count >= 2_000 {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        do {
+            let preview: LocalImagePreview
+            if case .remote = reference, let hit = cache.object(forKey: key) {
+                preview = hit.preview
+            } else {
+                preview = try await load(reference)
+            }
+            try Task.checkCancellation()
+            guard started == previewGeneration else { throw CancellationError() }
+            if let chosen = confirmed[Key(document: document, reference: reference)] { return chosen }
+            if forExportPreview { observations[document, default: [:]][reference] = .loaded(preview.contentDigest) }
+            cache.setObject(Raster(preview), forKey: key, cost: preview.image.bytesPerRow * preview.image.height)
+            return preview.image
+        } catch {
+            if forExportPreview, !Task.isCancelled, started == previewGeneration, !(error is CancellationError) {
+                observations[document, default: [:]][reference] = .unavailable
+            }
+            throw error
+        }
+    }
+
+    private func load(_ reference: Reference) async throws -> LocalImagePreview {
         switch reference {
-        case .local(let url): preview = try await LocalImagePreview.read(from: url)
-        case .remote(let url): preview = try await Self.download(url)
+        case .local(let url): try await LocalImagePreview.read(from: url)
+        case .remote(let url): try await Self.download(url)
         }
+    }
+
+    /// Pin the pixels already seen in this manuscript at the time of the
+    /// request. On cache eviction, a matching digest is required to reload.
+    func exportSnapshot(for document: UUID) -> ExportSnapshot {
+        let observed = observations[document] ?? [:]
+        var retained: [Reference: CGImage] = [:]
+        var bytes = 0
+        for (reference, observation) in observed {
+            guard retained.count < MarkdownHTMLExport.capturedImageLimit else { break }
+            guard case .loaded(let digest) = observation,
+                  let cached = cache.object(forKey: cacheKey(reference, document))?.preview,
+                  cached.contentDigest == digest else { continue }
+            let cost = cached.image.bytesPerRow * cached.image.height
+            guard cost <= ExportSnapshot.maximumDecodedBytes - bytes else { continue }
+            bytes += cost
+            retained[reference] = cached.image
+        }
+        return ExportSnapshot(document: document, generation: generation, observed: observed, retained: retained)
+    }
+
+    func isCurrent(_ snapshot: ExportSnapshot) -> Bool { snapshot.generation == generation }
+
+    func readForExport(_ reference: Reference, snapshot: ExportSnapshot, options: WritingOptions) async throws -> CGImage? {
         try Task.checkCancellation()
-        if case .remote = reference {
-            cache.setObject(Raster(preview.image), forKey: key, cost: preview.image.bytesPerRow * preview.image.height)
+        guard isCurrent(snapshot) else { throw ExportError.changed }
+        if let image = confirmed[Key(document: snapshot.document, reference: reference)] { return image }
+        guard reference.permits(options) else { return nil }
+        if let pinned = snapshot.retained[reference] { return pinned }
+        let expected = snapshot.observed[reference]
+        if case .unavailable = expected { throw CocoaError(.fileReadUnknown) }
+        do {
+            let preview = try await load(reference)
+            try Task.checkCancellation()
+            guard isCurrent(snapshot) else { throw ExportError.changed }
+            if case .loaded(let digest) = expected, digest != preview.contentDigest { throw ExportError.changed }
+            return preview.image
+        } catch {
+            try Task.checkCancellation()
+            if case .loaded = expected { throw ExportError.changed }
+            throw error
         }
-        return preview.image
     }
 
     func choose(_ reference: Reference, for document: UUID, in window: NSWindow) async throws -> CGImage? {
         guard case .local(let expected) = reference, window.attachedSheet == nil else { return nil }
+        let started = previewGeneration
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.directoryURL = expected.deletingLastPathComponent()
@@ -96,8 +195,10 @@ final class ManuscriptImages {
         guard url.path(percentEncoded: false).utf8.elementsEqual(expected.path(percentEncoded: false).utf8) else { throw CocoaError(.fileReadInvalidFileName) }
         let image = try await LocalImagePreview.read(from: url).image
         try Task.checkCancellation()
+        guard started == previewGeneration else { throw CancellationError() }
         let key = Key(document: document, reference: reference)
         if confirmed[key] == nil && confirmed.count >= 8 { throw CocoaError(.fileReadTooLarge) }
+        generation = UUID()
         confirmed[key] = image
         return image
     }

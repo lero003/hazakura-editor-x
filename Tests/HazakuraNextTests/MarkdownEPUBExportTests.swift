@@ -728,3 +728,33 @@ struct MarkdownEPUBExportTests {
         return files
     }
 }
+
+extension MarkdownEPUBExportTests {
+    @Test(arguments: [1, MarkdownHTMLExport.capturedImageLimit, MarkdownHTMLExport.capturedImageLimit + 1])
+    func coverAndAutomaticallyCapturedImagesHaveSeparateSlotsAtChapterLimit(_ count: Int) async throws {
+        let chapters = EPUBStoredArchive.chapterLimit
+        let headings = (1...chapters).map { "# Chapter \($0)" }
+        let images = (0..<count).map { "![Figure \($0)](./test-\($0).png)" }
+        let source = (headings + images).joined(separator: "\n\n")
+        let cover = try await preparedCover()
+        let image = try figureRaster()
+        let captures = try (0..<count).map { index in
+            MarkdownHTMLExport.CapturedImage(blockIndex: chapters + index,
+                                            destination: try #require(URL(string: "./test-\(index).png")), image: image)
+        }
+        if count > MarkdownHTMLExport.capturedImageLimit {
+            await #expect(throws: MarkdownHTMLExport.ExportError.tooLarge) {
+                try await MarkdownEPUBExport.render(source: source, metadata: .standard, cover: cover, captures: captures)
+            }
+            return
+        }
+        let archive = try await MarkdownEPUBExport.render(source: source, metadata: .standard, cover: cover, captures: captures)
+        let files = try storedFiles(archive)
+        #expect(files.count == 1 + 3 + 2 + chapters + count)
+        #expect(files["EPUB/cover.jpg"] != nil)
+        let last = try document("EPUB/chapter-\(chapters).xhtml", in: files)
+        let figures = try nodes("img", in: last).compactMap { ($0 as? XMLElement)?.attribute(forName: "src")?.stringValue }
+        #expect(figures == (chapters..<(chapters + count)).map { "image-\($0).png" })
+        for figure in figures { #expect(files["EPUB/" + figure]?.isEmpty == false) }
+    }
+}

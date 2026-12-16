@@ -17,6 +17,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
     private var unmarkingDepth = 0
     // Seeding, native unmark's intermediate steps and native history may need a fresh check.
     private var admittedLineUpperBound: Int?
+    fileprivate var sourceByteUpperBound: Int?
     private var characterEditGeneration: UInt64 = 0
     private enum PastePreflight {
         case pending
@@ -476,7 +477,8 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         }
         switch NativeEditAdmission.check(storage.mutableString, ranges: ranges,
                                          replacements: replacements, sourceIsAdmitted: admittedLineUpperBound != nil,
-                                         lineCountUpperBound: admittedLineUpperBound) {
+                                         lineCountUpperBound: admittedLineUpperBound,
+                                         sourceByteUpperBound: sourceByteUpperBound) {
         case .allowed: return true
         case .invalidRanges: return false
         case .overLimit(let limit):
@@ -493,6 +495,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                      range editedRange: NSRange, changeInLength delta: Int) {
         if editedMask.contains(.editedCharacters) {
             characterEditGeneration &+= 1
+            if let bound = sourceByteUpperBound {
+                sourceByteUpperBound = min(textStorage.length * 3, bound + editedRange.length * 3)
+            }
             editorCoordinator?.recordChange(editedRange, delta: delta)
             cancelPendingReview()
             if reviewDismissal != nil || !reviewMarks.isEmpty { clearReview() }
@@ -575,7 +580,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             return .refused(nil)
         }
         let parts = [scalars[..<first], replacement.unicodeScalars[...], scalars[last...]]
-        if let limit = EditorSourceAdmission.rejection(inParts: parts) { return .refused(limit) }
+        if let limit = EditorSourceAdmission.rejection(inParts: parts, editing: source.utf8.count) { return .refused(limit) }
         return .pending
     }
 
@@ -594,6 +599,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         return prefs.smartEditing && prefs.markdown
     }
 
+    // Once a writing assist has planned an edit, it owns the keystroke.
+    // A refusal must preserve the text and selection, even when the smaller
+    // native replacement would fit the limits or bypass Undo registration.
     @discardableResult
     private func applySmartEdit(_ edit: MarkdownWritingAssist.Edit) -> Bool {
         guard canMutate, reviewedEditValidation == nil, !hasMarkedText(),
@@ -650,9 +658,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             super.insertNewline(sender)
             return
         }
-        if !applySmartEdit(edit) {
-            super.insertNewline(sender)
-        }
+        applySmartEdit(edit)
     }
 
     private func navigateTable(backward: Bool) -> Bool {
@@ -664,7 +670,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             setSelectedRange(cell)
             scrollRangeToVisible(cell)
             return true
-        case .insert(let edit): return applySmartEdit(edit)
+        case .insert(let edit):
+            // Once a table owns Tab, a rejected new row must not replace the selected cell.
+            applySmartEdit(edit)
+            return true
         }
     }
 
@@ -677,9 +686,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             super.insertTab(sender)
             return
         }
-        if !applySmartEdit(edit) {
-            super.insertTab(sender)
-        }
+        applySmartEdit(edit)
     }
 
     override func insertBacktab(_ sender: Any?) {
@@ -691,9 +698,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
             super.insertBacktab(sender)
             return
         }
-        if !applySmartEdit(edit) {
-            super.insertBacktab(sender)
-        }
+        applySmartEdit(edit)
     }
 
     private static let pairs = ["(": ")", "[": "]", "{": "}", "「": "」", "『": "』", "（": "）", "\"": "\""]
@@ -706,7 +711,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
         if usesPairs, let caret = TextKitEditor.characterRange(selectedRange(), in: string)?.lowerBound,
            let left = string[..<caret].last, let right = string[caret...].first, Self.pairs[String(left)] == String(right) {
             let range = string.index(before: caret)..<string.index(after: caret)
-            if applySmartEdit(.init(range: NSRange(range, in: string), replacement: "", selectionInReplacement: NSRange(location: 0, length: 0))) { return }
+            applySmartEdit(.init(range: NSRange(range, in: string), replacement: "",
+                                 selectionInReplacement: NSRange(location: 0, length: 0)))
+            return
         }
         super.deleteBackward(sender)
     }
@@ -720,8 +727,11 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                 setSelectedRange(NSRange(location: selectedRange().location + typed.utf16.count, length: 0))
                 return
             }
-            if let closing = Self.pairs[typed], applySmartEdit(.init(range: selectedRange(), replacement: typed + closing,
-                    selectionInReplacement: NSRange(location: typed.utf16.count, length: 0))) { return }
+            if let closing = Self.pairs[typed] {
+                applySmartEdit(.init(range: selectedRange(), replacement: typed + closing,
+                                     selectionInReplacement: NSRange(location: typed.utf16.count, length: 0)))
+                return
+            }
         }
         if hasMarkedText() {
             guard unmarkingDepth > 0 || admitsCompositionEdit(string, replacementRange: replacementRange) else { return }
@@ -730,7 +740,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate 
                   selectedRanges.count == 1, selectedRange().length > 0,
                   let typed = (string as? String) ?? (string as? NSAttributedString)?.string,
                   let edit = MarkdownWritingAssist.planSelectionWrap(in: self.string, range: selectedRange(), typed: typed) {
-            if applySmartEdit(edit) { return }
+            // The selection belongs to the wrap even if admission or Undo fails.
+            // Falling through to AppKit would replace it with just the delimiter.
+            applySmartEdit(edit)
+            return
         }
         textInputDepth += 1
         defer { finishTextInput() }
@@ -1393,7 +1406,7 @@ public struct TextKitEditor: NSViewRepresentable {
         }
         let scalars = target.source.unicodeScalars
         let parts = [scalars[..<range.lowerBound], replacement.unicodeScalars[...], scalars[range.upperBound...]]
-        if let rejection = EditorSourceAdmission.rejection(inParts: parts) {
+        if let rejection = EditorSourceAdmission.rejection(inParts: parts, editing: target.source.utf8.count) {
             onLimitExceeded(rejection)
             return false
         }
@@ -1422,7 +1435,7 @@ public struct TextKitEditor: NSViewRepresentable {
         let source = view.string
         guard SourceEquality.matches(source, expectedSource),
               !SourceEquality.matches(source, replacement) else { return false }
-        if let rejection = EditorSourceAdmission.rejection(for: replacement) {
+        if let rejection = EditorSourceAdmission.rejection(for: replacement, editing: source.utf8.count) {
             onLimitExceeded(rejection)
             return false
         }
@@ -1458,7 +1471,7 @@ public struct TextKitEditor: NSViewRepresentable {
               let range = reviewedCharacterRange(selection, in: source) else { return false }
         let candidate = source[..<range.lowerBound] + replacement + source[range.upperBound...]
         guard SourceEquality.matches(String(candidate), resultingSource) else { return false }
-        if let rejection = EditorSourceAdmission.rejection(for: resultingSource) {
+        if let rejection = EditorSourceAdmission.rejection(for: resultingSource, editing: source.utf8.count) {
             onLimitExceeded(rejection)
             return false
         }
@@ -1572,6 +1585,7 @@ public struct TextKitEditor: NSViewRepresentable {
 
         textView.setFrameSize(scrollView.contentSize)
         textView.string = initialText
+        textView.sourceByteUpperBound = initialText.utf8.count
         textView.setActive(isActive, readOnly: isReadOnly)
         EditorFileDrop.registerTypes(in: textView)
         scrollView.documentView = textView

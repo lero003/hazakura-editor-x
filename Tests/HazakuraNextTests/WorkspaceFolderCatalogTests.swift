@@ -3716,3 +3716,172 @@ struct WorkspaceFolderCatalogTests {
         return try await body(folder, SelectedFolderCatalog.read(from: folder))
     }
 }
+
+extension WorkspaceFolderCatalogTests {
+    enum AlternateNameRoute: CaseIterable { case sidebar, quickOpen, system, picker }
+
+    @Test(arguments: AlternateNameRoute.allCases)
+    func openingAnotherHardLinkDoesNotSwitchToTheWrongSavingPath(_ route: AlternateNameRoute) async throws {
+        try await withFixture { root, _ in
+            let a = root.appending(path: "原稿.md")
+            let b = root.appending(path: "linked.md")
+            try FileManager.default.linkItem(at: a, to: b)
+            let original = try Data(contentsOf: a)
+            let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+            let session = WorkspaceSession(source: "", recovery: queue)
+            let owner = makeWindow()
+            defer { withExtendedLifetime(owner) {} }
+            session.window = owner
+            let report = try await selectSidebarRoot(root, in: session)
+            @MainActor func pick(_ url: URL) async throws {
+                session.requestOpenForEditing()
+                await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(droppedURL: url) }
+            }
+            try await pick(a)
+            let first = try #require(session.tabs.selectedID)
+            session.applyCommittedSource("編集中の本文", to: first)
+            session.newTab()
+            let before = try #require(session.tabs.selectedID)
+            let ids = session.tabs.tabs.map(\.id)
+            try #require(before != first)
+            switch route {
+            case .sidebar:
+                let presentation = try #require(session.workspaceDocumentsPresentationID)
+                let entry = try #require(report.catalog.entries.first { $0.name == b.lastPathComponent })
+                try #require(session.prepareSidebarFolderEntry(reportID: report.id, presentationID: presentation, entryID: entry.id))
+                await session.readPreparedFolderEntry(try #require(session.folderEntryOpening).id) { _ in nil }
+            case .quickOpen:
+                session.requestQuickOpen()
+                let search = try #require(session.quickOpenRequest)
+                await session.scanQuickOpen(search.id)
+                let query = b.lastPathComponent
+                let hit = try #require(session.quickOpenSnapshot?.matches(query).hits.first)
+                try #require(session.chooseQuickOpenHit(search.id, hitID: hit.id, query: query))
+                session.quickOpenSheetDidClose()
+                await session.openQuickOpenSelection(try #require(session.readyQuickOpenSelectionID))
+            case .system:
+                var batch = SystemDocumentSelection()
+                batch.append([b])
+                try #require(session.requestSystemDocumentOpen(batch))
+                await session.readSystemDocuments(try #require(session.systemDocumentRequestID))
+            case .picker:
+                try await pick(b)
+            }
+            #expect(session.tabs.selectedID == before)
+            #expect(session.tabs.tabs.map(\.id) == ids)
+            #expect(session.fileNotice?.contains("別の場所または名前") == true)
+            #expect(session.fullPath(for: first) == a.path)
+            #expect(session.tabs.tabs.first { $0.id == first }?.document.source == "編集中の本文")
+            #expect(try Data(contentsOf: a) == original)
+            #expect(try Data(contentsOf: b) == original)
+            try await pick(a)
+            #expect(session.tabs.selectedID == first)
+            await queue.waitForCurrentWorker()
+        }
+    }
+}
+
+extension WorkspaceFolderCatalogTests {
+    @Test(arguments: [false, true])
+    func partialResumeKeepsNewTabsSelectionAndRetriesOnlyTheMissingPath(closeFirst: Bool) async throws {
+        try await withFixture { root, _ in
+            let first = root.appending(path: "a.md"), missing = root.appending(path: "b.md")
+            let added = root.appending(path: "c.md"), parked = root.appending(path: "parked.md")
+            for url in [first, missing, added] { try Data(url.lastPathComponent.utf8).write(to: url) }
+            let suite = "hazakura-next-tests.resume-partial.\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = try #require(RecentWorkspaceStore(suiteName: suite, scope: .local))
+            let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+            let owner = makeWindow()
+            defer { withExtendedLifetime(owner) {} }
+            @MainActor func makeSession() -> WorkspaceSession {
+                let session = WorkspaceSession(source: "", recovery: queue, recentWorkspaceStore: store)
+                session.window = owner
+                return session
+            }
+            @MainActor func open(_ url: URL, in session: WorkspaceSession) async throws {
+                session.requestOpenForEditing()
+                await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(droppedURL: url) }
+            }
+            @MainActor func resume() async throws -> WorkspaceSession {
+                let session = makeSession()
+                session.requestRecentWorkspace()
+                await session.readFolderCatalog(try #require(session.folderCatalogRequest)) { nil }
+                return session
+            }
+            let previous = makeSession()
+            _ = try await selectSidebarRoot(root, in: previous)
+            try await open(first, in: previous)
+            try await open(missing, in: previous)
+            previous.rememberWorkspaceTabsOnExit()
+            previous.window = nil
+            let record = try #require(store.load())
+            try FileManager.default.moveItem(at: missing, to: parked)
+            let current = try await resume()
+            #expect(current.tabs.tabs.map(\.document.source) == ["a.md"])
+            if closeFirst { _ = current.prepareTabClose() }
+            try await open(added, in: current)
+            current.rememberWorkspaceTabsOnExit()
+            current.window = nil
+            let saved = try #require(store.loadTabs(for: record))
+            #expect(saved.current.count == (closeFirst ? 1 : 2))
+            #expect(saved.retry?.map(\.components) == [[Data("b.md".utf8)]])
+            #expect(saved.selectedIndex == (closeFirst ? 0 : 1))
+            let reopened = try await resume()
+            let names = closeFirst ? ["c.md"] : ["a.md", "c.md"]
+            #expect(reopened.tabs.tabs.map(\.document.source) == names)
+            #expect(reopened.tabs.selectedTab?.document.source == "c.md")
+            reopened.rememberWorkspaceTabsOnExit()
+            reopened.window = nil
+            try FileManager.default.moveItem(at: parked, to: missing)
+            let restored = try await resume()
+            #expect(restored.tabs.tabs.map(\.document.source) == names + ["b.md"])
+            #expect(restored.tabs.selectedTab?.document.source == "c.md")
+            #expect(restored.fileNotice == nil)
+            restored.rememberWorkspaceTabsOnExit()
+            #expect(store.loadTabs(for: record)?.retry == nil)
+        }
+    }
+}
+
+extension WorkspaceFolderCatalogTests {
+    @Test func explicitlyReopeningThenClosingASkippedPathClearsItsRetry() async throws {
+        try await withFixture { root, _ in
+            let file = root.appending(path: "原稿.md")
+            let parked = root.appending(path: "一時.md")
+            let suite = "hazakura-next-tests.resume-later-open.\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = try #require(RecentWorkspaceStore(suiteName: suite, scope: .local))
+            let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: root.appending(path: ".recovery")))
+            let owner = makeWindow()
+            defer { withExtendedLifetime(owner) {} }
+            @MainActor func open(in session: WorkspaceSession) async throws {
+                session.requestOpenForEditing()
+                await session.openSelectedFileForEditing(try #require(session.openRequest)) { _ in SelectedOpenAccess(droppedURL: file) }
+                try #require(session.tabs.selectedTab?.originalSaveBaseline?.name == file.lastPathComponent)
+            }
+            let previous = WorkspaceSession(source: "", recovery: queue, recentWorkspaceStore: store)
+            previous.window = owner
+            _ = try await selectSidebarRoot(root, in: previous)
+            try await open(in: previous)
+            previous.rememberWorkspaceTabsOnExit()
+            previous.window = nil
+            let record = try #require(store.load())
+            try FileManager.default.moveItem(at: file, to: parked)
+            let session = WorkspaceSession(source: "", recovery: queue, recentWorkspaceStore: store)
+            session.window = owner
+            session.requestRecentWorkspace()
+            await session.readFolderCatalog(try #require(session.folderCatalogRequest)) { nil }
+            session.rememberWorkspaceTabsOnExit()
+            #expect(store.loadTabs(for: record)?.tabs.count == 1)
+            try FileManager.default.moveItem(at: parked, to: file)
+            try await open(in: session)
+            _ = session.prepareTabClose()
+            session.rememberWorkspaceTabsOnExit()
+            #expect(store.loadTabs(for: record)?.tabs.isEmpty == true)
+            #expect(try Data(contentsOf: file) == Data("# 原稿\r\n".utf8))
+        }
+    }
+}

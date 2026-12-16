@@ -47,7 +47,8 @@ enum NativeEditAdmission {
     }
 
     static func check(_ source: NSString, ranges: [NSRange], replacements: [String],
-                      sourceIsAdmitted: Bool, lineCountUpperBound: Int? = nil) -> Decision {
+                      sourceIsAdmitted: Bool, lineCountUpperBound: Int? = nil,
+                      sourceByteUpperBound: Int? = nil) -> Decision {
         guard !ranges.isEmpty, ranges.count == replacements.count else { return .invalidRanges }
         let edits = zip(ranges, replacements).sorted { $0.0.location < $1.0.location }
         var lowerBound = 0
@@ -67,6 +68,17 @@ enum NativeEditAdmission {
                                 EditorSourceAdmission.maximumLineCount - 1)
             if retained <= safeUnits, replacement.utf16.count <= safeUnits - retained {
                 return .allowed
+            }
+        }
+        // Local paragraph and line checks cannot prove that the entire revision
+        // will fit in recovery. Use exact byte counts only near that boundary.
+        let inserted = replacements.reduce(0) { $0 + $1.utf8.count }
+        let bound = min(sourceByteUpperBound ?? Int.max, source.length * 3)
+        if inserted > 0, bound > EditorSourceAdmission.maximumEditBytes - inserted {
+            let bytes = utf8ByteCount(of: NSRange(location: 0, length: source.length), in: source)
+            let removed = ranges.reduce(0) { $0 + utf8ByteCount(of: $1, in: source) }
+            guard EditorSourceAdmission.permitsEdit(from: bytes, to: bytes - removed + inserted) else {
+                return .overLimit(.recoveryCapacityExceeded)
             }
         }
         if sourceIsAdmitted, edits.count == 1, let (range, replacement) = edits.first {

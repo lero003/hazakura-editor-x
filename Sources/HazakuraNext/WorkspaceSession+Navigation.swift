@@ -576,9 +576,16 @@ extension WorkspaceSession {
                                     focusesEditor: focusesEditor)
     }
 
-    var canReplaceSourceSearchMatch: Bool {
+    // Keep the field editor attached while it owns a marked range. Composition
+    // temporarily prevents submission without changing the available controls.
+    var showsSourceReplacementControls: Bool {
         guard let request = sourceSearchRequest, let tab = tabs.selectedTab else { return false }
-        return !tab.isReadOnly && !hasUnconfirmedReviewedEdit && matchesSourceNavigation(request)
+        return !tab.isReadOnly && !hasUnconfirmedReviewedEdit && tab.id == request.documentID &&
+            tab.document.revision == request.revision
+    }
+
+    var canReplaceSourceSearchMatch: Bool {
+        showsSourceReplacementControls && !tabs.isComposing && !sourceSearchHasMarkedText
     }
 
     func requestSourceReplacement(_ id: UUID, reportID: UUID, matchID: Int, text: String,
@@ -598,7 +605,7 @@ extension WorkspaceSession {
     private func requestSourceReplacement(_ id: UUID, reportID: UUID, scope: SourceReplacementScope, text: String,
                                           onLimitExceeded: (EditorSourceAdmission.Rejection) -> Void) -> Bool {
         guard canReplaceSourceSearchMatch, let request = sourceSearchRequest, request.id == id,
-              pendingSourceReplacement == nil, !sourceSearchHasMarkedText,
+              pendingSourceReplacement == nil,
               let report = sourceSearchReport, report.id == reportID,
               let source = tabs.selectedTab?.document.source, SourceSearch.canUseReplacement(text) else { return false }
         let matches: [NSRange]

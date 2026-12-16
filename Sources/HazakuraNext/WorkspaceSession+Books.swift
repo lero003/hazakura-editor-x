@@ -229,7 +229,8 @@ extension WorkspaceSession {
         let chosen = orderedTabIDs.compactMap { id in tabs.tabs.first { $0.id == id } }
         guard chosen.count == orderedTabIDs.count else { return nil }
         let sources = chosen.map { tab in
-            MarkdownBookPreview.Source(id: tab.id, title: Self.title(for: tab), text: tab.document.source)
+            MarkdownBookPreview.Source(id: tab.id, title: Self.title(for: tab), text: tab.document.source,
+                                       isHTMLDocument: Self.isHTMLDocument(tab))
         }
         confirmedBookInput = BookExportInput(sources: sources, revisions: Dictionary(uniqueKeysWithValues:
             chosen.map { ($0.id, $0.document.revision) }
@@ -273,8 +274,9 @@ extension WorkspaceSession {
     }
 
     func bookVersionsMatch(_ book: BookExportInput) -> Bool {
-        book.revisions.allSatisfy { id, revision in
-            tabs.tabs.contains { $0.id == id && $0.document.revision == revision }
+        book.sources.allSatisfy { source in
+            tabs.tabs.contains { $0.id == source.id && $0.document.revision == book.revisions[source.id]
+                && Self.isHTMLDocument($0) == source.isHTMLDocument }
         }
     }
 }

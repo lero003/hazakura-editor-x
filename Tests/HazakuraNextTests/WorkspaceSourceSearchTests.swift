@@ -796,3 +796,33 @@ struct WorkspaceSourceSearchTests {
         #expect(session.readySourceRevealID == nil)
     }
 }
+
+extension WorkspaceSourceSearchTests {
+    @Test func replacementControlsSurviveMarkedTextInInlineField() async throws {
+        _ = NSApplication.shared
+        let session = WorkspaceSession(source: "本文")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        session.window = window
+        defer { window.contentView = nil }
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        let report = try #require(await session.searchSource(request.id, query: "本文"))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        window.contentView = field
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor && session.canReplaceSourceSearchMatch)
+        editor.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText())
+        #expect(session.showsSourceReplacementControls)
+        #expect(!session.canReplaceSourceSearchMatch)
+        #expect(!session.requestAllSourceReplacements(request.id, reportID: report.id, text: "仮名"))
+        #expect(session.sourceSearchRequest?.id == request.id)
+        #expect(editor.hasMarkedText())
+        editor.unmarkText()
+        #expect(session.showsSourceReplacementControls && session.canReplaceSourceSearchMatch)
+        #expect(session.requestAllSourceReplacements(request.id, reportID: report.id, text: "仮名"))
+    }
+}

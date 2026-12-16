@@ -285,6 +285,33 @@ package actor SavedVersionHistoryStore {
         }
     }
 
+    /// Only Settings can ask for a cross-document inventory. Never read an
+    /// original, follow a bookmark, or initialize a missing history file.
+    package func manualInventory() async throws -> [SavedVersionHistory.ManagedVersion] {
+        guard !automatic else { throw SavedVersionHistory.Failure.invalidDocument }
+        try Task.checkCancellation()
+        guard let fd = try PrivateManifestFiles.openDirectory(directory, localOnly: true, create: false) else { return [] }
+        defer { _ = close(fd) }
+        guard try PrivateManifestFiles.namedFile(in: fd, named: manifestName) != nil else { return [] }
+        return try await PrivateManifestFiles.withLock(in: fd, named: Self.lockName, createLock: false, isolation: self) { fd in
+            try self.readHistory(in: fd).0.inventory
+        }
+    }
+
+    package func removeConfirmedManualVersion(_ version: SavedVersionHistory.ManagedVersion) async throws -> Bool {
+        guard !automatic else { throw SavedVersionHistory.Failure.invalidDocument }
+        try Task.checkCancellation()
+        guard let fd = try PrivateManifestFiles.openDirectory(directory, localOnly: true, create: false) else { return false }
+        defer { _ = close(fd) }
+        guard try PrivateManifestFiles.namedFile(in: fd, named: manifestName) != nil else { return false }
+        return try await PrivateManifestFiles.withLock(in: fd, named: Self.lockName, createLock: false, isolation: self) { fd in
+            var (history, current) = try self.readHistory(in: fd)
+            guard history.removeConfirmed(version) else { return false }
+            try self.replaceHistory(history, in: fd, current: current)
+            return true
+        }
+    }
+
     private func readHistory(in directoryFD: Int32) throws -> (SavedVersionHistory, SelectedTextFile.Version?) {
         let size = SavedVersionHistory.minimumEncodedBytes...SavedVersionHistory.maximumEncodedBytes
         guard let file = try PrivateManifestFiles.read(in: directoryFD, named: manifestName, size: size) else {

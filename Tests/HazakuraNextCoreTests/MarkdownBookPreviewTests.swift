@@ -115,3 +115,33 @@ struct MarkdownBookPreviewTests {
         block.runs.map(\.text).joined()
     }
 }
+
+extension MarkdownBookPreviewTests {
+    @Test func htmlFromOpenTabsKeepsTheStandardPerChapterLimit() async throws {
+        let exact = "<p>A</p>" + String(repeating: " ", count: MarkdownPreview.standardInputByteLimit - 8)
+        let first = MarkdownBookPreview.Source(id: UUID(), title: "HTML", text: exact, isHTMLDocument: true)
+        let second = source("B")
+        let book = try await MarkdownBookPreview.render([first, second])
+        #expect(book[0].blocks.map(text) == ["A"])
+        let large = MarkdownBookPreview.Source(id: UUID(), title: "HTML", text: exact + " ", isHTMLDocument: true)
+        await #expect(throws: MarkdownBookPreview.Failure.unavailable(sectionID: large.id, .inputTooLarge)) {
+            try await MarkdownBookPreview.render([large, second])
+        }
+    }
+
+    @Test func mixedBookUsesTheExplicitSourceFormatAndDoesNotInterpretHTMLTextAsMarkdown() async throws {
+        let manuscript = """
+        <body><h2>Chapter</h2><div> A <em>small</em> test<br>次の行</div>
+        <pre>let x = 1  +  2</pre><p>**原文** <ruby>桜<rp>(</rp><rt>さくら</rt><rp>)</rp></ruby></p>
+        <img src="file:///not-an-asset.png" alt="図"><script>hidden</script></body>
+        """
+        let html = MarkdownBookPreview.Source(id: UUID(), title: "chapter", text: manuscript, isHTMLDocument: true)
+        let markdown = source("# 本", title: "a.html")
+        let sections = try await MarkdownBookPreview.render([markdown, html])
+        #expect(sections[0].blocks.map(text) == ["本"])
+        #expect(sections[1].blocks.map(text) == ["Chapter", "A small test\n次の行", "let x = 1  +  2", "**原文** 桜（さくら）", "図"])
+        #expect(sections[1].blocks.first?.kind == .heading(level: 2))
+        #expect(sections[1].blocks.allSatisfy { $0.paneHTML == nil })
+        #expect(sections[1].blocks.flatMap(\.runs).allSatisfy { $0.imageDestination == nil && $0.linkDestination == nil })
+    }
+}

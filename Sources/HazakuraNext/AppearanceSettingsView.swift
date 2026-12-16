@@ -19,6 +19,7 @@ struct AppearanceSettingsView: View {
     @State private var menuLanguage: WorkspaceMenuLanguage
     @State private var showsCurrentPreview: Bool
     @State private var extensionSheet: WorkspaceExtensionSheet?
+    @State private var managingHistory = false
     @State private var resettingPreferences = false
     @State private var saveRejected = false
 
@@ -108,8 +109,25 @@ struct AppearanceSettingsView: View {
         settingsCard(title: ui("保存")) {
             toggleRow(ui("編集中の本文を自動バックアップ"), isOn: $writing.automaticBackups,
                       disabled: session.savedVersionHistoryStore == nil)
-            settingsNote(ui("30秒ごとに、選択中の原本付き原稿の変更をこのMacに記録します。1原稿につき最大30版です。「保存版履歴」から比較・復元できます。"))
-            if let message = session.automaticBackupNotice { settingsNote(ui(message)) }
+            settingsNote(menuLanguage.title(
+                "30秒ごとに、選択中の原本付き原稿の変更をこのMacに記録します。1版につきUTF-8で1 MiB、1原稿につき最大30版です。「保存版履歴」で比較・復元できます。",
+                "Every 30 seconds, back up edits to the selected file on this Mac. Up to 1 MiB of UTF-8 per version and 30 versions per file. Compare and restore them in Saved Version History.",
+                "30びょうごとに、えらんだ ふぁいるの へんこうを このMacに きろくします。1ばんは UTF-8で1 MiB、1げんこうは 30ばんまでです。"))
+            if let message = session.automaticBackupNotice { settingsNote(message) }
+            if let store = session.savedVersionHistoryStore {
+                Divider()
+                Button(menuLanguage.title("手動で記録した履歴を整理…", "Manage Manual Versions…", "しゅどうの りれきを せいり…")) {
+                    managingHistory = true
+                }
+                .sheet(isPresented: $managingHistory) {
+                    ManualHistoryManager(store: store, language: menuLanguage)
+                        .environment(\.hazakuraTheme, theme)
+                }
+                settingsNote(menuLanguage.title(
+                    "原本を開けない場合も、記録を1件ずつ確認して削除できます。手動の履歴は自動では削除されません。",
+                    "Review and delete individual versions even when the original is unavailable. Manual versions are kept until you delete them.",
+                    "げんぽんを ひらけなくても、きろくを ひとつずつ けせます。しゅどうの りれきは じどうでは きえません。"))
+            }
         }
     }
 

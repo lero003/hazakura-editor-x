@@ -5,8 +5,12 @@ package enum WorkspaceBookChapter: Sendable, Equatable {
     case unavailable(MarkdownPreview.Limit)
 
     @concurrent
-    static func project(_ source: String) async throws -> Self {
-        let projection = try await MarkdownPreview.renderForReader(source, includesReadingAnchors: false)
+    static func project(_ source: String, isHTMLDocument: Bool = false) async throws -> Self {
+        let projection = if isHTMLDocument {
+            try await MarkdownPreview.renderHTMLText(source, for: .reader)
+        } else {
+            try await MarkdownPreview.renderForReader(source, includesReadingAnchors: false)
+        }
         try Task.checkCancellation()
         switch projection {
         case .rendered(let blocks):

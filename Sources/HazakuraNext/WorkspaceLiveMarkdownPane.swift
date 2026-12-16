@@ -428,6 +428,7 @@ private struct WorkspaceMarkdownBlockRow: View {
             ManuscriptImageRow(session: session, revision: revision, reference: reference, alt: run.imageAlt ?? "")
                 .id(reference)
                 .id(revision.documentID)
+                .id(session.manuscriptImages.previewGeneration)
         } else if block.runs.count == 1, let run = block.runs.first, let leaf = run.siblingImage {
             let image = session.workspaceImage(for: revision, blockIndex: blockIndex, leaf: leaf)
             let caption = Text(verbatim: run.text)

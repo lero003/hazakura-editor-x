@@ -192,7 +192,10 @@ struct OriginalSaveSandboxProbe {
                                               version: recoveryVersion, mode: 0o700) else { throw Failure.fixture }
                 let backupLeaf = "救出コピー #%." + UUID().uuidString + ".md"
                 let backup = URL(filePath: "\(parentPath)/\(recoveryName)/\(backupLeaf)", directoryHint: .notDirectory)
-                try await SelectedTextCopyWriter.write(source: draft.source, encoding: baseline.format.encoding, to: backup)
+                let publication = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                    source: draft.source, encoding: baseline.format.encoding, to: backup
+                )
+                guard publication == .verified(bytes: bomBytes(draft.source).count) else { throw Failure.copyNotVerified }
                 let rescued = try await read(backup, expecting: draft.source)
                 guard rescued.selectedParentVersion?.identifiesSameObject(as: recoveryVersion) == true,
                       !rescued.version.identifiesSameObject(as: baseline.version) else { throw Failure.copyNotVerified }

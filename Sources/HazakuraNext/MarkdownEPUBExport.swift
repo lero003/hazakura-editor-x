@@ -54,7 +54,6 @@ enum MarkdownEPUBExport {
         }
     }
 
-    private static let chapterLimit = 128
     private static let contentDirectory = "EPUB/"
     private static let packagePath = contentDirectory + "package.opf"
     private static let navHref = "nav.xhtml"
@@ -74,6 +73,12 @@ enum MarkdownEPUBExport {
     @concurrent
     static func render(source: String, metadata: Metadata, cover: EPUBCover?) async throws -> Data {
         let blocks = try await MarkdownHTMLExport.projectedBlocksForSingleEPUB(source: source)
+        return try buildSingleArchive(blocks, metadata: metadata, cover: cover)
+    }
+
+    @concurrent
+    static func renderHTMLDocument(_ source: String, metadata: Metadata, cover: EPUBCover?) async throws -> Data {
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
         return try buildSingleArchive(blocks, metadata: metadata, cover: cover)
     }
 
@@ -151,7 +156,7 @@ enum MarkdownEPUBExport {
     ) throws -> Data {
         try Task.checkCancellation()
         guard !chapters.isEmpty else { throw ExportError.emptyDocument }
-        guard chapters.count <= chapterLimit else { throw ExportError.tooManyChapters }
+        guard chapters.count <= EPUBStoredArchive.chapterLimit else { throw ExportError.tooManyChapters }
 
         var entries: [(path: String, data: Data)] = [("META-INF/container.xml", Data(containerXML.utf8))]
         var navItems = ""
@@ -176,7 +181,6 @@ enum MarkdownEPUBExport {
             spineItems += "<itemref idref=\"cover\" />\n"
         }
         for asset in assets {
-            entries.append((contentDirectory + asset.href, asset.png))
             manifestItems += "<item id=\"image-\(asset.index)\" href=\"\(asset.href)\" media-type=\"image/png\" />\n"
         }
         if let bodyFigure {
@@ -217,7 +221,7 @@ enum MarkdownEPUBExport {
         let package = try packageXML(metadata: metadata, manifestItems: manifestItems, spineItems: spineItems)
         entries.append((packagePath, Data(package.utf8)))
         try Task.checkCancellation()
-        return try EPUBStoredArchive.build(entries: entries)
+        return try EPUBStoredArchive.build(entries: entries, assets: assets)
     }
 
     private static let containerXML = """

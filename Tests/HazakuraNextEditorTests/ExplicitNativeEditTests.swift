@@ -313,7 +313,7 @@ struct ExplicitNativeEditTests {
         #expect(fixture.undo.canRedo == false)
     }
 
-    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines])
+    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded])
     func rejectionLeavesEarlierNativeRedoHistoryIntact(_ expected: EditorSourceAdmission.Rejection) throws {
         let fixture = try EditorFixture("末")
         defer { fixture.detach() }
@@ -325,6 +325,8 @@ struct ExplicitNativeEditTests {
         let target = try #require(fixture.capture())
         let overLimit = switch expected {
         case .paragraphTooLong: String(repeating: "a", count: EditorSourceAdmission.maximumParagraphBytes)
+        case .recoveryCapacityExceeded:
+            String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
         case .tooManyLines: String(repeating: "\n", count: EditorSourceAdmission.maximumLineCount)
         }
         var rejections: [EditorSourceAdmission.Rejection] = []

@@ -109,3 +109,98 @@ extension ManuscriptEditingTests {
                 [(source as NSString).range(of: "missing.md")])
     }
 }
+
+extension ManuscriptEditingTests {
+    @Test(arguments: ["|ID|名前|\r\n|---|---|\r\n|1|桜《さくら》|", "ID|名前\n:--|--:\n1|桜《さくら》",
+                      "ID|名前\n--|--\n1\n2|桜《さくら》", "> ID|名前\n> --|--\n> 2|桜《さくら》"])
+    func rubyKeepsColumnSeparatorsEvenForPartialSelections(_ table: String) throws {
+        let outline = try #require(ManuscriptOutline(table))
+        let whole = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(whole.replacement.utf8.elementsEqual(table.utf8))
+        let edit = try #require(outline.format(.ruby, selection: (table as NSString).range(of: "桜")))
+        #expect((table as NSString).substring(with: edit.range) == edit.replacement)
+    }
+
+    @Test func rubyOnlyUsesExplicitFullWidthMarkersInTables() throws {
+        let source = "|ID|桜《さくら》|\n|---|---|\n|1|｜花《はな》|\n\n|春《はる》 \\|空《そら》"
+        let outline = try #require(ManuscriptOutline(source))
+        let edit = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(edit.replacement == "|ID|桜《さくら》|\n|---|---|\n|1|<ruby>花<rt>はな</rt></ruby>|\n\n<ruby>春<rt>はる</rt></ruby> \\|空《そら》")
+    }
+
+    @Test func formattingProtectsDestinationsAndTitlesWithoutSkippingAdjacentProse() throws {
+        let link = #"![表紙](<chapter  1)  ｜春《はる》.png> "図  一") [参照](a(b)c "a)  b")"#
+        let reference = #"[id]: <chapter  1.png> "名  前""#
+        let source = "前  後 \(link) 🌸  ｜桜《さくら》\r\n\(reference)"
+        let outline = try #require(ManuscriptOutline(source))
+        let tidy = try #require(outline.tidy(selection: NSRange(location: 0, length: 0)))
+        #expect(tidy.replacement.utf8.elementsEqual("前 後 \(link) 🌸 ｜桜《さくら》\r\n\(reference)".utf8))
+        let ruby = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(ruby.replacement == "前  後 \(link) 🌸  <ruby>桜<rt>さくら</rt></ruby>\r\n\(reference)")
+    }
+
+    @Test func quotedAnglesInInlineImagesDoNotExposePathsToFormatting() throws {
+        let tag = #"<img title="a > b" src='chapter  ｜春《はる》.png' alt="x  y">"#
+        let source = "前  後 \(tag) ｜桜《さくら》  花"
+        let outline = try #require(ManuscriptOutline(source))
+        let caret = NSRange(location: 0, length: 0)
+        let tidy = try #require(outline.tidy(selection: caret))
+        #expect(tidy.replacement.utf8.elementsEqual("前 後 \(tag) ｜桜《さくら》 花".utf8))
+        let ruby = try #require(outline.format(.ruby, selection: caret))
+        #expect(ruby.replacement.utf8.elementsEqual("前  後 \(tag) <ruby>桜<rt>さくら</rt></ruby>  花".utf8))
+    }
+}
+
+extension ManuscriptEditingTests {
+    @Test func formattingKeepsReferenceDefinitionsAndIdentifiersEvenOutsideTheSelection() throws {
+        let id = #"｜桜《さくら》  案\]内"#
+        let definition = "  > [\(id)]: <chapter  1.md> \"｜春《はる》  の章\"   "
+        let links = "[｜花《はな》][\(id)] ![\(id)][] [\(id)]"
+        let source = links + "\r\n\r\n" + definition
+        let outline = try #require(ManuscriptOutline(source))
+        let all = NSRange(location: 0, length: 0)
+        let tidy = try #require(outline.tidy(selection: all))
+        #expect(tidy.replacement.utf8.elementsEqual(source.utf8))
+        let expected = "[<ruby>花<rt>はな</rt></ruby>][\(id)] ![\(id)][] [\(id)]"
+        let ruby = try #require(outline.format(.ruby, selection: all))
+        #expect(ruby.replacement.utf8.elementsEqual((expected + "\r\n\r\n" + definition).utf8))
+        let first = try #require(outline.format(.ruby, selection: (source as NSString).range(of: "花")))
+        #expect(first.replacement == expected + "\r\n")
+    }
+
+    @Test func referencesDoNotMaskOrdinaryBracketsOrVisibleLinkText() throws {
+        let source = "[｜桜《さくら》](a) [補足]: ｜花《はな》\n[｜桜《さくら》]\n~~~\n[｜桜《さくら》]: a\n~~~"
+        let outline = try #require(ManuscriptOutline(source))
+        let ruby = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        let label = "[<ruby>桜<rt>さくら</rt></ruby>]"
+        #expect(ruby.replacement == "\(label)(a) [補足]: <ruby>花<rt>はな</rt></ruby>\n\(label)\n~~~\n[｜桜《さくら》]: a\n~~~")
+    }
+
+    @Test func comparisonsLeaveProseEditableAndProtectOnlyActualTagsAndAutolinks() throws {
+        let markup = #"<a title='名  前'>文</a> <https://example.org/｜春《はる》> <9.one@example.org>"#
+        for comparison in ["x<10で、", "x<yで、", "x<y のとき", "x<3.5、", "<https://example.org/?q='>"] {
+            let source = "\(comparison)｜桜《さくら》  y>5  \(markup)"
+            let outline = try #require(ManuscriptOutline(source))
+            let caret = NSRange(location: 0, length: 0)
+            let ruby = try #require(outline.format(.ruby, selection: caret))
+            #expect(ruby.replacement == "\(comparison)<ruby>桜<rt>さくら</rt></ruby>  y>5  \(markup)")
+            let tidy = try #require(outline.tidy(selection: caret))
+            #expect(tidy.replacement == "\(comparison)｜桜《さくら》 y>5 \(markup)")
+        }
+    }
+
+    @Test func escapedBracketsAreProseEvenWhenTheSameLabelHasADefinition() throws {
+        let prefix = String(repeating: #"\["#, count: 8_192)
+        let source = prefix + "｜春《はる》] [｜春《はる》]\n[｜春《はる》]: /spring"
+        let outline = try #require(ManuscriptOutline(source))
+        let ruby = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(ruby.replacement == prefix + "<ruby>春<rt>はる</rt></ruby>] [｜春《はる》]\n[｜春《はる》]: /spring")
+    }
+
+    @Test func headingBeforeDelimiterCannotStartATable() throws {
+        let source = "# |桜《さくら》\n|---|\n|春《はる》"
+        let outline = try #require(ManuscriptOutline(source))
+        let ruby = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(ruby.replacement == "# <ruby>桜<rt>さくら</rt></ruby>\n|---|\n<ruby>春<rt>はる</rt></ruby>")
+    }
+}

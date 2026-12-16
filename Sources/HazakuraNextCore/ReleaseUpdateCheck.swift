@@ -110,7 +110,8 @@ package enum ReleaseUpdateCheck {
     }
 
     package enum Outcome: Equatable, Sendable {
-        case upToDate(current: String, latest: ReleaseInfo?)
+        case noComparableRelease
+        case upToDate(current: String, latest: ReleaseInfo)
         case updateAvailable(current: String, latest: ReleaseInfo)
     }
 
@@ -217,7 +218,7 @@ package enum ReleaseUpdateCheck {
         }
 
         guard let latest = candidates.max(by: { $0.version < $1.version }) else {
-            return .upToDate(current: currentVersion, latest: nil)
+            return .noComparableRelease
         }
         if latest.version > currentParsed {
             return .updateAvailable(current: currentVersion, latest: latest)

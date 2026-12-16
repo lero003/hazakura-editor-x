@@ -41,6 +41,19 @@ public struct SelectedTextFile: Sendable {
             case .utf16BE: [0xFE, 0xFF]
             }
         }
+
+        // Preflight only. Count the selected representation off the UI actor;
+        // the writer still validates losslessness and verifies published bytes.
+        @concurrent
+        package func exceedsOpenLimit(for source: String) async -> Bool {
+            let limit = SelectedTextFile.byteLimit - byteOrderMark.count
+            switch self {
+            case .utf8, .utf8BOM: return source.utf8.count > limit
+            case .utf16LE, .utf16BE: return source.utf16.count > limit / 2
+            case .legacyJapanese(let legacy):
+                return source.lengthOfBytes(using: legacy.foundationEncoding) > limit
+            }
+        }
     }
 
     public enum LineEndings: Equatable, Sendable {

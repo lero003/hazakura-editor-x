@@ -2062,3 +2062,139 @@ struct TextKitEditorTests {
         return window
     }
 }
+
+extension TextKitEditorTests {
+    @Test(arguments: ["*", "「"])
+    func refusedWrapKeepsSourceSelectionAndUndo(_ symbol: String) throws {
+        let source = String(repeating: "x", count: EditorSourceAdmission.maximumParagraphBytes - 1)
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        let undo = try #require(view.undoManager)
+        let range = NSRange(location: 0, length: source.utf16.count)
+        view.setSelectedRange(range)
+        view.insertText(symbol, replacementRange: implicitRange)
+        let unchanged = SourceEquality.matches(view.string, source)
+        #expect(unchanged)
+        #expect(view.selectedRange() == range)
+        #expect(!undo.canUndo)
+    }
+
+    @Test func disabledUndoDoesNotTurnWrapIntoDeletion() throws {
+        let source = "本文"
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        let undo = try #require(view.undoManager)
+        undo.disableUndoRegistration()
+        defer { undo.enableUndoRegistration() }
+        view.setSelectedRange(NSRange(location: 0, length: 2))
+        view.insertText("「", replacementRange: implicitRange)
+        #expect(view.string == source)
+        #expect(view.selectedRange().length == 2)
+    }
+
+    @Test func refusedAutomaticPairDoesNotInsertJustAnOpener() throws {
+        let source = String(repeating: "x", count: EditorSourceAdmission.maximumParagraphBytes - 1)
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
+                                                 automaticPairs: true), in: scroll)
+        let caret = NSRange(location: 0, length: 0)
+        view.setSelectedRange(caret)
+        view.insertText("(", replacementRange: implicitRange)
+        let unchanged = SourceEquality.matches(view.string, source)
+        #expect(unchanged)
+        #expect(view.selectedRange() == caret)
+        #expect(view.undoManager?.canUndo == false)
+    }
+
+    @Test func refusedListEditsAndPairedDeleteDoNotFallThroughToNativeEdits() throws {
+        let source = "  - list\n()"
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        TextKitEditor.setDisplayPreferences(.init(wraps: true, invisibles: false, spelling: false, tabWidth: 4,
+                                                 automaticPairs: true), in: scroll)
+        let undo = try #require(view.undoManager)
+        undo.disableUndoRegistration()
+        defer { undo.enableUndoRegistration() }
+        let caret = NSRange(location: 8, length: 0)
+        view.setSelectedRange(caret)
+        view.insertNewline(nil)
+        try #require(view.string == source && view.selectedRange() == caret)
+        view.insertTab(nil)
+        try #require(view.string == source && view.selectedRange() == caret)
+        view.insertBacktab(nil)
+        try #require(view.string == source && view.selectedRange() == caret)
+        let insidePair = NSRange(location: 10, length: 0)
+        view.setSelectedRange(insidePair)
+        view.deleteBackward(nil)
+        #expect(view.string == source && view.selectedRange() == insidePair)
+    }
+}
+
+extension TextKitEditorTests {
+    @Test func markedInputAtRecoveryLimitKeepsItsCandidateAfterAnOversizedCommit() throws {
+        let line = String(repeating: "a", count: 1023) + "\n"
+        let source = String(repeating: line, count: EditorSourceAdmission.maximumEditBytes / 1024)
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: nil)
+        let window = makeWindow(containing: scroll)
+        defer { window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 0, length: 3))
+        setMarkedText("か", in: view)
+        try #require(view.hasMarkedText())
+        let marked = view.markedRange()
+        let selection = view.selectedRange()
+        view.insertText("仮名", replacementRange: implicitRange)
+        #expect(view.hasMarkedText() && view.markedRange() == marked)
+        #expect(view.selectedRange() == selection)
+        let kept = SourceEquality.matches(view.string, "か" + source.dropFirst(3))
+        #expect(kept)
+        view.insertText("仮", replacementRange: implicitRange)
+        #expect(!view.hasMarkedText())
+        let committed = SourceEquality.matches(view.string, "仮" + source.dropFirst(3))
+        #expect(committed)
+        let undo = try #require(view.undoManager)
+        try #require(undo.canUndo)
+        undo.undo()
+        let restored = SourceEquality.matches(view.string, source)
+        #expect(restored)
+    }
+
+    @Test func oversizedPasteIsRefusedBeforeChangingTheSelectionOrUndo() throws {
+        let source = "原文"
+        var limits: [EditorSourceAdmission.Rejection] = []
+        let coordinator = TextKitEditor(initialText: source) { _ in Issue.record("Unexpected edit") }
+            .onNativeEditLimitExceeded { limits.append($0) }.makeCoordinator()
+        let scroll = TextKitEditor.makeScrollView(initialText: source, coordinator: coordinator)
+        let window = makeWindow(containing: scroll)
+        defer { TextKitEditor.dismantleNSView(scroll, coordinator: coordinator); window.contentView = nil }
+        let view = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(view))
+        let range = NSRange(location: 0, length: 2)
+        view.setSelectedRange(range)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let line = String(repeating: "a", count: 1023) + "\n"
+        let huge = String(repeating: line, count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
+        try #require(board.setString(huge, forType: .string))
+        #expect(!view.readSelection(from: board))
+        let unchanged = SourceEquality.matches(view.string, source)
+        #expect(unchanged)
+        #expect(view.selectedRange() == range)
+        #expect(view.undoManager?.canUndo == false)
+        #expect(limits == [.recoveryCapacityExceeded])
+    }
+}

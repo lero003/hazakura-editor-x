@@ -104,16 +104,32 @@ package struct ManuscriptOutline {
         return first..<(last + 1)
     }
 
+    // A shortcut reference can depend on a definition outside the selection.
+    private var references: (lines: IndexSet, labels: Set<String>) {
+        var lines = IndexSet()
+        var labels = Set<String>()
+        guard source.contains("]:") else { return (lines, labels) }
+        for i in rows.indices where !rows[i].protected {
+            if let label = ManuscriptInlineCode.referenceDefinition(in: rows[i].body) {
+                lines.insert(i)
+                labels.insert(label)
+            }
+        }
+        return (lines, labels)
+    }
+
     package func tidy(selection: NSRange) -> MarkdownWritingAssist.Edit? {
         guard Range(selection, in: source) != nil, let chosen = selectedRows(selection) else { return nil }
         let first = rows[chosen.lowerBound], last = rows[chosen.upperBound - 1]
         let range = NSRange(location: first.line.start, length: last.line.end - first.line.start)
         var previousLevel = rows[..<chosen.lowerBound].last(where: { $0.level > 0 })?.level ?? 0
         var previousBlank = chosen.lowerBound > 0 && rows[chosen.lowerBound - 1].body.allSatisfy { $0.isWhitespace }
+        let references = self.references
         var output = ""
-        for row in rows[chosen] {
+        for i in chosen {
+            let row = rows[i]
             let ending = row.ending
-            if row.protected {
+            if row.protected || references.lines.contains(i) {
                 output += row.body + ending
                 previousBlank = false
                 continue
@@ -132,7 +148,7 @@ package struct ManuscriptOutline {
                 let rest = body.dropFirst(indent.count)
                 let trailing = rest.reversed().prefix { $0 == " " }.count
                 let prose = String(rest.dropLast(trailing))
-                body = indent + ManuscriptInlineCode(prose).transform(prose) {
+                body = indent + ManuscriptInlineCode.transformProse(prose, references: references.labels) {
                     $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
                 }
                 output += body + (trailing >= 2 ? "  " : "") + ending
@@ -148,19 +164,48 @@ package struct ManuscriptOutline {
 extension ManuscriptOutline {
     package enum Format { case ruby, indent, promote, demote }
 
+    // Look beyond the selection: a user can convert just one row of a table
+    // whose header and delimiter are outside it. Outer pipes are optional.
+    private var tableLines: IndexSet {
+        var lines = IndexSet()
+        var inTable = false
+        for i in rows.indices {
+            let row = rows[i]
+            guard !row.protected, row.level == 0, !row.body.allSatisfy(\.isWhitespace) else {
+                inTable = false
+                continue
+            }
+            // Short rows can omit their trailing cells, including every pipe.
+            // Keep the context until a blank line or a new block.
+            guard row.body.utf8.contains(124) else { continue }
+            if !inTable, i > 0, !rows[i - 1].protected, rows[i - 1].level == 0, rows[i - 1].body.utf8.contains(124),
+               row.body.utf8.contains(45),
+               row.body.utf8.allSatisfy({ [9, 32, 45, 58, 62, 124].contains($0) }) {
+                lines.insert(i - 1)
+                inTable = true
+            }
+            if inTable { lines.insert(i) }
+        }
+        return lines
+    }
+
     /// Applies to complete physical lines intersecting the selection, or the draft at a caret.
     package func format(_ kind: Format, selection: NSRange) -> MarkdownWritingAssist.Edit? {
         guard let indices = selectedRows(selection) else { return nil }
         let chosen = rows[indices]
         guard let first = chosen.first, let last = chosen.last else { return nil }
         var result = ""
-        for row in chosen {
+        let tables = kind == .ruby ? tableLines : IndexSet()
+        let references = kind == .ruby ? self.references : (lines: IndexSet(), labels: Set<String>())
+        for index in indices {
+            let row = rows[index]
             var body = row.body
-            if !row.protected && !body.isEmpty {
+            if !row.protected && !body.isEmpty && !references.lines.contains(index) {
                 switch kind {
                 case .ruby:
-                    body = ManuscriptInlineCode(body).transform(body) {
-                        $0.replacingOccurrences(of: #"[｜|]([^｜|《》<>\s&]+)《([^《》<>\s&]+)》"#,
+                    let marker = tables.contains(index) ? #"(?<!\\)｜"# : #"(?<!\\)[｜|]"#
+                    body = ManuscriptInlineCode.transformProse(body, references: references.labels) {
+                        $0.replacingOccurrences(of: marker + #"([^｜|《》<>\s&]+)《([^|《》<>\s&]+)》"#,
                             with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
                     }
                 case .indent:

@@ -21,6 +21,10 @@ extension WorkspaceSession {
             if case .editRescue = basis { return true }
             return false
         }
+
+        var mayExceedOpenLimit: Bool {
+            get async { await encoding.exceedsOpenLimit(for: source) }
+        }
     }
     var canOutputSelectedSource: Bool {
         guard let id = tabs.selectedID else { return false }
@@ -114,19 +118,44 @@ extension WorkspaceSession {
 
     func writeRequestedCopy(
         _ requestID: UUID, to destination: URL,
-        using writer: @Sendable (String, SelectedTextFile.Encoding, URL) async throws -> Void = SelectedTextCopyWriter.write
+        using writer: (@Sendable (String, SelectedTextFile.Encoding, URL) async throws -> Void)? = nil
     ) async {
         guard let request = saveCopyRequest, request.id == requestID, !isWritingCopy else { return }
         defer { isWritingCopy = false; saveCopyRequest = nil }
         guard !Task.isCancelled, validateSaveCopySource(request) else { return }
         isWritingCopy = true
         do {
-            try await writer(request.source, request.encoding, destination)
+            let verifiedBytes: Int?
+            if let writer {
+                try await writer(request.source, request.encoding, destination)
+                verifiedBytes = nil
+            } else {
+                let publication = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                    source: request.source, encoding: request.encoding, to: destination
+                )
+                guard case .verified(let count) = publication else {
+                    fileNotice = request.language.title(
+                        "コピーを作成しましたが、内容を確認できません。タブを閉じずに保存先を確認してください。",
+                        "The copy was created but couldn't be verified. Keep this tab open and check the destination.",
+                        "こぴーをつくりましたが、なかみをかくにんできません。たぶをとじずにほぞんさきをかくにんしてください。")
+                    return
+                }
+                verifiedBytes = count
+            }
             // A successful return means the new file was published. Rescue does not certify a model revision.
             switch request.basis {
             case .document(let revision):
                 if tabs.tabs.contains(where: { $0.id == request.documentID }) {
                     copyWrittenRevisions[request.documentID] = revision
+                    if let verifiedBytes {
+                        verifiedCopyRevisions[request.documentID] = revision
+                        if verifiedBytes > SelectedTextFile.byteLimit {
+                            fileNotice = request.language.title(
+                                "コピーの保存と内容の確認が完了しました。10 MiBを超えるため、このアプリで開くには分割が必要です。",
+                                "Copy saved and verified. Split it before reopening here because it exceeds 10 MiB.",
+                                "こぴーのほぞんとかくにんがおわりました。10 MiBをこえるため、ここでひらくにはわけてください。")
+                        }
+                    }
                 }
             case .editRescue(let commitID):
                 // Writing suspends; do not attach proof of this copy to a different adoption.
@@ -139,7 +168,12 @@ extension WorkspaceSession {
             // The writer only reports cancellation before publishing the new file.
         } catch {
             let language = request.language
-            if case .legacyJapanese = request.encoding, error as? SelectedTextCopyWriter.WriteError == .invalidText {
+            if error as? SelectedTextCopyWriter.WriteError == .tooLarge {
+                fileNotice = request.language.title(
+                    "コピーの上限を超えました。UTF-8で保存するか、原稿を分けてください。編集内容は残っています。",
+                    "The copy is too large. Choose UTF-8 or split the draft. Your edits are still open.",
+                    "こぴーがおおきすぎます。UTF-8でほぞんするか、げんこうをわけてください。へんしゅうはのこっています。")
+            } else if case .legacyJapanese = request.encoding, error as? SelectedTextCopyWriter.WriteError == .invalidText {
                 let encoding = request.encoding.displayName(in: language)
                 fileNotice = language.title(
                     "\(encoding)で表せない文字、またはテキストとして扱えない文字が含まれています。原稿は変更していません。",

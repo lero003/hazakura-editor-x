@@ -32,8 +32,8 @@ package struct WorkspaceBookSelection: Sendable {
         async throws -> WorkspaceBookChapter {
         try Task.checkCancellation()
         guard orderedEntryIDs.contains(id) else { throw SelectedFolderCatalog.ScanError.entryNotListed }
-        let source = try root.readWorkspaceEntry(id, in: trail[...], from: url, byteLimit: SelectedTextFile.byteLimit,
-                                                 beforePathRevalidation: beforePathRevalidation).file.source
-        return try await WorkspaceBookChapter.project(source)
+        let file = try root.readWorkspaceEntry(id, in: trail[...], from: url, byteLimit: SelectedTextFile.byteLimit,
+                                               beforePathRevalidation: beforePathRevalidation).file
+        return try await WorkspaceBookChapter.project(file.source, isHTMLDocument: MarkdownPreview.isHTMLDocument(named: file.name))
     }
 }

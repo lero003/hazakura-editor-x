@@ -107,10 +107,12 @@ struct WorkspaceRecoveryTests {
         #expect(try await session.recoveryCandidates() == [stored])
     }
 
-    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines])
+    @Test(arguments: [EditorSourceAdmission.Rejection.paragraphTooLong, .tooManyLines, .recoveryCapacityExceeded])
     func rejectsRecoveryBeyondEditorLimitsWithoutConsumingIt(_ rejection: EditorSourceAdmission.Rejection) async throws {
         let source = switch rejection {
         case .paragraphTooLong: String(repeating: "あ", count: EditorSourceAdmission.maximumParagraphBytes / 3 + 1)
+        case .recoveryCapacityExceeded:
+            String(repeating: String(repeating: "a", count: 1023) + "\n", count: EditorSourceAdmission.maximumEditBytes / 1024) + "a"
         case .tooManyLines: String(repeating: "\r\n", count: EditorSourceAdmission.maximumLineCount)
         }
         let draft = RecoveryDraft(id: UUID(), revision: 2, source: source)

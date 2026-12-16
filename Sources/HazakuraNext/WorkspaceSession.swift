@@ -120,8 +120,12 @@ final class WorkspaceSession {
                 copyWrittenRevisions[id] = nil
             }
             let liveIDs = Set(tabs.tabs.map(\.id))
+            verifiedCopyRevisions = verifiedCopyRevisions.filter { liveIDs.contains($0.key) }
             for id in draftTabTitles.keys where !liveIDs.contains(id) { draftTabTitles[id] = nil }
             backedUpRevisions = backedUpRevisions.filter { liveIDs.contains($0.key) }
+            for id in automaticBackupProblems.keys where tabs.recoveryDraft(for: id) == nil {
+                automaticBackupProblems[id] = nil
+            }
             manuscriptImages.retainDocuments(liveIDs)
             for id in openedPaths.keys where !liveIDs.contains(id) { openedPaths[id] = nil }
             for id in originalLocationCodes.keys where !liveIDs.contains(id) { originalLocationCodes[id] = nil }
@@ -211,8 +215,8 @@ final class WorkspaceSession {
     var quickOpenSelection: QuickOpenSelection?
     var activeQuickOpenID: UUID?
     // No scope: closing just the sidebar may release access, not the session's metadata.
-    // A partial resume never replaces the last complete record.
-    @ObservationIgnored var workspaceTabHistoryTarget: (components: [String], fingerprint: Data)?
+    // The current order and the paths still awaiting verification are independent.
+    @ObservationIgnored var workspaceTabHistoryTarget: WorkspaceTabHistoryTarget?
     @ObservationIgnored var initialEditorPositions: [UUID: EditorResumePosition] = [:]
     var folderCatalogRequest: UUID? { pendingFolderCatalog?.id }
     let sidebar = WorkspaceSidebarState()
@@ -229,6 +233,8 @@ final class WorkspaceSession {
     var saveCopyRequest: SaveCopyRequest?
     // A live-tab record of successful writes, not a saved-document baseline or a URL.
     var copyWrittenRevisions: [UUID: UInt64] = [:]
+    // Only copies read back at publication can stand in for a damaged recovery store.
+    var verifiedCopyRevisions: [UUID: UInt64] = [:]
     var exportRequest: ExportRequest?
     @ObservationIgnored var cancelActiveExportRenderer: (() -> Void)?
     var comparisonRequest: ComparisonRequest?
@@ -395,7 +401,7 @@ final class WorkspaceSession {
 
     var paletteChoice: Appearance = .system
 
-    var automaticBackupNotice: String?
+    var automaticBackupProblems: [UUID: AutomaticBackupProblem] = [:]
     var backedUpRevisions: [UUID: UInt64] = [:]
 }
 
@@ -414,6 +420,15 @@ extension WorkspaceSession {
     func bindOriginalAccess(_ access: SelectedOpenAccess, to id: UUID) {
         selectedOriginalAccess[id] = access
         originalAccessNeedsReselection.remove(id)
+        // A later, successful open at a skipped path supersedes that retry,
+        // even if the user closes this tab again before quitting.
+        if var target = workspaceTabHistoryTarget, !target.retry.isEmpty,
+           let path = RecentWorkspaceStore.relativeComponents(of: access.url, below: target.components),
+           target.retry.contains(where: { $0.components == path }) {
+            target.retry.removeAll { $0.components == path }
+            target.skippedAll = false
+            workspaceTabHistoryTarget = target
+        }
     }
 
     func releaseOriginalAccess(for id: UUID) {

@@ -27,6 +27,16 @@ package enum MarkdownHTMLExport {
         return try renderDocument(blocks)
     }
 
+    @concurrent
+    package static func projectedHTMLDocument(_ source: String) async throws -> [MarkdownPreview.Block] {
+        try await requireBlocks(MarkdownPreview.renderHTMLText(source, for: .export))
+    }
+
+    @concurrent
+    package static func renderHTMLDocument(_ source: String) async throws -> String {
+        try await renderDocument(projectedHTMLDocument(source))
+    }
+
     /// Embeds only the previously selected, decoded raster at its exact projected position.
     @concurrent
     package static func renderIncludingFigure(
@@ -64,6 +74,8 @@ package enum MarkdownHTMLExport {
         return selected
     }
 
+    package static let capturedImageLimit = 16
+
     package struct CapturedImage: Sendable {
         package let blockIndex: Int
         package let destination: URL
@@ -86,7 +98,7 @@ package enum MarkdownHTMLExport {
     @concurrent package static func prepareAssets(source: String, captures: [CapturedImage]) async throws
         -> (blocks: [MarkdownPreview.Block], assets: [RasterAsset]) {
         let blocks = try await requireBlocks(MarkdownPreview.renderForExport(source, includesSiblingImages: true))
-        guard captures.count <= 16 else { throw ExportError.tooLarge }
+        guard captures.count <= capturedImageLimit else { throw ExportError.tooLarge }
         var assets: [RasterAsset] = []
         var bytes = 0
         for capture in captures {

@@ -18,9 +18,13 @@ extension WorkspaceSession {
     }
 
     var selectedDocumentIsHTML: Bool {
-        guard let tab = tabs.selectedTab,
-              let name = tab.originalSaveBaseline?.name ?? tab.selectedFile?.name ?? tab.copyOrigin?.name else { return false }
-        return ["html", "htm"].contains((name as NSString).pathExtension.lowercased())
+        guard let tab = tabs.selectedTab else { return false }
+        return Self.isHTMLDocument(tab)
+    }
+
+    static func isHTMLDocument(_ tab: ScratchTabs.Tab) -> Bool {
+        guard let name = tab.originalSaveBaseline?.name ?? tab.selectedFile?.name ?? tab.copyOrigin?.name else { return false }
+        return MarkdownPreview.isHTMLDocument(named: name)
     }
 
     var canSearchPreview: Bool {
@@ -186,14 +190,18 @@ extension WorkspaceSession {
                 }
                 let result = try await snapshot.read(hit.id, from: rootAccess.url)
                 guard isCurrent() else { return }
-                if let existing = self.openTab(matching: result.file) {
-                    _ = self.activateTab(existing.id)
+                switch self.openTab(matching: result.file, at: result.url) {
+                case .otherName:
+                    self.fileNotice = Self.otherOpenNameNotice(language)
+                    return
+                case .exact(let existing):
+                    guard self.activateTab(existing.id) else { return }
                     if let id = self.markdownPreview?.id { self.dismissPresentation(id) }
-                    if let held = self.selectedOriginalAccess[existing.id], SourceEquality.matches(held.url.path, result.url.path),
-                       let change = self.reopenedDiskChange(for: existing, disk: result.file, language: language) {
+                    if let change = self.reopenedDiskChange(for: existing, disk: result.file, language: language) {
                         self.currentFileNotice = .reopenedDiskChange(change)
                     }
                     return
+                case .none: break
                 }
                 if self.selectedOriginalAccess.values.contains(where: { $0.url.pathComponents == result.url.pathComponents }) {
                     self.fileNotice = language.title("同じ場所の原稿が開いています。開いているタブで原本の版を確認してください。",

@@ -324,3 +324,95 @@ struct WorkspaceSavedHistoryTests {
         }
     }
 }
+
+extension WorkspaceSavedHistoryTests {
+    @Test func automaticBackupFailureStaysWithItsTabUntilItRecovers() async throws {
+        try await withFixture { fixture in
+            let domain = "dev.hazakura.editor.test.auto-backup." + UUID().uuidString
+            defer { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+            let prefs = try #require(AppearancePreferenceStore(suiteName: domain))
+            var options = WritingOptions()
+            options.automaticBackups = true
+            prefs.saveWritingOptions(options)
+            let session = WorkspaceSession(source: "", recovery: fixture.queue, appearanceStore: prefs,
+                                           savedVersionHistoryStore: fixture.history)
+            session.window = fixture.window
+            let first = try await openForEditing(fixture.file, in: session)
+            let line = String(repeating: "a", count: 1023) + "\n"
+            session.applyCommittedSource(String(repeating: line, count: 1_024) + "b", to: first)
+            await session.checkpointAutomaticBackup()
+            #expect(session.selectedAutomaticBackupNotice?.contains("1 MiB") == true)
+            let other = fixture.directory.appending(path: "another.md")
+            try Data("原本".utf8).write(to: other)
+            let second = try await openForEditing(other, in: session)
+            session.applyCommittedSource("新しい版", to: second)
+            await session.checkpointAutomaticBackup()
+            #expect(session.backedUpRevisions[second] != nil)
+            #expect(session.selectedAutomaticBackupNotice == nil)
+            #expect(session.automaticBackupNotice != nil)
+            prefs.saveMenuLanguage(.english)
+            #expect(session.automaticBackupNotice?.contains("another tab") == true)
+            session.selectTab(first)
+            #expect(session.selectedAutomaticBackupNotice?.contains("1 MiB") == true)
+            #expect(session.automaticBackupNotice?.contains("last automatic backup") == true)
+            prefs.saveMenuLanguage(.kana)
+            #expect(session.automaticBackupNotice?.contains("じどうばっくあっぷ") == true)
+            session.applyCommittedSource("短縮", to: first)
+            await session.checkpointAutomaticBackup()
+            #expect(session.automaticBackupNotice == nil)
+            #expect(session.backedUpRevisions[first] != nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func damagedHistoryDoesNotOrphanTheHealthyArchive(_ automaticIsDamaged: Bool) async throws {
+        try await withFixture { fixture in
+            let session = fixture.makeSession()
+            let id = try await openForEditing(fixture.file, in: session)
+            let initial = try #require(session.tabs.selectedTab?.originalSaveBaseline)
+            let previous = try SavedVersionHistory.DocumentKey(exactFileURL: fixture.file, version: initial.version)
+            let manual = fixture.history
+            let auto = manual.automaticArchive
+            _ = try await manual.record("過去の保存版", for: previous, at: .now)
+            _ = try await auto.record("過去の自動版", for: previous, at: .now)
+            let manifest = fixture.historyDirectory.appending(path: automaticIsDamaged ? "automatic.manifest" : "versions.manifest")
+            let damaged = Data("broken".utf8)
+            try damaged.write(to: manifest)
+            session.applyCommittedSource("変更", to: id)
+            let save = try #require(session.requestOriginalSave())
+            await save.value
+            let file = try await SelectedTextFile.read(from: fixture.file)
+            let current = try SavedVersionHistory.DocumentKey(exactFileURL: fixture.file, version: file.version)
+            let healthy = automaticIsDamaged ? manual : auto
+            #expect(current != previous)
+            #expect(file.source == "変更")
+            #expect(try await healthy.versions(for: previous).isEmpty)
+            #expect(try await healthy.versions(for: current).map(\.source) == [automaticIsDamaged ? "過去の保存版" : "過去の自動版"])
+            #expect(try Data(contentsOf: manifest) == damaged)
+            #expect(session.fileNotice?.contains(automaticIsDamaged ? "自動バックアップ" : "保存版履歴") == true)
+        }
+    }
+}
+
+extension WorkspaceSavedHistoryTests {
+    @Test func aConfirmationFromBeforeAnOriginalSaveCannotRemoveReboundManualHistory() async throws {
+        try await withFixture { fixture in
+            let session = fixture.makeSession()
+            let id = try await openForEditing(fixture.file, in: session)
+            let before = try #require(session.tabs.selectedTab?.originalSaveBaseline)
+            let key = try SavedVersionHistory.DocumentKey(exactFileURL: fixture.file, version: before.version)
+            _ = try await fixture.history.record(before.source, for: key, at: .now)
+            let prior = try #require(try await fixture.history.manualInventory().first)
+            session.applyCommittedSource("次の保存版", to: id)
+            await (try #require(session.requestOriginalSave())).value
+            let current = try #require(try await fixture.history.manualInventory().first)
+            #expect(current.id == prior.id)
+            #expect(current != prior)
+            #expect(try await !fixture.history.removeConfirmedManualVersion(prior))
+            #expect(try await fixture.history.manualInventory() == [current])
+            #expect(try await fixture.history.removeConfirmedManualVersion(current))
+            #expect(try await fixture.history.manualInventory().isEmpty)
+            #expect(try await SelectedTextFile.read(from: fixture.file).source == "次の保存版")
+        }
+    }
+}

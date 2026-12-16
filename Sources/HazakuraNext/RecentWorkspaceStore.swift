@@ -59,9 +59,16 @@ struct RecentWorkspaceStore {
             let position: Position?
             let legacyVersion: LegacyVersion?
         }
+        // Older versions only saved "tabs". Keep the current ordered tabs
+        // and unverified retry metadata separate under one root identity.
+        private enum CodingKeys: String, CodingKey {
+            case rootFingerprint, current = "tabs", retry, selectedIndex
+        }
         let rootFingerprint: Data
-        let tabs: [Tab]
+        let current: [Tab]
+        let retry: [Tab]?
         let selectedIndex: Int?
+        var tabs: [Tab] { current + (retry ?? []) }
     }
 
     private nonisolated static let bookmarkLimit = 64 * 1024
@@ -116,8 +123,9 @@ struct RecentWorkspaceStore {
         guard let data = defaults.persistentDomain(forName: domain)?[Self.tabsKey] as? Data,
               data.count <= Self.tabsLimit,
               let saved = try? PropertyListDecoder().decode(SavedTabs.self, from: data),
-              saved.rootFingerprint == rootFingerprint, saved.tabs.count <= ScratchTabs.limit,
-              saved.selectedIndex.map(saved.tabs.indices.contains) != false,
+              saved.rootFingerprint == rootFingerprint, saved.current.count <= ScratchTabs.limit,
+              (saved.retry?.count ?? 0) <= ScratchTabs.limit,
+              saved.selectedIndex.map(saved.current.indices.contains) != false,
               saved.tabs.allSatisfy({ tab in
                   tab.fingerprint.count == 32 && tab.legacyVersion.map({ $0.diskFingerprint.count == 32 }) != false &&
                       (1...WorkspaceSession.sidebarFolderDepthLimit + 1).contains(tab.components.count) &&
@@ -126,22 +134,29 @@ struct RecentWorkspaceStore {
         return saved
     }
 
-    func saveTabs(_ tabs: [SavedTabs.Tab], selectedIndex: Int?, rootFingerprint: Data) {
-        guard rootFingerprint == load()?.folderFingerprint else { return }
-        let saved = SavedTabs(rootFingerprint: rootFingerprint, tabs: tabs, selectedIndex: selectedIndex)
-        guard let data = try? PropertyListEncoder().encode(saved), data.count <= Self.tabsLimit else { return }
-        defaults.set(data, forKey: Self.tabsKey)
+    func saveTabs(_ tabs: [SavedTabs.Tab], selectedIndex: Int?, rootFingerprint: Data, retry: [SavedTabs.Tab] = []) {
+        guard rootFingerprint == load()?.folderFingerprint, tabs.count <= ScratchTabs.limit,
+              selectedIndex.map(tabs.indices.contains) != false else { return }
+        // Keep at most one additional window of retries. Current tabs take
+        // precedence even when long component names approach the byte cap.
+        var pending = Array(retry.prefix(ScratchTabs.limit))
+        while true {
+            let saved = SavedTabs(rootFingerprint: rootFingerprint, current: tabs,
+                                  retry: pending.isEmpty ? nil : pending, selectedIndex: selectedIndex)
+            guard let data = try? PropertyListEncoder().encode(saved) else { return }
+            if data.count <= Self.tabsLimit {
+                defaults.set(data, forKey: Self.tabsKey)
+                return
+            }
+            guard !pending.isEmpty else { return }
+            pending.removeLast()
+        }
     }
 
     /// Store only relative metadata for a file already associated with an editable tab.
     static func savedTab(for file: SelectedTextFile, at url: URL, below rootPath: [String],
                          position: EditorResumePosition?) -> SavedTabs.Tab? {
-        guard url.isFileURL else { return nil }
-        let path = url.pathComponents
-        guard path.count > rootPath.count, path.starts(with: rootPath),
-              path.count - rootPath.count <= WorkspaceSession.sidebarFolderDepthLimit + 1 else { return nil }
-        let components = path.dropFirst(rootPath.count).map { Data($0.utf8) }
-        guard components.allSatisfy(SelectedFolderCatalog.permitsListedName) else { return nil }
+        guard let components = relativeComponents(of: url, below: rootPath) else { return nil }
         let legacyVersion: SavedTabs.Tab.LegacyVersion?
         if case let .legacyJapanese(encoding) = file.format.encoding {
             legacyVersion = .init(encoding: .init(encoding), diskFingerprint: file.workspacePositionFingerprint)
@@ -153,6 +168,15 @@ struct RecentWorkspaceStore {
         }
         return SavedTabs.Tab(components: components, fingerprint: file.workspaceTabFingerprint,
                              position: savedPosition, legacyVersion: legacyVersion)
+    }
+
+    static func relativeComponents(of url: URL, below rootPath: [String]) -> [Data]? {
+        guard url.isFileURL else { return nil }
+        let path = url.pathComponents
+        guard path.count > rootPath.count, path.starts(with: rootPath, by: SourceEquality.matches),
+              path.count - rootPath.count <= WorkspaceSession.sidebarFolderDepthLimit + 1 else { return nil }
+        let components = path.dropFirst(rootPath.count).map { Data($0.utf8) }
+        return components.allSatisfy(SelectedFolderCatalog.permitsListedName) ? components : nil
     }
 
     /// Walk only the listed components leading to one saved tab, never search below the root.
