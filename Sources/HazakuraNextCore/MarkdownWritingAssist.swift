@@ -158,7 +158,7 @@ package enum MarkdownWritingAssist {
         private var open: OpenFence?
 
         /// Measure indentation after consuming the quote and list markers.
-        /// nil means the line belongs to a fence, including its delimiters.
+        /// nil means a fenced code or raw HTML block, including its delimiters.
         mutating func consume(_ line: String, continuingParagraph: Bool) -> Content? {
             let bytes = line[...].utf8
             let previous = containers
@@ -167,7 +167,8 @@ package enum MarkdownWritingAssist {
             // across its next marker. Blank lines and fences still end it.
             let atLimit = containers.count == containerLimit
             guard let (prefix, startsContainer) = advanceBlockState(
-                for: bytes, containers: &containers, openFence: &open, isTargetLine: false
+                for: bytes, containers: &containers, openFence: &open, isTargetLine: false,
+                continuingParagraph: continuingParagraph
             ) else { return nil }
             // All characters consumed by the block scanner are ASCII.
             var scanner = prefix
@@ -309,9 +310,9 @@ package enum MarkdownWritingAssist {
         case list(minIndent: Int)
     }
 
-    private struct OpenFence {
-        let char: UInt8
-        let count: Int
+    private enum OpenFence {
+        case code(char: UInt8, count: Int)
+        case html(end: String)
     }
 
     private struct LineScanner {
@@ -402,9 +403,28 @@ package enum MarkdownWritingAssist {
             return true
         }
 
+        // Explicitly terminated HTML blocks end the paragraph even when
+        // they close on the same line. Inline markup never enters this state.
+        var htmlBlockEnd: String? {
+            var scan = self
+            guard scan.consumeIndent(upTo: 4) < 4, scan.index < line.endIndex, line[scan.index] == 60 else { return nil }
+            let start = String(decoding: line[scan.index...].prefix(12), as: UTF8.self)
+            if start.hasPrefix("<!--") { return "-->" }
+            if start.hasPrefix("<?") { return "?>" }
+            if start.hasPrefix("<![CDATA[") { return "]]>" }
+            let name = start.dropFirst().prefix { $0.isASCII && $0.isLetter }.lowercased()
+            guard ["pre", "script", "style", "textarea"].contains(name) else { return nil }
+            if let next = start.dropFirst(name.count + 1).first, !" \t>".contains(next) { return nil }
+            return "</" + name + ">"
+        }
+
+        func containsHTMLTerminator(_ end: String) -> Bool {
+            String(decoding: line[index...], as: UTF8.self).range(of: end, options: .caseInsensitive) != nil
+        }
+
         /// Consumes a CommonMark list item marker and returns the relative minimum
         /// content indent required for continuation lines of that item.
-        mutating func consumeListMarkerIfPresent() -> Int? {
+        mutating func consumeListMarkerIfPresent(interruptingParagraph: Bool) -> Int? {
             let saved = self
             let leadingSpaces = consumeIndent(upTo: 4)
             guard leadingSpaces <= 3, pendingSpaces == 0, index < line.endIndex else {
@@ -423,12 +443,14 @@ package enum MarkdownWritingAssist {
                 markerWidth = 1
             } else if (0x30...0x39).contains(first) {
                 var digits = 0
+                var number = 0
                 while index < line.endIndex, (0x30...0x39).contains(line[index]), digits < 9 {
+                    number = number * 10 + Int(line[index] - 48)
                     index = line.index(after: index)
                     physicalColumn += 1
                     digits += 1
                 }
-                guard digits > 0, index < line.endIndex else {
+                guard digits > 0, index < line.endIndex, !interruptingParagraph || number == 1 else {
                     self = saved
                     return nil
                 }
@@ -446,6 +468,10 @@ package enum MarkdownWritingAssist {
             }
 
             // A list marker must be followed by whitespace/tab or end of line.
+            if interruptingParagraph && isBlankRemainder {
+                self = saved
+                return nil
+            }
             if index == line.endIndex {
                 return leadingSpaces + markerWidth + 1
             }
@@ -560,7 +586,8 @@ package enum MarkdownWritingAssist {
         for line: Substring.UTF8View,
         containers: inout [BlockContainer],
         openFence: inout OpenFence?,
-        isTargetLine: Bool
+        isTargetLine: Bool,
+        continuingParagraph: Bool? = nil
     ) -> (LineScanner, Bool)? {
         var scanner = LineScanner(line)
         var matchedCount = 0
@@ -584,7 +611,11 @@ package enum MarkdownWritingAssist {
             }
         }
 
+        var interrupts = continuingParagraph == true
         if matchedCount < containers.count {
+            // An existing list can advance to item 2. A new ordered list
+            // can interrupt paragraph text only when it starts at 1.
+            if case .list = containers[matchedCount] { interrupts = false }
             containers.removeLast(containers.count - matchedCount)
             openFence = nil
         }
@@ -593,11 +624,12 @@ package enum MarkdownWritingAssist {
             if isTargetLine {
                 return nil
             }
-            if let delimiter = scanner.parseFenceDelimiter(),
-               delimiter.char == fence.char,
-               delimiter.count >= fence.count,
-               delimiter.isClosingCandidate {
-                openFence = nil
+            switch fence {
+            case .html(let end):
+                if scanner.containsHTMLTerminator(end) { openFence = nil }
+            case .code(let char, let count):
+                if let delimiter = scanner.parseFenceDelimiter(), delimiter.char == char,
+                   delimiter.count >= count, delimiter.isClosingCandidate { openFence = nil }
             }
             return nil
         }
@@ -608,12 +640,17 @@ package enum MarkdownWritingAssist {
                 containers.append(.quote)
                 continue
             }
-            if let listIndent = scanner.consumeListMarkerIfPresent() {
+            let interrupting = interrupts && containers.count == matchedCount
+            if let listIndent = scanner.consumeListMarkerIfPresent(interruptingParagraph: interrupting) {
                 containers.append(.list(minIndent: listIndent))
                 continue
             }
             if let delimiter = scanner.parseFenceDelimiter() {
-                openFence = OpenFence(char: delimiter.char, count: delimiter.count)
+                openFence = .code(char: delimiter.char, count: delimiter.count)
+                return nil
+            }
+            if continuingParagraph != nil, let end = scanner.htmlBlockEnd {
+                if !scanner.containsHTMLTerminator(end) { openFence = .html(end: end) }
                 return nil
             }
             break

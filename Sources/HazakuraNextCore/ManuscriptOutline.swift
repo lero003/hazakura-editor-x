@@ -126,7 +126,8 @@ package struct ManuscriptOutline {
                 previousBlank = false
                 continue
             }
-            let blank = row.body.allSatisfy { $0 == " " || $0 == "\t" || $0 == "　" }
+            // U+3000 is content in a code span, link title or HTML attribute.
+            let blank = !references.startsInProtectedSpan(i) && row.body.allSatisfy { $0 == " " || $0 == "\t" || $0 == "　" }
             if !blank {
                 var body = references.transformProse(row, at: i, tidy: true) {
                     $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)

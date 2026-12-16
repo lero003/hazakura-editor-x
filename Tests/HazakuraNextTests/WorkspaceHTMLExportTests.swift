@@ -960,6 +960,7 @@ extension WorkspaceHTMLExportTests {
         <!doctype html><title>omit-title</title><style>omit-style</style><script>omit-script</script>
         <article><p>冒頭の章</p></article><p>中間の段落</p><embed src="omit-embed.pdf">
         <p>終<wbr>章<ruby>桜<rp>(<rt>さくら<rp>)</ruby>末尾</p>
+        <p><ruby><rb>東京<rt>とう<wbr>きょう<rb>駅<rt>えき</ruby></p>
         """.utf8)
         try original.write(to: file)
         let sentinel = Data("previous output".utf8)
@@ -983,7 +984,7 @@ extension WorkspaceHTMLExportTests {
         try #require(session.completedExport?.id == id)
         let text = format == .pdf ? try #require(PDFDocument(data: bytes)?.string) : String(decoding: bytes, as: UTF8.self)
         var rest = text[...]
-        for word in ["冒頭の章", "中間の段落", "終章桜（さくら）末尾"] {
+        for word in ["冒頭の章", "中間の段落", "終章桜（さくら）末尾", "東京（とうきょう）駅（えき）"] {
             let range = try #require(rest.range(of: word))
             rest = rest[range.upperBound...]
         }

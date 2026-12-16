@@ -9,46 +9,49 @@ struct HTMLBodyNodes: Sequence, IteratorProtocol {
     ]
     private static let rubyParts: Set<String> = ["rb", "rp", "rt"]
 
-    private var current: xmlNodePtr?
+    private var pending: [xmlNodePtr] = []
     private var end: xmlNodePtr?
-    private var resume: [xmlNodePtr] = []
 
     init(_ first: xmlNodePtr?, followedBy rest: xmlNodePtr? = nil) {
-        current = first
-        if let rest { resume.append(rest) }
+        if let rest { pending.append(rest) }
+        if let first { pending.append(first) }
+    }
+
+    // Older parsers put following markup inside void elements. Traverse
+    // those children as siblings, without opening excluded subtrees.
+    private mutating func advance(_ node: xmlNodePtr, tag: String?) {
+        if let next = node.pointee.next { pending.append(next) }
+        if let tag, Self.voidElements.contains(tag), let child = node.pointee.children {
+            pending.append(child)
+        }
+    }
+
+    private static func tag(of node: xmlNodePtr) -> String? {
+        node.pointee.type == XML_ELEMENT_NODE ? String(cString: node.pointee.name) : nil
     }
 
     mutating func next() -> (node: xmlNodePtr, tag: String?, children: Self)? {
-        if current == end { current = nil }
-        guard let node = current ?? resume.popLast() else { return nil }
-        current = node.pointee.next
-        guard node.pointee.type == XML_ELEMENT_NODE else { return (node, nil, Self(nil)) }
-        let tag = String(cString: node.pointee.name)
-        var children = Self(node.pointee.children)
+        guard let node = pending.last, node != end else { return nil }
+        pending.removeLast()
+        let tag = Self.tag(of: node)
+        advance(node, tag: tag)
+        guard let tag, !Self.voidElements.contains(tag) else { return (node, tag, Self(nil)) }
 
-        // Older HTML parsers can nest the remainder of a paragraph under
-        // <wbr> or <embed>. Only void elements get this treatment. In
-        // particular, never promote the contents of scripts or templates.
-        var following: xmlNodePtr?
-        if Self.voidElements.contains(tag) {
-            following = children.current
-        } else if Self.rubyParts.contains(tag) {
-            // An omitted end tag closes at the next ruby part. Keep the
-            // fallback punctuation in rp and the reading in its own rt.
-            var child = children.current
-            while let part = child {
-                if part.pointee.type == XML_ELEMENT_NODE,
-                   Self.rubyParts.contains(String(cString: part.pointee.name)) {
-                    following = part
+        var children = Self(node.pointee.children)
+        if Self.rubyParts.contains(tag) {
+            // Find the next ruby part in logical sibling order, including
+            // parts after a wbr. Transfer its remaining siblings exactly once.
+            var cursor = children
+            while let part = cursor.pending.last {
+                let name = Self.tag(of: part)
+                if let name, Self.rubyParts.contains(name) {
+                    children.end = part
+                    pending.append(contentsOf: cursor.pending)
                     break
                 }
-                child = part.pointee.next
+                cursor.pending.removeLast()
+                cursor.advance(part, tag: name)
             }
-        }
-        if let following {
-            children.end = following
-            if let current, current != end { resume.append(current) }
-            current = following
         }
         return (node, tag, children)
     }

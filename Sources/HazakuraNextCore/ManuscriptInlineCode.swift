@@ -63,8 +63,8 @@ struct ManuscriptInlineCode {
     /// Offsets belong to the entire paragraph, including the line breaks
     /// and container prefixes (represented by the same number of spaces).
     /// Consume each construct before inspecting any punctuation inside it.
-    static func protectedRanges(in paragraph: String, references: Set<String>) -> [NSRange] {
-        guard paragraph.utf8.contains(91) || paragraph.utf8.contains(60) else {
+    static func protectedRanges(in paragraph: String, references: Set<String>, candidates: Set<String>) -> [NSRange] {
+        guard paragraph.utf8.contains(91) || paragraph.utf8.contains(60) || paragraph.contains("](") else {
             return ManuscriptInlineCode(paragraph).ranges
         }
         let code = codeCandidates(in: paragraph)
@@ -80,10 +80,11 @@ struct ManuscriptInlineCode {
             }
             ranges.append(NSRange(location: lower, length: end - lower))
         }
-        func defined(_ open: Int, _ close: Int) -> Bool {
-            guard !references.isEmpty, close > open + 1 else { return false }
+        func defined(_ open: Int, _ close: Int, shortcut: Bool = false) -> Bool {
+            guard !references.isEmpty || (shortcut && !candidates.isEmpty), close > open + 1 else { return false }
             let raw = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
-            return references.contains(normalizedLabel(raw))
+            let key = normalizedLabel(raw)
+            return references.contains(key) || (shortcut && candidates.contains(key))
         }
 
         // A rejected link can contain another real link. Allow a second
@@ -91,6 +92,7 @@ struct ManuscriptInlineCode {
         var destinationBudget = text.length * 2
         var i = 0, span = 0, depth = 0
         var opening: Int?
+        var possibleIdentifier: Int?
         scan: while i < text.length {
             while span < code.count && code[span].location < i { span += 1 }
             if span < code.count, code[span].location == i {
@@ -115,47 +117,57 @@ struct ManuscriptInlineCode {
                 i += 1
                 continue
             }
-            guard c == 93, depth > 0 else { i += 1; continue }
-            depth -= 1
-            let start = opening
+            guard c == 93 else { i += 1; continue }
+            let hasLabel = depth > 0
+            if hasLabel { depth -= 1 }
+            var start = opening
             opening = nil
-            let close = i
             i += 1
+            if hasLabel, i < text.length, text.character(at: i) == 91 {
+                // Only consume a resolved [text][id]. Otherwise scan the
+                // second bracket as display text, including code and tags.
+                guard let end = identifierEnd(in: text, after: i + 1) else {
+                    if let start, defined(start, i - 1) { protect(start, to: i) }
+                    continue
+                }
+                if end == i + 1, let start {
+                    protect(start, to: end + 1)
+                    guard defined(start, i - 1) else { continue }
+                } else {
+                    guard defined(i, end) else {
+                        // Keep an unfinished reference intact if it really
+                        // ends here. A subsequent inline URL takes priority.
+                        possibleIdentifier = i
+                        continue
+                    }
+                    protect(i, to: end + 1)
+                }
+                i = end + 1
+                start = nil
+            }
+
+            // Check every complete ](destination) outside code, escapes and
+            // markup, even if the opener was missed or the preceding label
+            // looked like a reference. No second scan or separate budget.
+            let close = i - 1
             if i < text.length, text.character(at: i) == 40 {
                 switch Destination.read(text, after: i + 1, budget: &destinationBudget) {
                 case .link(let end):
                     protect(close, to: end)
                     i = end
+                    continue
                 case .invalid:
-                    // Parenthesized prose can follow a shortcut reference.
-                    if let start, defined(start, close) { protect(start, to: i) }
+                    break // Parenthesized prose can follow a shortcut.
                 case .incomplete:
-                    // An unfinished or overly complex link can contain other
-                    // protected markup. Leave the ambiguous block suffix alone.
+                    guard start != nil || destinationBudget == 0 else { continue }
+                    // Leave the ambiguous block suffix alone.
                     protect(start ?? close, to: text.length)
                     break scan
                 }
-                continue
             }
-            if i < text.length, text.character(at: i) == 91 {
-                // [text][id] uses label escaping, not the rules for inline
-                // code or tags in the visible [text]. Consume the full pair
-                // before looking for an immediately adjacent link.
-                guard let end = identifierEnd(in: text, after: i + 1) else {
-                    if let start, defined(start, close) { protect(start, to: i) }
-                    continue
-                }
-                let following = end + 1 < text.length ? text.character(at: end + 1) : 0
-                if end == i + 1, let start {
-                    protect(start, to: end + 1)
-                    if defined(start, close) { i = end + 1 }
-                } else if defined(i, end) || (following != 40 && following != 91) {
-                    protect(i, to: end + 1)
-                    i = end + 1
-                }
-                continue
+            if let start, start == possibleIdentifier || defined(start, close, shortcut: true) {
+                protect(start, to: i)
             }
-            if let start, defined(start, close) { protect(start, to: i) }
         }
         return ranges
     }

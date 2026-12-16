@@ -244,8 +244,12 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(!editor.undo.canUndo)
     }
 
-    @Test(arguments: ["", "  夜"])
-    func tidySelectedImagePathPreservesRecoveryAndOnlyRecordsRealEdits(_ prose: String) async throws {
+    @Test(arguments: [
+        "- リスト\r\n    ![図](\r\n  <images/春  夏.png>)",
+        "![図\r\n2. 絵](<images/春  夏.png>)",
+        "[補足][記号 `]`](<images/春  夏.png>)"
+    ], ["", "  夜"])
+    func tidySelectedImagePathPreservesRecoveryAndOnlyRecordsRealEdits(_ link: String, _ prose: String) async throws {
         let parent = try #require(Self.canonicalPath(FileManager.default.temporaryDirectory))
         let fixture = URL(filePath: parent, directoryHint: .isDirectory)
             .appending(path: "hazakura-path-\(UUID())", directoryHint: .isDirectory)
@@ -254,7 +258,6 @@ struct WorkspaceMarkdownFormattingTests {
         defer { if Self.canonicalPath(fixture) == fixture.path { try? FileManager.default.removeItem(at: fixture) } }
         let store = DraftRecoveryStore(directory: fixture.appending(path: "recovery", directoryHint: .isDirectory))
         let queue = RecoveryCheckpointQueue(store: store)
-        let link = "- リスト\r\n    ![図](\r\n  <images/春  夏.png>)"
         let source = link + prose
         let session = WorkspaceSession(source: source, recovery: queue)
         let window = Self.makeWindow()

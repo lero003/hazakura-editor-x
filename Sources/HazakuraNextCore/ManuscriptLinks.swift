@@ -11,8 +11,9 @@ struct ManuscriptLinks {
     func startsInProtectedSpan(_ row: Int) -> Bool { continuations.contains(row) }
 
     init(rows: [Row], source: String) {
-        guard source.utf8.contains(where: { $0 == 91 || $0 == 60 || $0 == 96 }) else { return }
+        guard source.utf8.contains(where: { $0 == 91 || $0 == 93 || $0 == 60 || $0 == 96 }) else { return }
         var labels = Set<String>()
+        var candidates = Set<String>()
         if source.contains("]:") {
             var start = 0
             while start < rows.count {
@@ -37,7 +38,10 @@ struct ManuscriptLinks {
                     let offset = rows[i].line.start - rows[first].line.start
                     while span < occupied.count && occupied[span].upperBound <= offset { span += 1 }
                     if span < occupied.count && occupied[span].location < offset { continue }
-                    _ = registerDefinition(rows, at: i, labels: &labels)
+                    // An apparent definition cannot interrupt ordinary prose.
+                    // Preserve the draft and possible shortcut spelling, but
+                    // don't let it consume a following inline link's label.
+                    _ = registerDefinition(rows, at: i, labels: &candidates)
                 }
             }
         }
@@ -46,7 +50,7 @@ struct ManuscriptLinks {
         while first < rows.count {
             if lines.contains(first) || rows[first].protected { first += 1; continue }
             let group = Self.paragraph(rows, from: first, excluding: lines)
-            let ranges = Self.ranges(rows, group, labels: labels)
+            let ranges = Self.ranges(rows, group, labels: labels, candidates: candidates)
             if !ranges.isEmpty {
                 let base = rows[first].line.start
                 var index = first
@@ -73,7 +77,11 @@ struct ManuscriptLinks {
     private mutating func registerDefinition(_ rows: [Row], at index: Int, labels: inout Set<String>) -> Int? {
         var reference = Reference(rows: rows, index: index)
         guard let key = reference.readLabel() else { return nil }
-        let last = reference.readDestinationAndTitle()
+        let labelLine = reference.index
+        guard let last = reference.readDestinationAndTitle() else {
+            lines.insert(integersIn: index...labelLine)
+            return nil
+        }
         labels.insert(key)
         lines.insert(integersIn: index...last)
         return last + 1
@@ -85,8 +93,9 @@ struct ManuscriptLinks {
         return first..<end
     }
 
-    private static func ranges(_ rows: [Row], _ group: Range<Int>, labels: Set<String>) -> [NSRange] {
-        guard rows[group].contains(where: { $0.body.utf8.contains(where: { $0 == 91 || $0 == 60 || $0 == 96 }) }) else {
+    private static func ranges(_ rows: [Row], _ group: Range<Int>, labels: Set<String>,
+                               candidates: Set<String> = []) -> [NSRange] {
+        guard rows[group].contains(where: { $0.body.utf8.contains(where: { $0 == 91 || $0 == 60 || $0 == 96 || $0 == 93 }) }) else {
             return []
         }
         var paragraph = ""
@@ -102,7 +111,7 @@ struct ManuscriptLinks {
                 paragraph = row.body
             }
         }
-        return ManuscriptInlineCode.protectedRanges(in: paragraph, references: labels)
+        return ManuscriptInlineCode.protectedRanges(in: paragraph, references: labels, candidates: candidates)
     }
 
     func transformProse(_ row: Row, at index: Int, tidy: Bool = false,
@@ -172,32 +181,46 @@ struct ManuscriptLinks {
             }
         }
 
-        mutating func readDestinationAndTitle() -> Int {
-            let labelLine = index
-            if rest.isEmpty, !advance() { return labelLine }
+        mutating func readDestinationAndTitle() -> Int? {
+            if rest.isEmpty, !advance() { return nil }
             if rest.first == "<" {
-                guard let end = delimiter(">") else { return labelLine }
+                rest = rest.dropFirst()
+                guard let end = delimiter(">", rejecting: "<"), rest[end] == ">" else { return nil }
                 rest = rest[end...].dropFirst()
+                if let next = rest.first, !space(next) { return nil }
             } else {
-                rest = rest.drop(while: { !space($0) })
+                let url = rest.prefix(while: { !space($0) })
+                var depth = 0, escaped = false
+                for c in url {
+                    if !escaped && c == "(" { depth += 1 }
+                    if !escaped && c == ")" {
+                        guard depth > 0 else { return nil }
+                        depth -= 1
+                    }
+                    escaped = !escaped && c == "\\"
+                }
+                rest = rest[url.endIndex...]
             }
             rest = rest.drop(while: space)
             let destinationLine = index
             if rest.isEmpty, !advance() { return destinationLine }
+            // A malformed title on the next line can be ordinary prose.
+            // On the destination line it invalidates the definition.
+            let fallback: Int? = index == destinationLine ? nil : destinationLine
             let close: Character
             switch rest.first {
             case "\"": close = "\""
             case "'": close = "'"
             case "(": close = ")"
-            default: return index == destinationLine ? labelLine : destinationLine
+            default: return fallback
             }
             rest = rest.dropFirst()
             while true {
                 if let end = delimiter(close, rejecting: close == ")" ? "(" : nil) {
-                    guard rest[end] == close, rest[end...].dropFirst().allSatisfy(space) else { return destinationLine }
+                    guard rest[end] == close, rest[end...].dropFirst().allSatisfy(space) else { return fallback }
                     return index
                 }
-                guard advance() else { return destinationLine }
+                guard advance() else { return fallback }
             }
         }
 
