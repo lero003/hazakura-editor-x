@@ -32,9 +32,13 @@ struct ManuscriptInlineCode {
         var nextEnd: [Int: Int] = [:]
         var candidates: [NSRange] = []
         for (run, escaped) in runs.reversed() {
-            if let end = nextEnd.updateValue(run.upperBound, forKey: run.length), !escaped {
-                candidates.append(NSRange(location: run.location, length: end - run.location))
+            // A backslash quotes only the first opening tick. Inside code
+            // the same run is a potential closer at its full width.
+            let start = run.location + (escaped ? 1 : 0)
+            if start < run.upperBound, let end = nextEnd[run.upperBound - start] {
+                candidates.append(NSRange(location: start, length: end - start))
             }
+            nextEnd[run.length] = run.upperBound
         }
         candidates.reverse()
         return candidates
@@ -190,7 +194,7 @@ struct ManuscriptInlineCode {
     private static func markupEnd(in text: NSString, after start: Int) -> Int? {
         let range = NSRange(location: start, length: text.length - start)
         let options: NSString.CompareOptions = [.regularExpression, .anchored]
-        let autolink = #"(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[^\s<>@]+@[a-zA-Z0-9.-]+)>"#
+        let autolink = #"(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\x00-\x20\x7F<>]*|[^\s<>@]+@[a-zA-Z0-9.-]+)>"#
         let link = text.range(of: autolink, options: options, range: range)
         if link.location != NSNotFound { return link.upperBound }
         let tag = #"[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=/?>|[ \t\r\n]+(?:/?>|[a-zA-Z_:]))"#

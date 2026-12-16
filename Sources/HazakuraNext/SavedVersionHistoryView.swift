@@ -244,6 +244,10 @@ struct SavedVersionHistoryView: View {
             if operation != nil {
                 ProgressView(progressLabel)
                     .controlSize(.small)
+            } else if let comparison, let review = session.reviewedSavedHistoryRestore,
+                      review.panel.id == panel.id, review.entry.id == comparison.version.id,
+                      let message = review.repairNotice {
+                Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if let notice {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -254,7 +258,15 @@ struct SavedVersionHistoryView: View {
                         self.comparison = nil
                     }
                     if comparison.scope != .earlierFiles {
-                        restoreButton(for: comparison.version.id)
+                        if let review = session.reviewedSavedHistoryRestore, review.entry.id == comparison.version.id,
+                           review.panel.id == panel.id, review.repairRange != nil {
+                            Button(language.title("修復用の新しいタブで開く", "Open in New Tab for Repair", "しゅうふくようのあたらしいたぶでひらく")) {
+                                _ = session.openHistoryForRepair(comparison.version.id, for: panel.id)
+                            }
+                            .disabled(!isCurrent || operation != nil || !session.tabs.canCreateTab)
+                        } else {
+                            restoreButton(for: comparison.version.id)
+                        }
                     }
                 } else if scope != .exactFile {
                     Button(language.title("このファイルの記録に戻る", "Back to This File’s Records", "この ふぁいるの きろくに もどる")) {

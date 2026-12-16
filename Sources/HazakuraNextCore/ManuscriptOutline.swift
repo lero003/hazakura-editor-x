@@ -6,7 +6,10 @@ package struct ManuscriptOutline {
         package let line: ManuscriptLine
         package let body: String
         package let ending: String
-        package let protected: Bool
+        package fileprivate(set) var protected: Bool
+        // Underlined headings delimit sections but don't have a # prefix to rewrite.
+        fileprivate var underlineLevel = 0
+        package var sectionLevel: Int { max(level, underlineLevel) }
         package let level: Int
         let contentOffset: Int
         let startsParagraph: Bool
@@ -44,6 +47,8 @@ package struct ManuscriptOutline {
             return 0
         }()
         var paragraphOpen = false
+        var paragraphStart = 0
+        var lastCodeLine: Int?
         var start = 0
         repeat {
             guard !Task.isCancelled, rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
@@ -55,7 +60,25 @@ package struct ManuscriptOutline {
             let starts = !paragraphOpen || content?.startsContainer == true || blank || boundary
             // An indented code block cannot interrupt a paragraph. A list
             // item's own indentation has already been consumed above.
-            let protected = content == nil || (starts && !blank && content?.indented == true)
+            let code = starts && !blank && content?.indented == true
+            let protected = content == nil || code
+            if code {
+                if let lastCodeLine {
+                    // Only interior blank lines belong to the indented block.
+                    for i in (lastCodeLine + 1)..<rows.count { rows[i].protected = true }
+                }
+                lastCodeLine = rows.count
+            } else if !blank || content == nil {
+                lastCodeLine = nil
+            }
+            if paragraphOpen, boundary, content?.offset == 0, content?.startsContainer == false {
+                let marker = body.utf8.drop(while: { $0 == 32 })
+                if let first = marker.first, first == 45 || first == 61,
+                   marker.drop(while: { $0 == first }).allSatisfy({ $0 == 32 || $0 == 9 }) {
+                    rows[paragraphStart].underlineLevel = first == 61 ? 1 : 2
+                }
+            }
+            if starts { paragraphStart = rows.count }
             paragraphOpen = !protected && !blank && !boundary
             rows.append(Row(line: line, body: body, ending: line.ending(in: text), protected: protected,
                             level: content?.headingLevel ?? 0, contentOffset: content?.offset ?? 0, startsParagraph: starts))
@@ -66,26 +89,40 @@ package struct ManuscriptOutline {
     }
 
     package func section(at location: Int) -> Range<Int>? {
-        guard let start = rows.lastIndex(where: { $0.line.start <= location && $0.level > 0 }) else { return nil }
-        let end = rows[(start + 1)...].firstIndex { $0.level > 0 && $0.level <= rows[start].level } ?? rows.count
+        guard let start = rows.lastIndex(where: { $0.line.start <= location && $0.sectionLevel > 0 }) else { return nil }
+        let end = rows[(start + 1)...].firstIndex { $0.sectionLevel > 0 && $0.sectionLevel <= rows[start].sectionLevel } ?? rows.count
         return start..<end
     }
 
-    package func moveSection(up: Bool, selection: NSRange) -> MarkdownWritingAssist.Edit? {
-        guard let current = section(at: selection.location), selection.upperBound <= rows[current.upperBound - 1].line.end else { return nil }
-        let level = rows[current.lowerBound].level
-        let neighbor: Range<Int>
-        if up {
-            guard let prev = rows[..<current.lowerBound].lastIndex(where: { $0.level > 0 && $0.level <= level }),
-                  rows[prev].level == level else { return nil }
-            neighbor = prev..<current.lowerBound
-        } else {
-            guard current.upperBound < rows.count, rows[current.upperBound].level == level,
-                  let next = section(at: rows[current.upperBound].line.start) else { return nil }
-            neighbor = next
+    // Both the outline buttons and the editor commands use these exact
+    // boundaries. Walking backwards keeps the next peer and its end available.
+    package var sectionSwaps: [(first: Int, second: Int, end: Int)] {
+        var stack: [(row: Int, end: Int)] = []
+        var result: [(Int, Int, Int)] = []
+        for i in rows.indices.reversed() where rows[i].sectionLevel > 0 {
+            let level = rows[i].sectionLevel
+            while let next = stack.last, rows[next.row].sectionLevel > level { stack.removeLast() }
+            let next = stack.last
+            if let next, rows[next.row].sectionLevel == level { stack.removeLast() }
+            stack.append((i, next?.row ?? rows.count))
+            guard rows[i].level > 0, let next, rows[next.row].level == level else { continue }
+            // A plain paragraph moved immediately before a Setext heading
+            // would become part of its title. Refuse that ambiguous join.
+            if next.end < rows.count, rows[next.end].underlineLevel > 0 {
+                let last = rows[next.row - 1]
+                guard last.level > 0 || last.body.utf8.allSatisfy({ $0 == 32 || $0 == 9 }) else { continue }
+            }
+            result.append((i, next.row, next.end))
         }
-        let first = up ? neighbor : current
-        let second = up ? current : neighbor
+        return result
+    }
+
+    package func moveSection(up: Bool, selection: NSRange) -> MarkdownWritingAssist.Edit? {
+        guard let current = section(at: selection.location), selection.upperBound <= rows[current.upperBound - 1].line.end,
+              let swap = sectionSwaps.first(where: { (up ? $0.second : $0.first) == current.lowerBound }) else { return nil }
+        let first = swap.first..<swap.second
+        let second = swap.second..<swap.end
+        let neighbor = up ? first : second
         func content(_ group: Range<Int>) -> String {
             rows[group].dropLast().map { $0.body + $0.ending }.joined() + rows[group.upperBound - 1].body
         }

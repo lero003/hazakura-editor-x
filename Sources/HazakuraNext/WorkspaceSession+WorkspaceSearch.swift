@@ -280,15 +280,15 @@ extension WorkspaceSession {
     private func revealWorkspaceSourceMatch(_ range: NSRange, in documentID: UUID,
                                             against disk: SelectedTextFile, at url: URL, language: WorkspaceMenuLanguage) {
         guard let tab = tabs.selectedTab, tab.id == documentID else { return }
-        guard SourceEquality.matches(tab.document.source, disk.source) else {
-            // The search hit was reread and verified before selection. Offer that
-            // snapshot, not its offsets, when the open editor still has another version.
-            if let held = selectedOriginalAccess[documentID], SourceEquality.matches(held.url.path, url.path),
-               tab.originalSaveBaseline?.workspaceTabFingerprint == disk.workspaceTabFingerprint,
-               let change = reopenedDiskChange(for: tab, disk: disk, language: language, skippedSearchJump: true) {
-                currentFileNotice = .reopenedDiskChange(change)
-                return
-            }
+        // Matching text makes offsets usable even when the file's encoding
+        // or bytes have changed since the last verified original save.
+        let sameText = SourceEquality.matches(tab.document.source, disk.source)
+        if let held = selectedOriginalAccess[documentID], SourceEquality.matches(held.url.path, url.path),
+           tab.originalSaveBaseline?.workspaceTabFingerprint == disk.workspaceTabFingerprint,
+           let change = reopenedDiskChange(for: tab, disk: disk, language: language, skippedSearchJump: !sameText) {
+            currentFileNotice = .reopenedDiskChange(change)
+            guard sameText else { return }
+        } else if !sameText {
             fileNotice = language.title("開いている本文が保存版と異なるため、検索結果の位置には移動しませんでした。",
                                         "The open text differs from the saved version. The match was not selected.",
                                         "ひらいているほんぶんがほぞんしたはんとちがうため、けんさくしたいちにいどうしませんでした。")

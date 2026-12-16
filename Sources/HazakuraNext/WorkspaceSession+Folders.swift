@@ -564,6 +564,15 @@ extension WorkspaceSession {
         guard !Task.isCancelled, canReceiveSidebarMarkdownSelection(id) else { return }
         await selecting { url in
             guard !Task.isCancelled, canReceiveSidebarMarkdownSelection(id) else { return }
+            let directory: URL
+            if parent != nil {
+                guard let child = folder.catalog.folderName,
+                      let listed = SelectedFolderCatalog.listedChildURL(child, in: url) else { return }
+                directory = listed
+            } else {
+                directory = url
+            }
+            guard validateNewFileDestination(directory.appending(path: name), language: language) else { return }
             isCreatingSidebarMarkdown = true
             do {
                 if let parent {

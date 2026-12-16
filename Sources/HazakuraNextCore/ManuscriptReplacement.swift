@@ -56,36 +56,65 @@ package enum ManuscriptReplacement {
                 throw Failure.invalid
             }
             let captures = replacement.utf8.filter { $0 == 36 }.count
-            var completed = false
-            expression.enumerateMatches(in: slice, options: [.reportProgress, .reportCompletion],
-                                        range: NSRange(location: 0, length: text.length)) { match, flags, stop in
-                if flags.contains(.internalError) {
-                    failure = .incomplete
-                    stop.pointee = true
-                    return
-                }
-                if ContinuousClock.now >= deadline {
-                    failure = .timedOut
-                    stop.pointee = true
-                    return
-                }
-                if flags.contains(.completed) { completed = true }
-                guard let match, let span = Range(match.range, in: slice),
-                      span.lowerBound.samePosition(in: slice) != nil,
-                      span.upperBound.samePosition(in: slice) != nil else { return }
-                // Bound capture expansion before materializing a repeated capture template.
-                if captures > 0 {
-                    let longest = (0..<match.numberOfRanges).map { match.range(at: $0).length }.max() ?? 0
-                    guard longest * captures <= ManuscriptOutline.byteLimit else {
-                        failure = .tooLarge
+            var start = 0
+            var boundary = slice.startIndex
+            while failure == nil {
+                var completed = false
+                var restart: Int?
+                let options: NSRegularExpression.MatchingOptions = [
+                    .reportProgress, .reportCompletion, .withTransparentBounds, .withoutAnchoringBounds
+                ]
+                expression.enumerateMatches(in: slice, options: options,
+                                            range: NSRange(location: start, length: text.length - start)) { match, flags, stop in
+                    if flags.contains(.internalError) || Task.isCancelled {
+                        failure = .incomplete
                         stop.pointee = true
                         return
                     }
+                    if ContinuousClock.now >= deadline {
+                        failure = .timedOut
+                        stop.pointee = true
+                        return
+                    }
+                    if flags.contains(.completed) { completed = true }
+                    guard let match else { return }
+                    guard let span = Range(match.range, in: slice),
+                          span.lowerBound.samePosition(in: slice) != nil,
+                          span.upperBound.samePosition(in: slice) != nil else {
+                        // ICU has consumed a partial character. Retry only when it
+                        // skipped another possible start. Keep the original anchors,
+                        // lookaround context and time budget across all passes.
+                        guard match.range.length > 0 else { return }
+                        let invalid = String.Index(utf16Offset: match.range.location, in: slice)
+                        while boundary <= invalid, boundary < slice.endIndex {
+                            slice.formIndex(after: &boundary)
+                        }
+                        let next = boundary.utf16Offset(in: slice)
+                        if next < match.range.upperBound {
+                            restart = next
+                            stop.pointee = true
+                        }
+                        return
+                    }
+                    // Bound capture expansion before materializing a repeated capture template.
+                    if captures > 0 {
+                        let longest = (0..<match.numberOfRanges).map { match.range(at: $0).length }.max() ?? 0
+                        guard longest * captures <= ManuscriptOutline.byteLimit else {
+                            failure = .tooLarge
+                            stop.pointee = true
+                            return
+                        }
+                    }
+                    append(match.range, value: expression.replacementString(for: match, in: slice, offset: 0, template: replacement))
+                    if failure != nil { stop.pointee = true }
                 }
-                append(match.range, value: expression.replacementString(for: match, in: slice, offset: 0, template: replacement))
-                if failure != nil { stop.pointee = true }
+                if let restart, restart > start {
+                    start = restart
+                } else {
+                    if !completed && failure == nil { failure = .incomplete }
+                    break
+                }
             }
-            if !completed && failure == nil { failure = .incomplete }
         } else {
             let seed = tracksSelection ? NSRange(location: lower, length: original.length) : nil
             let finished = SourceSearch.visitLiteralMatches(query, in: slice, preferredMatch: seed) { hit, _ in

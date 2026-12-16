@@ -19,6 +19,8 @@ extension WorkspaceSession {
         let panel: SavedHistoryPanel
         let entry: SavedVersionHistory.Entry
         let comparedSource: String
+        let repairRange: NSRange?
+        let repairNotice: String?
     }
     var readySavedHistoryRestoreID: UUID? { pendingSavedHistoryRestore?.panel.id }
 
@@ -164,7 +166,20 @@ extension WorkspaceSession {
             let diff = try await LineDiff.compare(before: entry.source, after: source)
             let restore: SavedHistoryRestore?
             if !earlierFiles, case .rows = diff, EditorSourceAdmission.rejection(for: entry.source) == nil {
-                restore = SavedHistoryRestore(panel: panel, entry: entry, comparedSource: source)
+                let text = entry.source
+                var range: NSRange?
+                var notice: String?
+                if let index = SelectedTextFile.firstUnsupportedControl(in: text) {
+                    let line = SourceLineLookup.lineCount(in: String(text[..<index]))
+                    let code = String(format: "U+%04X", text.utf8[index])
+                    range = NSRange(location: index.utf16Offset(in: text), length: 1)
+                    notice = panel.language.title(
+                        "この版の\(line)行目に保存できない制御文字（\(code)）があります。修復用の新しいタブで確認し、取り除いてください。",
+                        "Line \(line) contains an unsupported control character (\(code)). Open a new tab to review and remove it.",
+                        "このはんの\(line)ぎょうめにほぞんできないせいぎょもじ（\(code)）があります。あたらしいたぶでたしかめて、とりのぞいてください。")
+                }
+                restore = SavedHistoryRestore(panel: panel, entry: entry, comparedSource: source,
+                                              repairRange: range, repairNotice: notice)
             } else {
                 restore = nil
             }
@@ -174,11 +189,29 @@ extension WorkspaceSession {
         return result?.0
     }
 
-    func canRestoreSavedHistory(_ entryID: UUID, for panelID: UUID) -> Bool {
+    private func currentHistoryReview(_ entryID: UUID, for panelID: UUID) -> SavedHistoryRestore? {
         guard let review = reviewedSavedHistoryRestore, review.panel.id == panelID, review.entry.id == entryID,
               savedHistoryPanel?.id == panelID, activeSavedHistoryOperationID == nil, pendingSavedHistoryRestore == nil,
               window?.isVisible == true, canEditSource, !hasUnconfirmedReviewedEdit,
-              matchesSavedHistoryPanel(review.panel) else { return false }
+              matchesSavedHistoryPanel(review.panel) else { return nil }
+        return review
+    }
+
+    func canRestoreSavedHistory(_ entryID: UUID, for panelID: UUID) -> Bool {
+        guard let review = currentHistoryReview(entryID, for: panelID) else { return false }
+        return review.repairRange == nil
+    }
+
+    // A damaged historical version stays available byte-for-byte, without
+    // inheriting the original's write grant or replacing the active draft.
+    func openHistoryForRepair(_ entryID: UUID, for panelID: UUID) -> Bool {
+        guard let review = currentHistoryReview(entryID, for: panelID),
+              let range = review.repairRange, tabs.canCreateTab,
+              let id = appendScratchTab(with: review.entry.source), let tab = tabs.selectedTab, tab.id == id else { return false }
+        if let draft = tabs.recoveryDraft(for: id) { recovery?.enqueue(draft) }
+        dismissSavedHistory(panelID)
+        revealEditor(range, in: tab)
+        fileNotice = review.repairNotice
         return true
     }
 
@@ -207,10 +240,16 @@ extension WorkspaceSession {
         guard pendingSavedHistoryRestore?.panel.id == id else { return }
         pendingSavedHistoryRestore = nil
         let language = restore.panel.language
+        var refusal: EditorSourceAdmission.Rejection?
         guard ready, targetIsCurrent(), !isBusy,
               TextKitEditor.applyWholeDocumentEdit(in: window, documentID: documentID, expectedSource: restore.comparedSource,
                                                   replacement: restore.entry.source,
+                                                  onLimitExceeded: { refusal = $0 },
                                                   stillCurrent: { targetIsCurrent() && !self.isBusy }) else {
+            if let refusal {
+                fileNotice = Self.editorReplacementLimitNotice(refusal, language: language)
+                return
+            }
             fileNotice = language.title("現在の編集面を確認できなかったため、本文を変更していません。",
                                         "The editor could not be verified. The manuscript was not changed.",
                                         "いまのへんしゅうめんをかくにんできず、ほんぶんをかえていません。")

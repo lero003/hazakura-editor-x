@@ -111,7 +111,7 @@ extension WorkspaceSession {
             var ranges: [NSRange] = []
             if command == .sameText {
                 let selection = (target.source as NSString).substring(with: target.range)
-                guard let result = SourceSearch.search(selection, in: target.source) else {
+                guard let result = SourceSearch.search(selection, in: target.source, preferredMatch: target.range) else {
                     manuscriptNotice(savedMenuLanguage.title("短い1行の文字列を選んでください。", "Select a short single-line string.", "みじかいもじれつをえらんでください。"))
                     return
                 }

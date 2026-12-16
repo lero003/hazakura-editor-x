@@ -50,6 +50,12 @@ enum ManuscriptReplacementPanel {
                 let preview = NSAlert()
                 let plan = try ManuscriptReplacement.plan(source: target.source, scope: range, query: pattern.stringValue,
                                                           replacement: replacement.stringValue, regex: useRegex.state == .on, selection: target.range)
+                if let span = Range(plan.edit.range, in: target.source),
+                   target.source[span].utf8.elementsEqual(plan.edit.replacement.utf8) {
+                    alert.informativeText = language.title("置換しても本文は変わりません。", "The replacement leaves the text unchanged.",
+                                                           "おきかえてもほんぶんはかわりません。")
+                    continue
+                }
                 preview.messageText = language.title("\(plan.count)件を置換しますか？", "Replace \(plan.count) matches?", "\(plan.count)けんをおきかえしますか？")
                 if plan.count > plan.examples.count {
                     preview.informativeText = language.title("先頭40件を表示しています。", "Showing the first 40 matches.", "さいしょの40けんです。")

@@ -1252,6 +1252,28 @@ public struct TextKitEditor: NSViewRepresentable {
     }
 
     @MainActor
+    package static func navigationSelections(in window: NSWindow, documentID: UUID, source: String) -> [NSRange]? {
+        capturePosition(in: window, documentID: documentID) { editor in
+            guard SourceEquality.matches(editor.string, source) else { return nil }
+            let ranges = editor.selectedRanges.map(\.rangeValue)
+            guard ranges.allSatisfy({ characterRange($0, in: source) != nil }) else { return nil }
+            return ranges
+        }
+    }
+
+    @MainActor
+    package static func restoreFindSelections(in window: NSWindow, documentID: UUID, ranges: [NSRange]) {
+        guard let first = ranges.first else { return }
+        _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
+            let source = editor.string
+            guard ranges.allSatisfy({ characterRange($0, in: source) != nil }) else { return nil }
+            editor.selectedRanges = ranges.map(NSValue.init(range:))
+            editor.scrollRangeToVisible(first)
+            return true
+        }
+    }
+
+    @MainActor
     package static func focusAfterFind(in window: NSWindow, documentID: UUID) {
         _ = capturePosition(in: window, documentID: documentID) { editor -> Bool? in
             guard (editor as? MarkdownTextView)?.canRevealSource == true,

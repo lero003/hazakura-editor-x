@@ -228,14 +228,7 @@ extension WorkspaceSession {
         comparisonRequest = ComparisonRequest(presentation: .sheet, documentID: tab.id,
                                               revision: tab.document.revision, baseline: baseline,
                                               draftSource: tab.document.source, language: change.language,
-                                              diskSource: comparisonSource(for: change, baseline: baseline))
-    }
-
-    private func comparisonSource(for change: ReopenedDiskChange, baseline: SelectedTextFile) -> ComparisonRequest.DiskSource {
-        if case .legacyJapanese = baseline.format.encoding, baseline.format.encoding != change.disk.format.encoding {
-            return .picker
-        }
-        return .captured(change.disk)
+                                              diskSource: .captured(change.disk))
     }
 
     private func requestOriginalComparison(in presentation: ComparisonPresentation) {
@@ -357,7 +350,11 @@ extension WorkspaceSession {
         guard !Task.isCancelled, validateComparisonSource(request) else { return }
         do {
             let legacyEncoding: SelectedTextFile.LegacyJapaneseEncoding?
-            if case let .legacyJapanese(encoding) = request.baseline.format.encoding {
+            // A reopened snapshot has already been decoded and verified.
+            // Only a new read must use the original's explicit legacy decoder.
+            if case .captured = request.diskSource {
+                legacyEncoding = nil
+            } else if case let .legacyJapanese(encoding) = request.baseline.format.encoding {
                 legacyEncoding = encoding
             } else {
                 legacyEncoding = nil

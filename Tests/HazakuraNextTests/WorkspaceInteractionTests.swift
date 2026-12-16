@@ -22,8 +22,8 @@ struct WorkspaceInteractionTests {
         return host
     }
 
-    private func withOriginal(
-        bom: Bool = false,
+    func withOriginal(
+        bom: Bool = false, legacy: SelectedTextFile.LegacyJapaneseEncoding? = nil,
         _ test: @MainActor (WorkspaceSession, URL, UUID) async throws -> Void
     ) async throws {
         let temporary = FileManager.default.temporaryDirectory
@@ -34,8 +34,15 @@ struct WorkspaceInteractionTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appending(path: "draft.md")
-        let data = Data(((bom ? "\u{FEFF}" : "") + "旧稿\n").utf8)
+        let root = dir.appending(path: "workspace", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let file = root.appending(path: "draft.md")
+        let data: Data
+        if let legacy {
+            data = Data(legacy == .shiftJIS ? [0x93, 0xFA, 0x0A] : [0xC6, 0xFC, 0x0A]) // 日＋LF
+        } else {
+            data = Data(((bom ? "\u{FEFF}" : "") + "旧稿\n").utf8)
+        }
         try data.write(to: file, options: .withoutOverwriting)
         let queue = RecoveryCheckpointQueue(store: DraftRecoveryStore(directory: dir.appending(path: "recovery")))
         let history = SavedVersionHistoryStore(directory: dir.appending(path: "versions"))
@@ -46,7 +53,7 @@ struct WorkspaceInteractionTests {
             session.window = nil
             host.close()
         }
-        let fileSnapshot = try await SelectedTextFile.readForEditing(from: file)
+        let fileSnapshot = try await SelectedTextFile.readForEditing(from: file, legacyEncoding: legacy)
         let access = SelectedOpenAccess(url: file, needsStop: false)
         let opened = session.openEditableOriginal(fileSnapshot, access: access, language: .japanese)
         let id = try #require(opened)
@@ -311,7 +318,7 @@ struct WorkspaceInteractionTests {
         }
     }
 
-    private func withEditor(
+    func withEditor(
         _ source: String, selection: NSRange,
         _ test: @MainActor (WorkspaceSession, NSTextView) async throws -> Void
     ) async throws {

@@ -10,6 +10,7 @@ extension WorkspaceSession {
         let revision: UInt64
         let title: String
         let origin: NSRange?
+        var originalSelections: [NSRange] = []
         let initialQuery: String
         let language: WorkspaceMenuLanguage
         fileprivate let initialHeadingOffset: Int?
@@ -202,9 +203,9 @@ extension WorkspaceSession {
         case .unavailable(.inputTooLarge):
             guard let outline else { return .unavailable(.inputTooLarge) }
             headings = outline.rows.enumerated().compactMap { index, row in
-                guard row.level > 0 else { return nil }
+                guard row.sectionLevel > 0 else { return nil }
                 let title = row.body.drop(while: { $0 == " " }).dropFirst(row.level).trimmingCharacters(in: .whitespaces)
-                return SourceHeading(id: row.line.start, line: index + 1, level: row.level, title: title)
+                return SourceHeading(id: row.line.start, line: index + 1, level: row.sectionLevel, title: title)
             }
         case .unavailable(let limit): return .unavailable(limit)
         case .rendered(let blocks):
@@ -215,14 +216,16 @@ extension WorkspaceSession {
             }
         }
         guard let outline else { return .available(headings) }
-        let movable = Set(outline.rows.lazy.filter { $0.level > 0 }.map { $0.line.start })
+        let movable = Dictionary(uniqueKeysWithValues: outline.sectionSwaps.map {
+            (outline.rows[$0.first].line.start, outline.rows[$0.second].line.start)
+        })
         var ancestors: [Int] = []
         for i in headings.indices {
             let level = headings[i].level
             while let last = ancestors.last, headings[last].level > level { ancestors.removeLast() }
             if let sibling = ancestors.last, headings[sibling].level == level {
                 ancestors.removeLast()
-                if movable.contains(headings[sibling].id), movable.contains(headings[i].id) {
+                if movable[headings[sibling].id] == headings[i].id {
                     headings[sibling].canMoveDown = true
                     headings[i].canMoveUp = true
                 }
@@ -367,7 +370,10 @@ extension WorkspaceSession {
             else { previewFindFocusID = UUID() }
             return
         }
-        let origin = currentSelection(in: tab)
+        let selections = window.flatMap {
+            TextKitEditor.navigationSelections(in: $0, documentID: tab.id, source: tab.document.source)
+        } ?? []
+        let origin = selections.count == 1 ? selections.first : nil
         var query = lastSourceQueryByTab[tab.id] ?? ""
         if let origin, origin.length > 0, origin.length <= SourceSearch.inputByteLimit,
            let range = Range(origin, in: tab.document.source) {
@@ -378,9 +384,11 @@ extension WorkspaceSession {
         // when the user opens and dismisses Find without changing the search.
         sourceReveal = nil
         let language = savedMenuLanguage
-        present(.sourceSearch(SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision,
-                                                      title: tabDisplayTitle(for: tab, in: language),
-                                                      initialQuery: query, language: language, origin: origin)))
+        var request = SourceNavigationRequest(documentID: tab.id, revision: tab.document.revision,
+                                              title: tabDisplayTitle(for: tab, in: language),
+                                              initialQuery: query, language: language, origin: origin)
+        request.originalSelections = selections
+        present(.sourceSearch(request))
     }
 
     /// Scrolls and highlights a match in the active editor without dismissing the docked search bar.
@@ -421,9 +429,9 @@ extension WorkspaceSession {
         let previous = sourceSearchAutoSelection
         sourceSearchAutoSelection = nil
         if sourceSearchReport?.results.highlights.isEmpty != false,
-           let previous, let request = sourceSearchRequest, let origin = request.origin, previous != origin,
+           let previous, let request = sourceSearchRequest, previous != request.origin,
            let window, matchesSourceNavigation(request), let tab = tabs.selectedTab, currentSelection(in: tab) == previous {
-            TextKitEditor.previewSourceSelection(in: window, documentID: request.documentID, range: origin)
+            TextKitEditor.restoreFindSelections(in: window, documentID: request.documentID, ranges: request.originalSelections)
         }
         resetSourceSearch(id)
         dismissPresentation(id)

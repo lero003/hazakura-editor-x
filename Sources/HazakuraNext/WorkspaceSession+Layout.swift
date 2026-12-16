@@ -34,6 +34,8 @@ extension WorkspaceSession {
     // A verified sheet action already owns the presentation slot. Activate
     // its target before reserving work that only a visible editor can consume.
     func prepareSourceEditor() {
+        previewWasLastActive = false
+        previewFindID = nil
         if isPreviewOnly { applyDisplayMode(.editorOnly) }
     }
 

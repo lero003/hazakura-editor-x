@@ -20,6 +20,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
     let language: WorkspaceMenuLanguage
     let label: String
     var readerMatch: MarkdownReaderSearch.Occurrence? = nil
+    var findScrollID: UUID? = nil
     @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, TextAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
 
@@ -32,7 +33,7 @@ struct MarkdownPreviewTableView<Cell: View>: View {
             MarkdownPaneTable(table: table, points: points,
                               viewport: viewport,
                               label: label,
-                              scrollHint: scrollHint, readerMatch: readerMatch) { runs, isHeader, columnAlignment, index in
+                              scrollHint: scrollHint, readerMatch: readerMatch, findScrollID: findScrollID) { runs, isHeader, columnAlignment, index in
                 cell(runs, isHeader, columnAlignment.textAlignment, index)
             }
         } else if table.rows.count > 32 {
@@ -194,6 +195,11 @@ private struct MarkdownPaneTable<Cell: View>: View {
     let label: String
     let scrollHint: String
     let readerMatch: MarkdownReaderSearch.Occurrence?
+    let findScrollID: UUID?
+    private struct ScrollRequest: Equatable {
+        let match: MarkdownReaderSearch.Occurrence?
+        let id: UUID?
+    }
     @State private var horizontalPosition = ScrollPosition()
     @ViewBuilder let cell: ([MarkdownPreview.Run], Bool, MarkdownPreview.Table.ColumnAlignment, Int) -> Cell
     @Environment(\.hazakuraTheme) private var theme
@@ -226,7 +232,7 @@ private struct MarkdownPaneTable<Cell: View>: View {
                             .frame(width: layout.totalWidth, alignment: .leading)
                     }
                     .scrollPosition($horizontalPosition)
-                    .onChange(of: readerMatch, initial: true) {
+                    .onChange(of: ScrollRequest(match: readerMatch, id: findScrollID), initial: true) {
                         guard let cell = readerMatch?.cell, let bounds = layout.columnBounds(forCell: cell) else { return }
                         let center = (bounds.lowerBound + bounds.upperBound) / 2
                         horizontalPosition.scrollTo(x: max(0, min(center - viewport / 2, layout.totalWidth - viewport)))
