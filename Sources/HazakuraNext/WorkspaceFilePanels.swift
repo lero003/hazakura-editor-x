@@ -98,9 +98,7 @@ final class WorkspaceFilePanels {
     func presentCopySave(_ id: UUID) async {
         defer { session.cancelSaveCopy(id) }
         guard session.prepareSaveCopyDestination(id), let request = session.saveCopyRequest else { return }
-        let purpose: SavePurpose = request.isEditRescue ? .editRescue : .copy(request)
-        await withSelectedDestination(for: purpose) { destination in
-            defer { withExtendedLifetime(destination) {} }
+        await withSelectedDestination(for: .copy(request)) { destination in
             await session.writeRequestedCopy(id, to: destination.url)
         }
     }
@@ -110,9 +108,9 @@ final class WorkspaceFilePanels {
         guard let request = session.exportDestinationRequest(id) else { return }
         let purpose: SavePurpose
         if request.bookCount == nil {
-            purpose = .export(request.format, request.language)
+            purpose = .export(request.format, request)
         } else {
-            purpose = request.format == .pdf ? .bookPDF(request.language) : .bookEPUB(request.language)
+            purpose = request.format == .pdf ? .bookPDF(request) : .bookEPUB(request)
         }
         await withSelectedDestination(for: purpose) { destination in
             await session.writeRequestedExport(id, to: destination.url)
@@ -154,10 +152,9 @@ final class WorkspaceFilePanels {
     private enum SavePurpose {
         case firstSave(WorkspaceSession.FirstSaveRequest)
         case copy(WorkspaceSession.SaveCopyRequest)
-        case editRescue
-        case export(WorkspaceSession.ExportFormat, WorkspaceMenuLanguage)
-        case bookEPUB(WorkspaceMenuLanguage)
-        case bookPDF(WorkspaceMenuLanguage)
+        case export(WorkspaceSession.ExportFormat, WorkspaceSession.ExportRequest)
+        case bookEPUB(WorkspaceSession.ExportRequest)
+        case bookPDF(WorkspaceSession.ExportRequest)
     }
     private enum OpenPurpose {
         case open(SelectedTextFile.LegacyJapaneseEncoding?, WorkspaceMenuLanguage)
@@ -823,6 +820,12 @@ final class WorkspaceFilePanels {
             panel.prompt = language.title("保存", "Save", "ほぞん")
             panel.allowedContentTypes = []
             panel.isExtensionHidden = false
+        case let .copy(request) where request.isEditRescue:
+            panel.title = "本文の救出コピーを保存"
+            panel.message = "保持中の本文をBOM付きUTF-8で保存します。既存ファイルは置き換えません。保存してもタブは閉じません。"
+            panel.prompt = "救出コピーを保存"
+            panel.nameFieldStringValue = "原稿-救出.md"
+            panel.allowedContentTypes = [.plainText] + [UTType(filenameExtension: "md")].compactMap { $0 }
         case let .copy(request):
             let language = request.language
             let encodingName = request.encoding.displayName(in: language)
@@ -836,13 +839,8 @@ final class WorkspaceFilePanels {
             panel.nameFieldStringValue = "原稿-コピー.md"
             panel.allowedContentTypes = []
             panel.isExtensionHidden = false
-        case .editRescue:
-            panel.title = "本文の救出コピーを保存"
-            panel.message = "保持中の本文をBOM付きUTF-8で保存します。既存ファイルは置き換えません。保存してもタブは閉じません。"
-            panel.prompt = "救出コピーを保存"
-            panel.nameFieldStringValue = "原稿-救出.md"
-            panel.allowedContentTypes = [.plainText] + [UTType(filenameExtension: "md")].compactMap { $0 }
-        case let .export(.html, language):
+        case let .export(.html, request):
+            let language = request.language
             panel.title = language.title("HTMLを書き出す", "Export HTML", "HTML をかきだす")
             panel.message = language.title(
                 "確定済みの原稿からHTMLを作ります。既存のファイルは置き換えません。",
@@ -852,12 +850,14 @@ final class WorkspaceFilePanels {
             panel.prompt = language.title("書き出す", "Export", "かきだす")
             panel.nameFieldStringValue = "原稿.html"
             panel.allowedContentTypes = [.html]
-        case let .bookPDF(language):
+        case let .bookPDF(request):
+            let language = request.language
             panel.title = language.title("選んだ原稿を1冊のPDFに書き出す", "Export Selected Drafts as One PDF", "えらんだげんこうを1さつのPDFにかきだす")
             panel.prompt = language.title("書き出す", "Export", "かきだす")
             panel.nameFieldStringValue = language.title("本.pdf", "Book.pdf", "ほん.pdf")
             panel.allowedContentTypes = [.pdf]
-        case let .export(.pdf, language):
+        case let .export(.pdf, request):
+            let language = request.language
             panel.title = language.title("PDFを書き出す", "Export PDF", "PDF をかきだす")
             panel.message = language.title(
                 "確定済みの原稿からPDFを作ります。既存のファイルは置き換えません。",
@@ -867,7 +867,8 @@ final class WorkspaceFilePanels {
             panel.prompt = language.title("書き出す", "Export", "かきだす")
             panel.nameFieldStringValue = "原稿.pdf"
             panel.allowedContentTypes = [.pdf]
-        case let .export(.epub, language), let .bookEPUB(language):
+        case let .export(.epub, request), let .bookEPUB(request):
+            let language = request.language
             guard let epub = UTType(filenameExtension: "epub") else { return }
             let isBook = if case .bookEPUB = purpose { true } else { false }
             panel.title = isBook
@@ -910,10 +911,10 @@ final class WorkspaceFilePanels {
             language = request.language
             isCurrent = { [session] in session.saveCopyRequest?.id == request.id }
             canChooseParent = { [session] in session.prepareSaveCopyDestination(request.id) }
-        default:
-            guard !Task.isCancelled, session.window === window, window.isVisible else { return }
-            await write(access)
-            return
+        case let .export(_, request), let .bookPDF(request), let .bookEPUB(request):
+            language = request.language
+            isCurrent = { [session] in session.exportPickerID == request.id }
+            canChooseParent = { [session] in session.exportDestinationRequest(request.id) != nil }
         }
         guard await panelDetached(panel, window: window, isCurrent: isCurrent) else {
             if case .firstSave(let request) = purpose, !Task.isCancelled, session.window === window, window.isVisible,
@@ -922,37 +923,48 @@ final class WorkspaceFilePanels {
             }
             return
         }
-        if let parent = await SelectedTextCopyWriter.firstSaveParentNeedingAccess(for: destination) {
-            guard session.window === window, window.isVisible, canChooseParent() else { return }
-            guard let folder = await chooseSaveFolder(parent, language: language, window: window, isCurrent: isCurrent) else { return }
-            guard SelectedTextCopyWriter.matchesSaveParent(folder.url, of: destination) else {
-                session.reportSaveFolderMismatch(language: language)
-                return
-            }
-            guard !Task.isCancelled, session.window === window, window.isVisible, isCurrent() else { return }
-            await write(SelectedOpenAccess(validatedDescendant: destination, retaining: folder))
-            return
-        }
-        guard !Task.isCancelled, session.window === window, window.isVisible else { return }
-        await write(access)
+        guard let granted = await Self.saveAccess(access, isCurrent: {
+            session.window === window && window.isVisible && isCurrent()
+        }, chooseParent: { parent in
+            guard canChooseParent() else { return nil }
+            return await chooseSaveFolder(parent, language: language, window: window, isCurrent: isCurrent)
+        }, mismatch: { session.reportSaveFolderMismatch(language: language) }) else { return }
+        defer { withExtendedLifetime(granted) {} }
+        await write(granted)
     }
 
-    private func chooseSaveFolder(_ parent: URL, language: WorkspaceMenuLanguage, window: NSWindow,
-                                  isCurrent: () -> Bool) async -> SelectedOpenAccess? {
-        guard savePanel == nil, window.isKeyWindow, window.attachedSheet == nil, isCurrent() else { return nil }
-        let folderPanel = NSOpenPanel()
+    /// All new files are staged beside the chosen name. A leaf-only grant can
+    /// be supplemented only by a fresh choice of that same parent.
+    static func saveAccess(_ access: SelectedOpenAccess, isCurrent: () -> Bool,
+                           chooseParent: (URL) async -> SelectedOpenAccess?, mismatch: () -> Void) async -> SelectedOpenAccess? {
+        guard !Task.isCancelled, isCurrent() else { return nil }
+        let parent = await SelectedTextCopyWriter.firstSaveParentNeedingAccess(for: access.url)
+        guard !Task.isCancelled, isCurrent() else { return nil }
+        guard let parent else { return access }
+        guard let folder = await chooseParent(parent), !Task.isCancelled, isCurrent() else { return nil }
+        guard SelectedTextCopyWriter.matchesSaveParent(folder.url, of: access.url) else {
+            mismatch()
+            return nil
+        }
+        return SelectedOpenAccess(validatedDescendant: access.url, retaining: folder)
+    }
+
+    static func makeSaveFolderPanel(_ parent: URL, language: WorkspaceMenuLanguage) -> NSOpenPanel {
+        let folderPanel = makeFolderPanel()
         folderPanel.directoryURL = parent
-        folderPanel.canChooseDirectories = true
-        folderPanel.canChooseFiles = false
-        folderPanel.canCreateDirectories = false
-        folderPanel.allowsMultipleSelection = false
-        folderPanel.resolvesAliases = false
         folderPanel.title = language.title("保存先のフォルダを許可", "Allow Access to the Save Folder", "ほぞんさきのふぉるだをきょか")
         folderPanel.message = language.title(
             "この原稿を安全に保存するため、「\(parent.lastPathComponent)」を選んでください。",
             "Choose “\(parent.lastPathComponent)” to allow safe saving of this manuscript.",
             "このげんこうをほぞんするため「\(parent.lastPathComponent)」をえらんでください。")
         folderPanel.prompt = language.title("このフォルダを使う", "Use This Folder", "このふぉるだをつかう")
+        return folderPanel
+    }
+
+    private func chooseSaveFolder(_ parent: URL, language: WorkspaceMenuLanguage, window: NSWindow,
+                                  isCurrent: () -> Bool) async -> SelectedOpenAccess? {
+        guard savePanel == nil, window.isKeyWindow, window.attachedSheet == nil, isCurrent() else { return nil }
+        let folderPanel = Self.makeSaveFolderPanel(parent, language: language)
         savePanel = folderPanel
         let answer = await folderPanel.beginSheetModal(for: window)
         if savePanel === folderPanel { savePanel = nil }
@@ -963,14 +975,18 @@ final class WorkspaceFilePanels {
     }
 
     func panelDetached(_ panel: NSWindow, window: NSWindow, isCurrent: () -> Bool) async -> Bool {
+        await Self.waitForPanelDismissal(panel, window: window) { session.window === window && isCurrent() }
+    }
+
+    static func waitForPanelDismissal(_ panel: NSWindow, window: NSWindow, isCurrent: () -> Bool) async -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(2))
         while window.attachedSheet === panel || panel.sheetParent != nil {
-            guard !Task.isCancelled, session.window === window, window.isVisible, isCurrent(),
+            guard !Task.isCancelled, window.isVisible, isCurrent(),
                   clock.now < deadline else { return false }
             do { try await clock.sleep(for: .milliseconds(20)) } catch { return false }
         }
-        return !Task.isCancelled && session.window === window && window.isVisible && window.attachedSheet == nil && isCurrent()
+        return !Task.isCancelled && window.isVisible && window.attachedSheet == nil && isCurrent()
     }
 
     func grantOriginalSaveFolder(_ notice: WorkspaceSession.OriginalSaveFollowUpNotice) async {

@@ -421,6 +421,9 @@ extension WorkspaceSession {
                                             "あたらしいふぁいるをかくにんできません。げんこうとたぶのほぞんさきはかえていません。えらんだばしょをかくにんしてください。")
                 return
             }
+            let sidebarFolder = sidebarFolderCatalog?.catalog.identifiesParent(of: saved) == true
+                ? retainedSidebarFolderAccess() : nil
+            access.retainSaveFolder(from: priorAccess, sidebar: sidebarFolder)
             bindOriginalAccess(access, to: attempt.documentID)
             if displayedWorkspaceImage?.target.revision.documentID == attempt.documentID ||
                 insertedWorkspaceImage?.revision.documentID == attempt.documentID { discardWorkspaceImage() }
@@ -748,14 +751,14 @@ extension WorkspaceSession {
                     }
                 case .conflict:
                     recordOriginalSaveConflict(OriginalSaveConflict(id: attempt.id, language: language), for: id)
-                case .unverifiedAfterReplacement(let directory):
+                case .unverifiedAfterReplacement(let directory, let issue):
                     clearOriginalSaveConflict(for: id)
                     let local = directory.deletingLastPathComponent().path == recovery.saveStagingRoot?.path
                     let name = local ? directory.path : directory.lastPathComponent
                     let location = local
                         ? language.title("復旧領域の", "in the recovery area", "ふっきゅうりょういきの")
                         : language.title("原本と同じフォルダの", "next to the original", "もとのふぁいるとおなじふぉるだの")
-                    let message = language.title(
+                    let message = "[S08/\(issue.rawValue)] " + language.title(
                         "置き換え後の原本を確認できないため、このタブからの原本保存を停止しました。\(location)「\(name)」に置き換え前のファイルが残っている場合があります。原本の版を比較してください。手元の編集は「コピーを保存…」で別ファイルに残せます。",
                         "Could not verify the original after replacement. Saving to it from this tab is disabled. The folder “\(name)” \(location) may contain the displaced file. Compare the original versions. Use Save a Copy to keep your edits in a separate file.",
                         "おきかえごのもとのふぁいるをかくにんできないため、このたぶからのもとのふぁいるへのほぞんをとめました。\(location)「\(name)」におきかえまえのふぁいるがのこっているばあいがあります。もとのふぁいるとくらべてください。てがもとのへんしゅうは「こぴーをほぞん…」でべつのふぁいるにのこせます。"

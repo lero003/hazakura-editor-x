@@ -40,8 +40,10 @@ public enum SelectedTextCopyWriter {
     package static func writeFirstSave(
         _ attempt: ScratchTabs.FirstSaveAttempt, to url: URL, afterPublication: () throws -> Void,
         syncPublishedParent: (Int32) throws -> Void = { fd in
-            guard Darwin.fsync(fd) == 0 else { throw WriteError.accessDenied }
-        }
+            while Darwin.fsync(fd) != 0 {
+                if errno != EINTR { throw WriteError.accessDenied }
+            }
+        }, duringVerification: () throws -> Void = {}
     ) throws -> FirstSaveReceipt {
         try Task.checkCancellation()
         let destination = try Destination(url)
@@ -53,7 +55,14 @@ public enum SelectedTextCopyWriter {
             do {
                 try syncPublishedParent(publication.parent)
                 try observation.get()
-                let saved = try verifiedFirstSave(publication, at: destination, bytes: bytes, encoding: attempt.encoding)
+                func verify() throws -> SelectedTextFile {
+                    try verifiedFirstSave(publication, at: destination, bytes: bytes, encoding: attempt.encoding,
+                                          duringVerification: duringVerification)
+                }
+                // Repeat a racing read once. The exclusive rename and sync are already complete.
+                let saved: SelectedTextFile
+                do { saved = try verify() }
+                catch SelectedTextFile.ReadError.changedWhileReading { saved = try verify() }
                 try Task.checkCancellation()
                 return .saved(saved)
             } catch {
@@ -192,20 +201,20 @@ public enum SelectedTextCopyWriter {
     }
 
     private static func verifiedFirstSave(
-        _ publication: Publication, at destination: Destination, bytes: Data, encoding: SelectedTextFile.Encoding
+        _ publication: Publication, at destination: Destination, bytes: Data, encoding: SelectedTextFile.Encoding,
+        duringVerification: () throws -> Void
     ) throws -> SelectedTextFile {
         try Task.checkCancellation()
         let stage = publication.stage
         let staged = publication.stagedInfo
         var current = stat()
-        // Rename can change ctime. Compare the object and modification time to
-        // the pre-publication observation, then check the new version while reading.
-        guard fstat(stage, &current) == 0, isPrivateStage(current), current.st_size == bytes.count,
-              SelectedTextFile.Version(current).identifiesSameObject(as: .init(staged)),
-              current.st_mtimespec.tv_sec == staged.st_mtimespec.tv_sec,
-              current.st_mtimespec.tv_nsec == staged.st_mtimespec.tv_nsec,
+        // Once published a sync service can add a hard link, changing ctime.
+        // Pin the published version while verifying the selected name and all bytes.
+        guard fstat(stage, &current) == 0, isPrivateFile(current), current.st_size == bytes.count,
+              SelectedTextFile.Version(current).matchesContentVersion(of: .init(staged)),
               lseek(stage, 0, SEEK_SET) == 0 else { throw WriteError.accessDenied }
         try requireNoACL(stage)
+        try duringVerification()
 
         let legacy: SelectedTextFile.LegacyJapaneseEncoding?
         if case let .legacyJapanese(codec) = encoding { legacy = codec } else { legacy = nil }
@@ -218,7 +227,12 @@ public enum SelectedTextCopyWriter {
             var named = stat()
             guard SelectedTextFile.Version(parentInfo).identifiesSameObject(as: selectedParentVersion),
                   fstatat(parent, destination.leaf, &named, AT_SYMLINK_NOFOLLOW) == 0,
-                  isPrivateStage(named), SelectedTextFile.Version(named) == version else { throw WriteError.invalidLocation }
+                  isPrivateFile(named), SelectedTextFile.Version(named).matchesContentVersion(of: version) else {
+                throw WriteError.invalidLocation
+            }
+            guard named.st_nlink == current.st_nlink, SelectedTextFile.Version(named) == version else {
+                throw SelectedTextFile.ReadError.changedWhileReading
+            }
         }
         guard saved.originalBytes == bytes, saved.format.encoding == encoding else { throw WriteError.accessDenied }
         return saved
@@ -424,8 +438,12 @@ public enum SelectedTextCopyWriter {
     }
 
     private static func isPrivateStage(_ info: stat) -> Bool {
+        isPrivateFile(info) && info.st_nlink == 1
+    }
+
+    private static func isPrivateFile(_ info: stat) -> Bool {
         info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid()
-            && info.st_mode & 0o777 == 0o600 && info.st_nlink == 1
+            && info.st_mode & 0o777 == 0o600 && info.st_nlink > 0
     }
 
     private static func requireNoACL(_ stage: Int32) throws {

@@ -581,6 +581,63 @@ struct WorkspaceFirstSaveTests {
         #expect(try await fixture.store.drafts() == [otherDraft])
     }
 
+    enum DestinationGrant: CaseIterable { case sameParent, differentParent, newlySelectedParent }
+
+    @Test(arguments: [false, true], DestinationGrant.allCases)
+    func newFileRetainsOnlyTheMatchingSaveFolder(saveAs: Bool, grant: DestinationGrant) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let session = fixture.session
+        let window = hiddenWindow()
+        session.window = window
+        defer { withExtendedLifetime(window) {} }
+
+        weak var previousFolder: SelectedOpenAccess?
+        do {
+            let folder = SelectedOpenAccess(url: fixture.directory, needsStop: false)
+            previousFolder = folder
+            if saveAs {
+                let tab = try await openOriginal(Data("原本".utf8), in: fixture)
+                session.selectedOriginalAccess[tab.id]?.retainWorkspace(folder)
+            } else {
+                session.workspaceDocumentsLayoutChanged(width: 900)
+                session.requestFolderCatalog(in: .sidebar)
+                let id = try #require(session.folderCatalogRequest)
+                await session.readFolderCatalog(id, chooseSidebarRoot: { folder }) { nil }
+                try #require(session.sidebarRootAccess === folder)
+            }
+        }
+        try #require(previousFolder != nil)
+        let id = try #require(session.tabs.selectedID)
+        let parent = grant == .differentParent
+            ? fixture.directory.appending(path: "other", directoryHint: .isDirectory) : fixture.directory
+        if grant == .differentParent {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        }
+        let destination = parent.appending(path: "saved.md")
+        session.applyCommittedSource("本文", to: id)
+        let request = try #require(saveAs ? session.requestSaveAs() : session.requestFirstSave())
+        weak var freshFolder: SelectedOpenAccess?
+        do {
+            let access = SelectedOpenAccess(url: destination, needsStop: false)
+            if grant == .newlySelectedParent {
+                let folder = SelectedOpenAccess(url: parent, needsStop: false)
+                freshFolder = folder
+                access.retainWorkspace(folder)
+            }
+            await session.writeRequestedFirstSave(request, to: access)
+            try #require(session.selectedOriginalAccess[id] === access)
+        }
+        session.clearFolderCatalog()
+        #expect((previousFolder != nil) == (grant == .sameParent))
+        #expect((freshFolder != nil) == (grant == .newlySelectedParent))
+        session.applyCommittedSource("追記", to: id)
+        await (try #require(session.requestOriginalSave())).value
+        #expect(try Data(contentsOf: destination) == Data("追記".utf8))
+        try #require(session.prepareTabClose() == nil)
+        #expect(previousFolder == nil && freshFolder == nil)
+    }
+
     @Test func copySaveDoesNotRetargetWhileCleanSaveAsDoes() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

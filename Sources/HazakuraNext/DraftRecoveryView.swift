@@ -250,14 +250,17 @@ struct DraftRecoveryView: View {
         panel.isExtensionHidden = false
         panel.canCreateDirectories = false
 
-        let answer = await withTaskCancellationHandler {
-            guard isCurrent() else { return NSApplication.ModalResponse.cancel }
-            request.panel = panel
-            return await panel.beginSheetModal(for: sheet)
-        } onCancel: {
-            Task { @MainActor in request.invalidate() }
+        func present(_ picker: NSSavePanel) async -> NSApplication.ModalResponse {
+            defer { request.panel = nil }
+            return await withTaskCancellationHandler {
+                guard isCurrent(), sheet.isKeyWindow, sheet.attachedSheet == nil else { return .cancel }
+                request.panel = picker
+                return await picker.beginSheetModal(for: sheet)
+            } onCancel: {
+                Task { @MainActor in request.invalidate() }
+            }
         }
-        request.panel = nil
+        let answer = await present(panel)
         guard answer == .OK, let destination = panel.url else {
             if answer != .cancel, isCurrent() {
                 notice = language.title(
@@ -269,10 +272,25 @@ struct DraftRecoveryView: View {
             return
         }
         // Balance the picker grant, including late OK replies to a retired sheet.
-        defer { destination.stopAccessingSecurityScopedResource() }
-        guard isCurrent() else { return }
+        let access = SelectedOpenAccess(url: destination)
+        defer { withExtendedLifetime(access) {} }
+        guard await WorkspaceFilePanels.waitForPanelDismissal(panel, window: sheet, isCurrent: isCurrent),
+              let granted = await WorkspaceFilePanels.saveAccess(access, isCurrent: isCurrent, chooseParent: { parent in
+                  let picker = WorkspaceFilePanels.makeSaveFolderPanel(parent, language: language)
+                  guard await present(picker) == .OK, let selected = picker.url else { return nil }
+                  let folder = SelectedOpenAccess(url: selected)
+                  guard await WorkspaceFilePanels.waitForPanelDismissal(picker, window: sheet, isCurrent: isCurrent) else { return nil }
+                  return folder
+              }, mismatch: {
+                  notice = language.title(
+                      "保存先と違うフォルダが選ばれたため、保存を中止しました。復旧記録は残っています。",
+                      "A different folder was selected. Nothing was saved. The recovery record is still available.",
+                      "ほぞんさきとちがうふぉるだがえらばれたため、ほぞんをとめました。ふっきゅうきろくはのこっています。"
+                  )
+              }) else { return }
+        defer { withExtendedLifetime(granted) {} }
         do {
-            try await session.writeRecoveryCopy(request.draft, to: destination, whilePresented: isCurrent)
+            try await session.writeRecoveryCopy(request.draft, to: granted.url, whilePresented: isCurrent)
             if isCurrent() {
                 notice = language.title(
                     "復旧記録の全文を保存しました。元の記録は残っています。",

@@ -223,8 +223,7 @@ public struct ScratchTabs {
         guard receipt.attemptID == attempt.id else { return false }
         let verified: SelectedTextFile
         switch receipt.outcome {
-        case .saved(let file): verified = file
-        case .unchanged: verified = attempt.baseline
+        case .saved(let file), .unchanged(let file): verified = file
         case .conflict, .unverifiedAfterReplacement: return false
         }
         guard let index = tabs.firstIndex(where: { $0.id == attempt.documentID }),

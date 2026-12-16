@@ -32,6 +32,55 @@ struct FirstSaveWriterTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func linkAddedAfterPublicationPreservesTheFirstVersionOnTheNextSave(saveAs: Bool, duringRead: Bool) async throws {
+        try await withFixture { folder in
+            let original = folder.appending(path: "before.md")
+            let destination = folder.appending(path: "new.md")
+            let mirror = folder.appending(path: "mirror.md")
+            var tabs = ScratchTabs(source: "")
+            let id: UUID
+            if saveAs {
+                try Data("元の原稿".utf8).write(to: original)
+                let baseline = try await SelectedTextFile.read(from: original)
+                let opened = tabs.openEditable(baseline)
+                id = try #require(opened)
+            } else {
+                let created = tabs.newTab()
+                id = try #require(created)
+            }
+            let source = "初稿\r\n"
+            tabs.applyCommittedSource(source, to: id)
+            let attempt = try #require(tabs.prepareFirstSave(for: id, replacingBinding: saveAs))
+            var publications = 0
+            var reads = 0
+            let receipt = try Writer.writeFirstSave(attempt, to: destination, afterPublication: {
+                publications += 1
+                if !duringRead { try FileManager.default.linkItem(at: destination, to: mirror) }
+            }, duringVerification: {
+                reads += 1
+                if duringRead && reads == 1 { try FileManager.default.linkItem(at: destination, to: mirror) }
+            })
+            #expect(publications == 1)
+            #expect(reads == (duringRead ? 2 : 1))
+            let bound = tabs.recordFirstSave(attempt, receipt: receipt)
+            try #require(bound)
+            let first = try await SelectedTextFile.read(from: mirror)
+            #expect(first.originalBytes == Data(source.utf8))
+            #expect(tabs.selectedTab?.originalSaveBaseline?.version == first.version)
+
+            let revised = source + "続き"
+            tabs.applyCommittedSource(revised, to: id)
+            let next = try #require(tabs.prepareOriginalSave(for: id))
+            let updated = try await OriginalFileWriter.save(next, at: destination)
+            let accepted = tabs.recordOriginalSave(next, receipt: updated)
+            #expect(accepted)
+            #expect(try Data(contentsOf: destination) == Data(revised.utf8))
+            #expect(try Data(contentsOf: mirror) == first.originalBytes)
+            if saveAs { #expect(try Data(contentsOf: original) == Data("元の原稿".utf8)) }
+        }
+    }
+
     @Test func refusesAnExistingDestinationAndLeavesItUnchanged() async throws {
         try await withFixture { folder in
             let url = folder.appendingPathComponent("existing.md")

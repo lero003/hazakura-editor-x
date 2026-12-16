@@ -9,6 +9,54 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct WorkspaceCopySaveTests {
+    @Test func accessibleSaveParentNeedsNoAdditionalSelection() async throws {
+        let folder = try makeCopyFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = SelectedOpenAccess(url: folder.appending(path: "原稿.pdf"), needsStop: false)
+        let granted = await WorkspaceFilePanels.saveAccess(file, isCurrent: { true }, chooseParent: { _ in
+            Issue.record("The selected folder is already accessible")
+            return nil
+        }, mismatch: { Issue.record("No second selection was made") })
+        #expect(granted === file)
+    }
+
+    enum FolderChoice: CaseIterable { case same, different, cancelled, retired }
+
+    @Test(.enabled(if: geteuid() != 0), arguments: FolderChoice.allCases)
+    func deniedSaveParentOnlyAcceptsTheCurrentExactFolder(_ choice: FolderChoice) async throws {
+        let folder = try makeCopyFixtureFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let parent = folder.appending(path: "保存先", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        let file = SelectedOpenAccess(url: parent.appending(path: "復旧記録.txt"), needsStop: false)
+        try #require(chmod(parent.path, 0) == 0)
+        defer { _ = chmod(parent.path, 0o700) }
+        var current = true
+        var requested: URL?
+        var mismatch = false
+        weak var selected: SelectedOpenAccess?
+        var granted = await WorkspaceFilePanels.saveAccess(file, isCurrent: { current }, chooseParent: { requestedParent in
+            requested = requestedParent
+            guard choice != .cancelled else { return nil }
+            #expect(chmod(parent.path, 0o700) == 0)
+            current = choice != .retired
+            let access = SelectedOpenAccess(url: choice == .different ? folder : parent, needsStop: false)
+            selected = access
+            return access
+        }, mismatch: { mismatch = true })
+        #expect(requested?.path == parent.path)
+        #expect(mismatch == (choice == .different))
+        if choice == .same {
+            #expect(granted?.url == file.url)
+            #expect(granted?.hasFolderSelection == true)
+            #expect(selected != nil)
+        } else {
+            #expect(granted == nil)
+        }
+        granted = nil
+        #expect(selected == nil)
+    }
+
     @Test func defaultCopyPreservesLeadingBOMScalarWithoutChangingExplicitUTF8() async throws {
         let folder = try makeCopyFixtureFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

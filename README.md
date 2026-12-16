@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  macOS 26 以降（Apple シリコン） · SwiftUI / AppKit / TextKit 2 · <a href="https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.1">v10.4.1</a>
+  macOS 26 以降（Apple シリコン） · SwiftUI / AppKit / TextKit 2 · <a href="https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.2">v10.4.2</a>
 </p>
 
 <p align="center">
@@ -74,16 +74,16 @@
 
 Apple シリコン搭載 Mac、macOS 26 以降で利用できます。
 
-1. [GitHub Releases（v10.4.1）](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.1) から `HazakuraEditorX-10.4.1-build8-macos-arm64.dmg` をダウンロードします。
+1. [GitHub Releases（v10.4.2）](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.2) から `HazakuraEditorX-10.4.2-build9-macos-arm64.dmg` をダウンロードします。
 2. DMG を開き、**Hazakura Editor X** を「アプリケーション」フォルダへドラッグしてください。
 
 既存の Markdown・テキストファイルはそのまま開けます。Shift-JIS / EUC-JP の原稿は文字コードを指定して開けます。別のアプリで編集中の原稿は、保存を済ませてから Hazakura Editor X で開いてください。
 
-## v10.4.1 の変更点
+## v10.4.2 の変更点
 
-「新規ファイル」のショートカットを `⌃N`（Control+N）から `⌘N`（Command+N）に変更しました。`⌘T` でも引き続き新しい原稿を開けます。
+Google Drive などの同期フォルダで、保存中にファイルの属性が変わると上書きが止まる場合を改善しました。原本の置き換え後に確認が完了しなかったときは、警告に診断コードが表示されます。
 
-詳細は [v10.4.1 リリースノート](docs/releases/v10.4.1.md) と [変更履歴](CHANGELOG.md) をご覧ください。
+詳細は [v10.4.2 リリースノート](docs/releases/v10.4.2.md) と [変更履歴](CHANGELOG.md) をご覧ください。
 
 ## 開発とビルド
 

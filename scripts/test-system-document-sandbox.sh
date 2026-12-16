@@ -46,6 +46,7 @@ import re
 import stat
 import subprocess
 import sys
+import os
 
 work, app = map(Path, sys.argv[1:])
 selected_name = '原稿 # 50% %2F.md'  # %2F is literal, not a path separator.
@@ -59,7 +60,8 @@ assert plistlib.loads((work / 'signed-entitlements.plist').read_bytes()) == {
 
 # Each mode gets fresh files; a document event can itself touch metadata.
 baseline_bytes = b'\xef\xbb\xbf' + '# 保存検証\r\nCafe\u0301 と原稿 🌸\r\n'.encode('utf-8')
-edited_bytes = baseline_bytes + '追記\r\n'.encode('utf-8')
+edited_bytes = baseline_bytes + '追記\r\n再保存\r\n'.encode('utf-8')
+sync_bytes = baseline_bytes + '同期\r\n'.encode('utf-8')
 unselected_bytes = b'# Never selected\n'
 nested_bytes = b'# Never selected same name\n'
 outside_bytes = b'# Outside the delivered folder\n'
@@ -71,6 +73,10 @@ try:
         (parent / 'unselected.md').write_bytes(unselected_bytes)
         (nested / selected_name).write_bytes(nested_bytes)
     (work / 'outside.md').write_bytes(outside_bytes)
+    (folder_parent / 'unmarked.md').write_bytes(baseline_bytes)
+    (folder_parent / 'linked.md').write_bytes(baseline_bytes)
+    os.link(folder_parent / 'linked.md', folder_parent / 'mirror.md')
+    linked_inode = (folder_parent / 'mirror.md').lstat().st_ino
 except OSError:
     sys.exit('System document sandbox probe could not create synthetic fixtures.')
 
@@ -81,7 +87,18 @@ def observations(parent=selected.parent, selected_bytes=baseline_bytes):
             mode = directory.lstat().st_mode
             assert stat.S_ISDIR(mode) and stat.S_IMODE(mode) == 0o700
         # Retain the top-level check for leftovers; touch only the fixed path below it.
-        assert {p.name for p in parent.iterdir()} == {selected_name, 'unselected.md', nested_name}
+        names = {selected_name, 'unselected.md', nested_name}
+        if parent == folder_parent:
+            names.update(['unmarked.md', 'linked.md', 'mirror.md'])
+            saved = selected_bytes == edited_bytes
+            for name in ('unmarked.md', 'linked.md', 'mirror.md'):
+                path = parent / name
+                info = path.lstat()
+                assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                assert info.st_nlink == (2 if name != 'unmarked.md' and not saved else 1)
+                assert path.read_bytes() == (sync_bytes if saved and name != 'mirror.md' else baseline_bytes)
+            assert (parent / 'mirror.md').lstat().st_ino == linked_inode
+        assert {p.name for p in parent.iterdir()} == names
         result = []
         for item, expected in [(parent / selected_name, selected_bytes), (parent / 'unselected.md', unselected_bytes),
                                (nested / selected_name, nested_bytes), (work / 'outside.md', outside_bytes)]:

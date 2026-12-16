@@ -2172,7 +2172,7 @@ struct WorkspaceOriginalSaveTests {
                 syncAttempts.append(fd)
                 throw OriginalFileWriter.SaveError.accessDenied
             })
-            if case .unverifiedAfterReplacement(let directory) = receipt.outcome { retainedDirectory = directory }
+            if case .unverifiedAfterReplacement(let directory, _) = receipt.outcome { retainedDirectory = directory }
             return receipt
         })
         await save.value
@@ -2187,6 +2187,7 @@ struct WorkspaceOriginalSaveTests {
         #expect(try Data(contentsOf: fixture.file) == publishedBytes)
         #expect(try Data(contentsOf: displaced) == fixture.originalBytes)
         let warning = try #require(session.selectedOriginalSaveWarning)
+        #expect(warning.message.hasPrefix("[S08/stageSync] "))
         #expect(warning.message.contains("置き換え後の原本を確認できない"))
         #expect(warning.message.contains("原本保存を停止"))
         #expect(warning.message.contains("「コピーを保存…」"))
@@ -2250,6 +2251,65 @@ struct WorkspaceOriginalSaveTests {
         #expect(session.tabs.selectedTab?.document.source.utf8.elementsEqual(edited.utf8) == true)
         #expect(session.tabs.recoveryDraft(for: tab.id) == draft)
         #expect(try await store.drafts() == [draft])
+    }
+
+    @Test func reopeningAfterAnUnverifiedSaveLeavesTheEarlierHistoryAndDisplacedFileIntact() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeOriginal()
+        let recovery = DraftRecoveryStore(directory: fixture.recoveryDirectory)
+        let history = SavedVersionHistoryStore(directory: fixture.directory.appending(path: "history"))
+        let session = WorkspaceSession(source: "別の原稿", recovery: RecoveryCheckpointQueue(store: recovery),
+                                       savedVersionHistoryStore: history)
+        _ = NSApplication.shared
+        let window = RegrantTestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                                      styleMask: [.titled], backing: .buffered, defer: true)
+        session.window = window
+        defer { withExtendedLifetime(window) {} }
+        let id = try await openForEditing(fixture.file, in: session)
+        let original = try #require(session.tabs.selectedTab?.originalSaveBaseline)
+        let key = try SavedVersionHistory.DocumentKey(exactFileURL: fixture.file, version: original.version)
+        let manual = try await history.record(original.source, for: key, at: Date())
+        let automatic = try await history.automaticArchive.record(original.source, for: key, at: Date())
+        let edited = "退避した版\r\n"
+        session.applyCommittedSource(edited, to: id)
+        var retained: URL?
+        let save = try #require(session.requestOriginalSave { attempt, url in
+            let result = try OriginalFileWriter.save(attempt, at: url, stagingRoot: recovery.saveStagingRoot,
+                                                     afterReplacement: {}, syncAfterReplacement: { _ in
+                throw OriginalFileWriter.SaveError.accessDenied
+            })
+            if case .unverifiedAfterReplacement(let directory, _) = result.outcome { retained = directory }
+            return result
+        })
+        await save.value
+        let displaced = try #require(retained).appending(path: "contents")
+        let warning = try #require(session.selectedOriginalSaveWarning)
+        session.requestUnverifiedOriginalSaveCopy(warning.id)
+        let copy = try #require(session.saveCopyRequest)
+        let rescue = fixture.directory.appending(path: "rescue.md")
+        await session.writeRequestedCopy(copy.id, to: rescue)
+        let bytes = fixture.bom + Data(edited.utf8)
+        try #require(try Data(contentsOf: rescue) == bytes)
+        try #require(try Data(contentsOf: fixture.file) == bytes)
+        try #require(!session.canSaveOriginal)
+
+        let close = try #require(session.prepareTabClose())
+        let closing = try #require(session.resolveTabDiscard(close, discard: true))
+        await closing.value
+        #expect(session.unverifiedOriginalSaves[id] == nil)
+        let reopened = try await openForEditing(fixture.file, in: session)
+        try #require(reopened != id && session.selectedOriginalSaveWarning == nil)
+        let next = edited + "次の編集\n"
+        session.applyCommittedSource(next, to: reopened)
+        let nextSave = try #require(session.requestOriginalSave())
+        await nextSave.value
+        #expect(session.tabs.selectedTab?.isDirty == false)
+        #expect(try Data(contentsOf: fixture.file) == fixture.bom + Data(next.utf8))
+        #expect(try Data(contentsOf: displaced) == fixture.originalBytes)
+        #expect(try Data(contentsOf: rescue) == bytes)
+        #expect(try await history.versions(for: key) == [manual])
+        #expect(try await history.automaticArchive.versions(for: key) == [automatic])
     }
 
     @Test(arguments: [false, true])

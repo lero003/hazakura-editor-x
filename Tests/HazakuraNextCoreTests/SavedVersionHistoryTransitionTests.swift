@@ -82,6 +82,14 @@ struct SavedVersionHistoryTransitionTests {
             _ = tabs.applyCommittedSource("# 一時的な編集", to: id)
             _ = tabs.applyCommittedSource(baseline.source, to: id)
             let attempt = try #require(tabs.prepareOriginalSave(for: id))
+            // Backdating past creation can also move birthtime on APFS.
+            // Exercise an mtime-only change without weakening the identity check.
+            let attributes = try FileManager.default.attributesOfItem(atPath: original.path)
+            let time = try #require(attributes[.modificationDate] as? Date)
+            try FileManager.default.setAttributes([.modificationDate: time.addingTimeInterval(60)], ofItemAtPath: original.path)
+            let synchronized = try await SelectedTextFile.readForEditing(from: original)
+            try #require(synchronized.version.identifiesSameObject(as: baseline.version))
+            try #require(synchronized.version != baseline.version)
 
             let receipt = try await OriginalFileWriter.save(attempt, at: original)
 
@@ -90,6 +98,11 @@ struct SavedVersionHistoryTransitionTests {
                 return
             }
             #expect(receipt.historyTransition == nil)
+            let accepted = tabs.recordOriginalSave(attempt, receipt: receipt)
+            try #require(accepted)
+            let verified = try #require(tabs.selectedTab?.originalSaveBaseline)
+            #expect(verified.workspacePositionFingerprint == synchronized.workspacePositionFingerprint)
+            #expect(verified.hasObservedParent)
             #expect(try Data(contentsOf: original) == baseline.originalBytes)
         }
     }

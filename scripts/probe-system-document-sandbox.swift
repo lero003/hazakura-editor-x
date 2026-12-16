@@ -87,7 +87,7 @@ private struct Fixtures {
         guard SelectedFileURL.isLocalAbsolute(url),
               url.path(percentEncoded: false).utf8.elementsEqual(expectedPath.utf8) else { fail(.unexpectedDocumentURL) }
         receivedDocument = true
-        // A folder event admits only this fixed synthetic child; never enumerate the folder.
+        // A folder event admits only the fixed synthetic fixtures. Never enumerate the folder.
         let selected = folderControl ? URL(filePath: fixtures.selectedPath, directoryHint: .notDirectory) : url
         Task { await probe(selected) }
     }
@@ -153,6 +153,23 @@ private struct Fixtures {
                       afterSave.format.encoding == .utf8BOM, afterSave.format.lineEndings == .crlf else {
                     fail(.savedBytesNotVerified)
                 }
+                // Repeat from the same tab across the container boundary used by the app.
+                // A sibling stage alone cannot exercise macOS's quarantine stamp transition.
+                let stagingRoot = URL(filePath: NSHomeDirectory())
+                    .appending(path: "private-stage-\(UUID())", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                let revised = edited + "再保存\r\n"
+                guard tabs.applyCommittedSource(revised, to: documentID) != nil,
+                      let next = tabs.prepareOriginalSave(for: documentID),
+                      next.baseline.version == saved.version else { fail(.editFailed) }
+                let second = try await OriginalFileWriter.save(next, at: url, stagingRoot: stagingRoot)
+                guard case let .saved(verified) = second.outcome,
+                      tabs.recordOriginalSave(next, receipt: second), !tabs.selectedTabIsDirty,
+                      verified.originalBytes == Fixtures.bytes(for: revised),
+                      !verified.version.identifiesSameObject(as: saved.version) else { fail(.privateStageNotVerified) }
+                try await verifySyncCases(in: url.deletingLastPathComponent(), stagingRoot: stagingRoot)
+                guard rmdir(stagingRoot.path) == 0 else { fail(.privateStageNotVerified) }
                 succeed("System parent folder sandbox probe passed.\n")
             case .unchanged: fail(.writerUnchanged)
             case .conflict: fail(.writerConflict)
@@ -184,6 +201,24 @@ private struct Fixtures {
         }
         succeed("System document sandbox probe passed.\n")
     }
+
+    // Read-only open is important: O_RDWR can stamp an initially unmarked file.
+    @concurrent private func verifySyncCases(in folder: URL, stagingRoot: URL) async throws {
+        for name in ["unmarked.md", "linked.md"] {
+            let url = folder.appending(path: name)
+            let baseline = try await SelectedTextFile.readForEditing(from: url)
+            guard baseline.originalBytes == Fixtures.bytes(for: Fixtures.source) else { fail(.unexpectedSelectedBytes) }
+            let source = Fixtures.source + "同期\r\n"
+            let result = try OriginalFileWriter.save(source: source, baseline: baseline, at: url, stagingRoot: stagingRoot,
+                beforeFinalCheck: {
+                    // Force the swap into a later second than the stage's creation.
+                    if name == "unmarked.md" { usleep(1_100_000) }
+                }, afterReplacement: {})
+            guard case let .saved(saved) = result, saved.originalBytes == Fixtures.bytes(for: source) else {
+                fail(.privateStageNotVerified)
+            }
+        }
+    }
 }
 
 private func requireDeniedOpen(_ path: String, flags: Int32, opened: ProbeFailure, inconclusive: ProbeFailure) {
@@ -205,7 +240,7 @@ private enum ProbeFailure: String, Sendable {
     case editFailed, draftChanged, selectedChangedAfterRefusal, saveReceiptNotApplied, savedBytesNotVerified
     case writerSaved, writerUnchanged, writerConflict, writerUnverified, writerParentDenied
     case writerSelectedFileDenied, writerOtherAccessDenied, writerCoordinationFailed, writerUnsupportedMetadata, writerReplacementFailed
-    case writerUnexpectedError, timedOut, applicationStopped
+    case privateStageNotVerified, writerUnexpectedError, timedOut, applicationStopped
 }
 
 private func fail(_ failure: ProbeFailure) -> Never {

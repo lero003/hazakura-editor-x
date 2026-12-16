@@ -1,4 +1,5 @@
 import Foundation
+import HazakuraNextCore
 
 /// Owns an explicit system selection, native drop, or resumed workspace.
 /// A validated descendant borrows the scope of its retained selection.
@@ -12,6 +13,15 @@ final class SelectedOpenAccess {
     /// has also matched the explicitly selected workspace to this file.
     func retainWorkspace(_ folder: SelectedOpenAccess) {
         folderSelection = folder
+    }
+
+    /// A save panel may grant only the leaf while a prior folder grant makes
+    /// the atomic write possible. Keep only the matching parent for later saves.
+    func retainSaveFolder(from prior: SelectedOpenAccess?, sidebar: SelectedOpenAccess?) {
+        guard folderSelection == nil else { return }
+        folderSelection = [prior?.folderSelection, sidebar].compactMap { $0 }.first {
+            $0 !== self && SelectedTextCopyWriter.matchesSaveParent($0.url, of: url)
+        }
     }
 
     /// NSOpenPanel has already started the implicit scope for its accepted URL.

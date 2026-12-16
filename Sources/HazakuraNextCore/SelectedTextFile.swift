@@ -81,9 +81,8 @@ public struct SelectedTextFile: Sendable {
             identity == other.identity && generation == other.generation && birthTime == other.birthTime
         }
 
-        /// A provider may update ctime after synchronizing. Only the original writer
-        /// can use this hint: it must still compare every byte and pin the full
-        /// observed version and supported attributes throughout replacement.
+        /// A provider may update ctime after synchronizing. Writers using this hint
+        /// must still compare all bytes and pin the full version while verifying.
         func matchesContentVersion(of other: Self) -> Bool {
             identifiesSameObject(as: other) && modificationTime == other.modificationTime && size == other.size
         }
