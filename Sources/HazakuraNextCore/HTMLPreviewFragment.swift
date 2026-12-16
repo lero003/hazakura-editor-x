@@ -32,7 +32,6 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody",
         "td", "tfoot", "th", "thead", "time", "tr", "u", "ul", "var", "wbr"
     ]
-    private static let voidElements: Set<String> = ["br", "col", "hr", "img", "wbr"]
 
     package init?(
         _ source: String,
@@ -111,7 +110,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
 
         /// The parser owns the document. Both the pane and the static text
         /// projection inspect only the body, while the parser is still alive.
-        func withBody<Result>(_ project: (xmlNodePtr?) -> Result?) -> Result? {
+        func withBody<Result>(_ project: (HTMLBodyNodes) -> Result?) -> Result? {
             guard acceptingInput, !Task.isCancelled else { return nil }
             acceptingInput = false
             let status = htmlParseChunk(context, nil, 0, 1)
@@ -131,6 +130,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
                       String(cString: child.pointee.name) == "html" else { return nil }
                 root = child
             }
+            var head: xmlNodePtr?
             var body: xmlNodePtr?
             node = root?.pointee.children
             while let child = node {
@@ -139,12 +139,29 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
                 if Self.isTrivia(child) { continue }
                 guard child.pointee.type == XML_ELEMENT_NODE else { return nil }
                 switch String(cString: child.pointee.name) {
-                case "head": continue
+                case "head" where body == nil && head == nil: head = child
                 case "body" where body == nil: body = child
                 default: return nil
                 }
             }
-            return project(body?.pointee.children)
+            // With omitted head/body tags, libxml2 can put an initial HTML5
+            // section in head. Recover flow elements in source order without
+            // descending into metadata, scripts, styles or templates.
+            var leading: xmlNodePtr?
+            node = head?.pointee.children
+            while let child = node {
+                guard !Task.isCancelled else { return nil }
+                node = child.pointee.next
+                if Self.isTrivia(child) { continue }
+                guard child.pointee.type == XML_ELEMENT_NODE else { return nil }
+                let tag = String(cString: child.pointee.name)
+                if HTMLPreviewFragment.elements.contains(tag)
+                    || (HTMLBodyNodes.voidElements.contains(tag) && child.pointee.children != nil) {
+                    leading = child
+                    break
+                }
+            }
+            return project(HTMLBodyNodes(leading, followedBy: body?.pointee.children))
         }
 
         private static func isTrivia(_ node: xmlNodePtr) -> Bool {
@@ -156,7 +173,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         }
     }
 
-    private init?(body: xmlNodePtr?, nodeLimit: Int, maxDepth: Int, imageLimit: Int) {
+    private init?(body: HTMLBodyNodes, nodeLimit: Int, maxDepth: Int, imageLimit: Int) {
         self.remainingNodes = nodeLimit
         self.maxDepth = maxDepth
         self.imageLimit = imageLimit
@@ -175,20 +192,16 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         return String(cString: value)
     }
 
-    private mutating func append(_ first: xmlNodePtr?, depth: Int) -> Bool {
+    private mutating func append(_ nodes: HTMLBodyNodes, depth: Int) -> Bool {
         guard depth <= maxDepth else { return false }
-        var node = first
-        while let current = node {
+        for (current, tag, children) in nodes {
             guard remainingNodes > 0, !Task.isCancelled else { return false }
             remainingNodes -= 1
-            node = current.pointee.next
             if current.pointee.type == XML_TEXT_NODE, let content = current.pointee.content {
                 markup += Self.escaped(String(cString: content))
                 continue
             }
-            guard current.pointee.type == XML_ELEMENT_NODE else { continue }
-            let tag = String(cString: current.pointee.name)
-            guard Self.elements.contains(tag) else { continue }
+            guard let tag, Self.elements.contains(tag) else { continue }
             markup += "<" + tag
             func attribute(_ name: String) -> String? {
                 Self.textAttribute(name, on: current)
@@ -210,8 +223,8 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
                 imageCount += 1
             }
             markup += ">"
-            if !Self.voidElements.contains(tag) {
-                guard append(current.pointee.children, depth: depth + 1) else { return false }
+            if !HTMLBodyNodes.voidElements.contains(tag) {
+                guard append(children, depth: depth + 1) else { return false }
                 markup += "</" + tag + ">"
             }
         }

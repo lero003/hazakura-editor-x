@@ -144,12 +144,46 @@ package enum MarkdownWritingAssist {
         return pending.map { $0.char == char && $0.count >= count } ?? false
     }
 
-    struct FenceState {
+    struct BlockState {
+        struct Content {
+            let offset: Int
+            let startsContainer: Bool
+            let indented: Bool
+            let blank: Bool
+            let headingLevel: Int
+            let separatesParagraphs: Bool
+        }
+
         private var containers: [BlockContainer] = []
         private var open: OpenFence?
 
-        mutating func consume(_ line: String) -> Bool {
-            advanceBlockState(for: line[...].utf8, containers: &containers, openFence: &open, isTargetLine: false)
+        /// Measure indentation after consuming the quote and list markers.
+        /// nil means the line belongs to a fence, including its delimiters.
+        mutating func consume(_ line: String, continuingParagraph: Bool) -> Content? {
+            let bytes = line[...].utf8
+            let previous = containers
+            // At the nesting cap the previous line may have opened another
+            // container that couldn't be recorded. Keep pending inline syntax
+            // across its next marker. Blank lines and fences still end it.
+            let atLimit = containers.count == containerLimit
+            guard let (prefix, startsContainer) = advanceBlockState(
+                for: bytes, containers: &containers, openFence: &open, isTargetLine: false
+            ) else { return nil }
+            // All characters consumed by the block scanner are ASCII.
+            var scanner = prefix
+            let offset = bytes.distance(from: bytes.startIndex, to: scanner.index)
+            let indented = scanner.consumeIndent(upTo: 4) == 4
+            let blank = scanner.isBlankRemainder
+            let heading = indented ? 0 : scanner.headingLevel
+            let separates = heading > 0 || (!indented && scanner.isRuleOrHeadingUnderline)
+            // A lazy continuation may omit quote markers or list indentation
+            // on just one line. Subsequent lines can resume the same markers.
+            if continuingParagraph, !blank, !separates, !startsContainer, containers.count < previous.count {
+                containers = previous
+            }
+            return Content(offset: offset, startsContainer: startsContainer && !atLimit,
+                           indented: indented, blank: blank, headingLevel: offset == 0 ? heading : 0,
+                           separatesParagraphs: separates)
         }
     }
 
@@ -268,6 +302,8 @@ package enum MarkdownWritingAssist {
         return "\n"
     }
 
+    private static let containerLimit = 32
+
     private enum BlockContainer {
         case quote
         case list(minIndent: Int)
@@ -291,6 +327,25 @@ package enum MarkdownWritingAssist {
 
         var isAtEnd: Bool {
             pendingSpaces == 0 && index == line.endIndex
+        }
+
+        var headingLevel: Int {
+            var cursor = index, count = 0
+            while cursor < line.endIndex, line[cursor] == 35 {
+                count += 1
+                if count > 6 { return 0 }
+                cursor = line.index(after: cursor)
+            }
+            return cursor == line.endIndex || line[cursor] == 32 || line[cursor] == 9 ? count : 0
+        }
+
+        var isRuleOrHeadingUnderline: Bool {
+            guard index < line.endIndex else { return false }
+            let marker = line[index]
+            if marker == 42 || marker == 45 || marker == 95,
+               isThematicBreak(startingAt: index, marker: marker) { return true }
+            guard marker == 45 || marker == 61 else { return false }
+            return line[index...].drop(while: { $0 == marker }).allSatisfy { $0 == 32 || $0 == 9 }
         }
 
         var isBlankRemainder: Bool {
@@ -485,10 +540,8 @@ package enum MarkdownWritingAssist {
             let isTargetLine = limit <= lineEnd
             if isTargetLine && beforeTargetLine { return openFence != nil }
             let line = bytes[lineStart..<lineEnd]
-            let inFence = advanceBlockState(for: line, containers: &containers, openFence: &openFence, isTargetLine: isTargetLine)
-            if isTargetLine {
-                return inFence
-            }
+            let content = advanceBlockState(for: line, containers: &containers, openFence: &openFence, isTargetLine: isTargetLine)
+            if isTargetLine { return content == nil }
             if bytes[lineEnd] == 0x0D {
                 let next = bytes.index(after: lineEnd)
                 if next < bytes.endIndex, bytes[next] == 0x0A {
@@ -508,7 +561,7 @@ package enum MarkdownWritingAssist {
         containers: inout [BlockContainer],
         openFence: inout OpenFence?,
         isTargetLine: Bool
-    ) -> Bool {
+    ) -> (LineScanner, Bool)? {
         var scanner = LineScanner(line)
         var matchedCount = 0
 
@@ -538,7 +591,7 @@ package enum MarkdownWritingAssist {
 
         if let fence = openFence {
             if isTargetLine {
-                return true
+                return nil
             }
             if let delimiter = scanner.parseFenceDelimiter(),
                delimiter.char == fence.char,
@@ -546,11 +599,11 @@ package enum MarkdownWritingAssist {
                delimiter.isClosingCandidate {
                 openFence = nil
             }
-            return true
+            return nil
         }
 
         // Open any new nested containers (blockquotes / list items) and/or a fenced code block.
-        while containers.count < 32 {
+        while containers.count < containerLimit {
             if scanner.consumeQuoteMarkerIfPresent() {
                 containers.append(.quote)
                 continue
@@ -561,11 +614,11 @@ package enum MarkdownWritingAssist {
             }
             if let delimiter = scanner.parseFenceDelimiter() {
                 openFence = OpenFence(char: delimiter.char, count: delimiter.count)
-                return true
+                return nil
             }
             break
         }
-        return false
+        return (scanner, containers.count > matchedCount)
     }
 
     private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool {

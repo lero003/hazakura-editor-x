@@ -244,6 +244,40 @@ struct WorkspaceMarkdownFormattingTests {
         #expect(!editor.undo.canUndo)
     }
 
+    @Test(arguments: ["", "  夜"])
+    func tidySelectedImagePathPreservesRecoveryAndOnlyRecordsRealEdits(_ prose: String) async throws {
+        let parent = try #require(Self.canonicalPath(FileManager.default.temporaryDirectory))
+        let fixture = URL(filePath: parent, directoryHint: .isDirectory)
+            .appending(path: "hazakura-path-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { if Self.canonicalPath(fixture) == fixture.path { try? FileManager.default.removeItem(at: fixture) } }
+        let store = DraftRecoveryStore(directory: fixture.appending(path: "recovery", directoryHint: .isDirectory))
+        let queue = RecoveryCheckpointQueue(store: store)
+        let link = "- リスト\r\n    ![図](\r\n  <images/春  夏.png>)"
+        let source = link + prose
+        let session = WorkspaceSession(source: source, recovery: queue)
+        let window = Self.makeWindow()
+        session.window = window
+        let tab = try #require(session.tabs.selectedTab)
+        let editor = try Editor(session: session, window: window, tab: tab)
+        defer { editor.detach() }
+        editor.view.setSelectedRange((source as NSString).range(of: "春"))
+        try #require(session.canRunManuscriptCommand(.tidy))
+        session.runManuscriptCommand(.tidy)
+        if prose.isEmpty {
+            #expect(editor.view.string.utf8.elementsEqual(source.utf8))
+            #expect(session.tabs.selectedTab?.document.revision == tab.document.revision)
+            #expect(!editor.undo.canUndo)
+            return
+        }
+        try await expectState(editor, text: link + " 夜", queue: queue, store: store)
+        try #require(editor.undo.canUndo)
+        editor.undo.undo()
+        try await expectState(editor, text: source, queue: queue, store: store)
+        #expect(!editor.undo.canUndo)
+    }
+
     @Test func movingASectionTwiceKeepsTheSelectionAndOneUndoPerMove() throws {
         let source = "# A\n# B\r\n# C"
         let session = WorkspaceSession(source: source)

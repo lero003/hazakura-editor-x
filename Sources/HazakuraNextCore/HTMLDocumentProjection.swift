@@ -33,7 +33,7 @@ struct HTMLDocumentProjection {
         nodesLeft = nodeLimit
     }
 
-    mutating func render(_ body: xmlNodePtr?) -> MarkdownPreview.Result {
+    mutating func render(_ body: HTMLBodyNodes) -> MarkdownPreview.Result {
         visit(body, style: Style(), depth: 0)
         flush()
         if let failure { return .unavailable(failure) }
@@ -107,21 +107,18 @@ struct HTMLDocumentProjection {
         emit(normalized, style)
     }
 
-    private mutating func visit(_ first: xmlNodePtr?, style: Style, depth: Int, inCell: Bool = false) {
+    private mutating func visit(_ nodes: HTMLBodyNodes, style: Style, depth: Int, inCell: Bool = false) {
         guard depth <= HTMLPreviewFragment.htmlDocumentMaxDepth else { failure = .tooComplex; return }
-        var node = first
         var sawCell = false
-        while let current = node, failure == nil {
+        for (current, tag, children) in nodes {
+            guard failure == nil else { return }
             guard nodesLeft > 0, !Task.isCancelled else { failure = .tooComplex; return }
             nodesLeft -= 1
-            node = current.pointee.next
             if current.pointee.type == XML_TEXT_NODE, let content = current.pointee.content {
                 append(String(cString: content), style)
                 continue
             }
-            guard current.pointee.type == XML_ELEMENT_NODE else { continue }
-            let tag = String(cString: current.pointee.name)
-            guard HTMLPreviewFragment.elements.contains(tag) else { continue }
+            guard let tag, HTMLPreviewFragment.elements.contains(tag) else { continue }
             var nested = style
             let prior = kind
             let heading = ["h1", "h2", "h3", "h4", "h5", "h6"].firstIndex(of: tag)
@@ -154,8 +151,8 @@ struct HTMLDocumentProjection {
             case "rp": continue
             default: break
             }
-            if let child = current.pointee.children {
-                visit(child, style: nested, depth: depth + 1, inCell: inCell || cell)
+            if current.pointee.children != nil && !HTMLBodyNodes.voidElements.contains(tag) {
+                visit(children, style: nested, depth: depth + 1, inCell: inCell || cell)
             }
             if tag == "rt", pendingReadings.popLast() == nil {
                 pendingSpace = false

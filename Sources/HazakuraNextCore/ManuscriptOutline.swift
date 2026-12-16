@@ -8,6 +8,14 @@ package struct ManuscriptOutline {
         package let ending: String
         package let protected: Bool
         package let level: Int
+        let contentOffset: Int
+        let startsParagraph: Bool
+
+        // An ASCII marker or space can share a grapheme with a following
+        // combining mark. Keep the scanner's UTF-16 offsets exact.
+        var content: String {
+            contentOffset == 0 ? body : (body as NSString).substring(from: contentOffset)
+        }
     }
 
     package let rows: [Row]
@@ -17,7 +25,7 @@ package struct ManuscriptOutline {
     package init?(_ source: String) {
         guard source.utf8.count <= Self.byteLimit else { return nil }
         let text = source as NSString
-        var fences = MarkdownWritingAssist.FenceState()
+        var blocks = MarkdownWritingAssist.BlockState()
         var rows: [Row] = []
         let metadataEnd: Int = {
             guard source.hasPrefix("---") else { return 0 }
@@ -35,24 +43,22 @@ package struct ManuscriptOutline {
             }
             return 0
         }()
-        var inList = false
+        var paragraphOpen = false
         var start = 0
         repeat {
             guard !Task.isCancelled, rows.count < EditorSourceAdmission.maximumLineCount else { return nil }
             let line = ManuscriptLine(text, at: start)
             let body = text.substring(with: NSRange(location: start, length: line.contentEnd - start))
-            let indented = body.hasPrefix("    ") || body.hasPrefix("\t")
-            let content = body.drop(while: { $0.isWhitespace })
-            let list = content.range(of: #"^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil
-            let block = start < metadataEnd || fences.consume(body)
-            let protected = block || (indented && !(inList && list) && !content.isEmpty)
-            if block { inList = false }
-            else if !indented && !content.isEmpty { inList = list || (inList && body.first == " ") }
-            let trimmed = body.drop(while: { $0 == " " })
-            let hashes = trimmed.prefix(while: { $0 == "#" }).count
-            let rest = trimmed.dropFirst(hashes)
-            let level = !protected && (1...6).contains(hashes) && (rest.isEmpty || rest.first == " " || rest.first == "\t") ? hashes : 0
-            rows.append(Row(line: line, body: body, ending: line.ending(in: text), protected: protected, level: level))
+            let content = start < metadataEnd ? nil : blocks.consume(body, continuingParagraph: paragraphOpen)
+            let blank = content?.blank ?? true
+            let boundary = content?.separatesParagraphs == true
+            let starts = !paragraphOpen || content?.startsContainer == true || blank || boundary
+            // An indented code block cannot interrupt a paragraph. A list
+            // item's own indentation has already been consumed above.
+            let protected = content == nil || (starts && !blank && content?.indented == true)
+            paragraphOpen = !protected && !blank && !boundary
+            rows.append(Row(line: line, body: body, ending: line.ending(in: text), protected: protected,
+                            level: content?.headingLevel ?? 0, contentOffset: content?.offset ?? 0, startsParagraph: starts))
             start = line.end
         } while start < text.length
         self.rows = rows
@@ -122,23 +128,16 @@ package struct ManuscriptOutline {
             }
             let blank = row.body.allSatisfy { $0 == " " || $0 == "\t" || $0 == "　" }
             if !blank {
-                let (prefix, proseBody, suffix) = references.split(row.body, at: i)
-                var body = proseBody
-                if row.level > 0 && prefix.isEmpty {
+                var body = references.transformProse(row, at: i, tidy: true) {
+                    $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
+                }
+                if row.level > 0 {
                     let level = min(row.level, previousLevel + 1)
                     let indent = body.prefix { $0 == " " }
                     body = indent + String(repeating: "#", count: level) + body.dropFirst(indent.count + row.level)
                     previousLevel = level
                 }
-                // Preserve Markdown hard breaks, indentation, and Japanese paragraph indents.
-                let indent = body.prefix { prefix.isEmpty && $0.isWhitespace }
-                let rest = body.dropFirst(indent.count)
-                let trailing = suffix.isEmpty ? rest.reversed().prefix { $0 == " " }.count : 0
-                let prose = String(rest.dropLast(trailing))
-                body = indent + references.transformProse(prose, at: i) {
-                    $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
-                }
-                output += prefix + body + suffix + (trailing >= 2 ? "  " : "") + ending
+                output += body + ending
             } else if !previousBlank {
                 output += ending
             }
@@ -188,15 +187,14 @@ extension ManuscriptOutline {
             let row = rows[index]
             var body = row.body
             if !row.protected && !body.isEmpty && !references.lines.contains(index)
-                && (kind == .ruby || !references.startsInDestination(index)) {
+                && (kind == .ruby || !references.startsInProtectedSpan(index)) {
                 switch kind {
                 case .ruby:
                     let marker = tables.contains(index) ? #"(?<!\\)｜"# : #"(?<!\\)[｜|]"#
-                    let (prefix, prose, suffix) = references.split(body, at: index)
-                    body = prefix + references.transformProse(prose, at: index) {
+                    body = references.transformProse(row, at: index) {
                         $0.replacingOccurrences(of: marker + #"([^｜|《》<>\s&]+)《([^|《》<>\s&]+)》"#,
                             with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
-                    } + suffix
+                    }
                 case .indent:
                     let marker = body.range(of: #"^(?:[0-9]{1,9}[.)](?:[ \t]|$)|_(?:[ \t]*_){2,}[ \t]*$)"#, options: .regularExpression)
                     if let c = body.first, !c.isWhitespace, !"#>-*+|[`~<!「『".contains(c), marker == nil {

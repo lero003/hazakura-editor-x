@@ -1,165 +1,159 @@
 import Foundation
 
-/// Cross-line context for explicit formatting commands. Look outside the
-/// selection for both shortcut definitions and the start of a continued URL.
+/// Resolve inline syntax in paragraph order before applying a line selection.
+/// The scan buffer is never used for output. All ranges address original UTF-16.
 struct ManuscriptLinks {
+    typealias Row = ManuscriptOutline.Row
     private(set) var lines = IndexSet()
-    private var labels = Set<String>()
-    private var displayDepths: [Int: Int] = [:]
-    private var prefixLengths: [Int: Int] = [:]
-    private var suffixStarts: [Int: Int] = [:]
+    private var spans: [Int: [NSRange]] = [:]
+    private var continuations = IndexSet()
 
-    func startsInDestination(_ row: Int) -> Bool { prefixLengths[row] != nil }
+    func startsInProtectedSpan(_ row: Int) -> Bool { continuations.contains(row) }
 
-    func transformProse(_ body: String, at row: Int, _ edit: (String) -> String) -> String {
-        ManuscriptInlineCode.transformProse(body, references: labels, initialDepth: displayDepths[row] ?? 0, edit)
-    }
-
-    /// A paragraph can have prose between the end of one continued link
-    /// and the beginning of another.
-    func split(_ body: String, at row: Int) -> (prefix: String, prose: String, suffix: String) {
-        guard prefixLengths[row] != nil || suffixStarts[row] != nil else { return ("", body, "") }
-        let text = body as NSString
-        let start = prefixLengths[row] ?? 0
-        let end = max(start, suffixStarts[row] ?? text.length)
-        return (text.substring(to: start), text.substring(with: NSRange(location: start, length: end - start)),
-                text.substring(from: end))
-    }
-
-    init(rows: [ManuscriptOutline.Row], source: String) {
+    init(rows: [Row], source: String) {
+        guard source.utf8.contains(where: { $0 == 91 || $0 == 60 || $0 == 96 }) else { return }
+        var labels = Set<String>()
         if source.contains("]:") {
-            for i in rows.indices where !rows[i].protected && !lines.contains(i) && rows[i].body.utf8.contains(91) {
-                var cursor = Reference(rows: rows, index: i)
-                guard let label = cursor.readLabel() else { continue }
-                labels.insert(label)
-                let end = cursor.readDestinationAndTitle()
-                lines.insert(integersIn: i...end)
-            }
-        }
-        if !labels.isEmpty {
-            var depth = 0
-            for i in rows.indices {
-                let body = rows[i].body
-                guard !rows[i].protected, !lines.contains(i), !body.allSatisfy(\.isWhitespace) else {
-                    depth = 0
-                    continue
+            var start = 0
+            while start < rows.count {
+                let group = Self.paragraph(rows, from: start)
+                start = group.upperBound
+                guard !rows[group.lowerBound].protected,
+                      rows[group].contains(where: { $0.body.contains("]:") }) else { continue }
+                // Leading definitions are blocks. Backticks in their labels,
+                // destinations and titles cannot pair across definitions.
+                var first = group.lowerBound
+                while first < group.upperBound,
+                      let next = registerDefinition(rows, at: first, labels: &labels) {
+                    first = next
                 }
-                guard body.utf8.contains(91) || (depth > 0 && body.utf8.contains(93)) else { continue }
-                // The visible [text] can itself span lines. A closing bracket
-                // on this row may introduce [id] even for a one-line selection.
-                if depth > 0 { displayDepths[i] = depth }
-                let scan = ManuscriptInlineCode.Labels(body as NSString, from: prefixLengths[i] ?? 0,
-                                                       references: labels, initialDepth: depth)
-                depth = scan.depth
-                guard let opening = scan.continued else { continue }
-                var cursor = Reference(rows: rows, index: i)
-                guard let key = cursor.readLabel(startingAt: opening), cursor.index > i, labels.contains(key) else { continue }
-                depth = 0
-                // Leave the delimiter in the scanned portion so the visible
-                // label preceding it isn't mistaken for a shortcut reference.
-                suffixStarts[i] = opening.offset + 1
-                lines.insert(integersIn: (i + 1)..<cursor.index)
-                prefixLengths[cursor.index] = cursor.offset
+                guard first + 1 < group.upperBound else { continue }
+                // A definition-looking line inside code, an HTML attribute or
+                // a link title is not a definition. Check its enclosing range
+                // before registering a name, even for a selection elsewhere.
+                let occupied = Self.ranges(rows, first..<group.upperBound, labels: [])
+                var span = 0
+                for i in (first + 1)..<group.upperBound where !lines.contains(i) && rows[i].body.utf8.contains(91) {
+                    let offset = rows[i].line.start - rows[first].line.start
+                    while span < occupied.count && occupied[span].upperBound <= offset { span += 1 }
+                    if span < occupied.count && occupied[span].location < offset { continue }
+                    _ = registerDefinition(rows, at: i, labels: &labels)
+                }
             }
         }
-        guard source.contains("](") else { return }
-        var pending: (start: Int, destination: ManuscriptInlineCode.Destination)?
+
         var first = 0
-        var quoteDepth = 0
-        for i in rows.indices {
-            let body = rows[i].body
-            // A repeated blockquote marker belongs to the container, not the
-            // URL. Leave all prefix bytes in the actual protection range.
-            let content = pending != nil && quoteDepth > 0
-                ? Self.continuation(body, depth: quoteDepth) ?? body[...] : body[...]
-            if lines.contains(i) || content.allSatisfy(\.isWhitespace) {
-                pending = nil
-                continue
+        while first < rows.count {
+            if lines.contains(first) || rows[first].protected { first += 1; continue }
+            let group = Self.paragraph(rows, from: first, excluding: lines)
+            let ranges = Self.ranges(rows, group, labels: labels)
+            if !ranges.isEmpty {
+                let base = rows[first].line.start
+                var index = first
+                for span in ranges {
+                    let start = base + span.location, end = base + span.upperBound
+                    while index < group.upperBound && rows[index].line.end <= start { index += 1 }
+                    while index < group.upperBound {
+                        let line = rows[index].line
+                        if line.start >= end { break }
+                        let lo = max(start, line.start), hi = min(end, line.contentEnd)
+                        if start < line.start { continuations.insert(index) }
+                        if lo < hi {
+                            spans[index, default: []].append(NSRange(location: lo - line.start, length: hi - lo))
+                        }
+                        if end <= line.end { break }
+                        index += 1
+                    }
+                }
             }
-            var offset = prefixLengths[i] ?? 0
-            if let start = pending?.start {
-                let next = content.startIndex.utf16Offset(in: body)
-                guard let end = pending?.destination.consume(body as NSString, after: next) else { continue }
-                suffixStarts[first] = start + 2 // keep ]( visible to the label scanner
-                lines.insert(integersIn: (first + 1)..<i)
-                prefixLengths[i] = end
-                offset = end
-            }
-            pending = rows[i].protected ? nil : ManuscriptInlineCode.unfinishedDestination(in: body, from: offset)
-            if pending != nil { quoteDepth = Self.blockStart(body).depth }
-            first = i
+            first = group.upperBound
         }
+    }
+
+    private mutating func registerDefinition(_ rows: [Row], at index: Int, labels: inout Set<String>) -> Int? {
+        var reference = Reference(rows: rows, index: index)
+        guard let key = reference.readLabel() else { return nil }
+        let last = reference.readDestinationAndTitle()
+        labels.insert(key)
+        lines.insert(integersIn: index...last)
+        return last + 1
+    }
+
+    private static func paragraph(_ rows: [Row], from first: Int, excluding lines: IndexSet = []) -> Range<Int> {
+        var end = first + 1
+        while end < rows.count, !rows[end].startsParagraph, !lines.contains(end) { end += 1 }
+        return first..<end
+    }
+
+    private static func ranges(_ rows: [Row], _ group: Range<Int>, labels: Set<String>) -> [NSRange] {
+        guard rows[group].contains(where: { $0.body.utf8.contains(where: { $0 == 91 || $0 == 60 || $0 == 96 }) }) else {
+            return []
+        }
+        var paragraph = ""
+        for i in group {
+            let row = rows[i]
+            if i != group.lowerBound {
+                // Keep line breaks distinct from spaces inside a URL. Mask
+                // only the container prefix, without shifting UTF-16 offsets.
+                paragraph += rows[i - 1].ending
+                paragraph += String(repeating: " ", count: row.contentOffset)
+                paragraph += row.content
+            } else {
+                paragraph = row.body
+            }
+        }
+        return ManuscriptInlineCode.protectedRanges(in: paragraph, references: labels)
+    }
+
+    func transformProse(_ row: Row, at index: Int, tidy: Bool = false,
+                        _ edit: (String) -> String) -> String {
+        let ranges = spans[index] ?? []
+        let body = row.body
+        let text = body as NSString
+        // Preserve list and quote indentation, Markdown hard breaks, and
+        // trailing whitespace inside a span crossing the line end.
+        let leading = tidy ? row.contentOffset + row.content.prefix(while: \.isWhitespace).utf16.count : 0
+        let trailing = tidy && ranges.last?.upperBound != text.length
+            ? min(text.length - leading, body.reversed().prefix { $0 == " " }.count) : 0
+        let end = text.length - trailing
+        var result = text.substring(to: leading)
+        var offset = leading
+        for range in ranges where range.upperBound > offset {
+            let start = max(offset, range.location)
+            if start > offset { result += edit(text.substring(with: NSRange(location: offset, length: start - offset))) }
+            result += text.substring(with: NSRange(location: start, length: range.upperBound - start))
+            offset = range.upperBound
+        }
+        if end > offset { result += edit(text.substring(with: NSRange(location: offset, length: end - offset))) }
+        if trailing >= 2 { result += "  " }
+        return result
     }
 
     private static func space(_ c: Character) -> Bool { c == " " || c == "\t" }
 
-    private static func blockStart(_ body: String) -> (content: Substring, depth: Int) {
-        var rest = body.drop(while: space)
-        var depth = 0
-        while !rest.isEmpty {
-            if rest.first == ">" {
-                depth += 1
-                rest = rest.dropFirst().drop(while: space)
-            } else if let content = afterListMarker(rest) {
-                rest = content
-            } else { break }
-        }
-        return (rest, depth)
-    }
-
-    // Inspect only the marker. Running a regex on the entire remaining line
-    // for every level makes deeply nested lists quadratic.
-    private static func afterListMarker(_ input: Substring) -> Substring? {
-        var rest = input
-        var digits = 0
-        while let c = rest.first, c.isASCII && c.isNumber {
-            guard digits < 9 else { return nil }
-            digits += 1
-            rest = rest.dropFirst()
-        }
-        guard let marker = rest.first, (digits == 0 ? "-+*" : ".)").contains(marker) else { return nil }
-        rest = rest.dropFirst()
-        guard let first = rest.first, space(first) else { return nil }
-        return rest.drop(while: space)
-    }
-
-    private static func continuation(_ body: String, depth: Int) -> Substring? {
-        var next = body.drop(while: space)
-        for _ in 0..<depth {
-            guard next.first == ">" else { return nil }
-            next = next.dropFirst().drop(while: space)
-        }
-        return next
-    }
-
-    /// A reference label, destination and optional title have separate
-    /// line-break rules. Advance over the original rows without rewriting them.
     private struct Reference {
-        let rows: [ManuscriptOutline.Row]
+        let rows: [Row]
         var index: Int
-        private var quoteDepth = 0
         private var rest: Substring
-        var offset: Int { rows[index].body.utf16.count - rest.utf16.count }
 
-        init(rows: [ManuscriptOutline.Row], index: Int) {
+        init(rows: [Row], index: Int) {
             self.rows = rows
             self.index = index
-            (rest, quoteDepth) = blockStart(rows[index].body)
+            rest = Self.content(rows[index])
+        }
+
+        private static func content(_ row: Row) -> Substring {
+            row.content.drop(while: space)
         }
 
         private mutating func advance() -> Bool {
-            guard index + 1 < rows.count, let next = continuation(rows[index + 1].body, depth: quoteDepth),
-                  !next.isEmpty, next.first != ">" else { return false }
+            guard index + 1 < rows.count, !rows[index + 1].startsParagraph else { return false }
             index += 1
-            rest = next
-            return true
+            rest = Self.content(rows[index])
+            return !rest.isEmpty
         }
 
-        mutating func readLabel(startingAt opening: ManuscriptInlineCode.Labels.Opening? = nil) -> String? {
-            if let opening {
-                let body = rows[index].body
-                rest = body[String.Index(utf16Offset: opening.offset, in: body)...]
-            }
+        mutating func readLabel() -> String? {
             guard rest.first == "[" else { return nil }
             rest = rest.dropFirst()
             var label = ""
@@ -168,19 +162,8 @@ struct ManuscriptLinks {
                     guard rest[end] == "]" else { return nil }
                     label += rest[..<end]
                     rest = rest[end...].dropFirst()
-                    if opening == nil {
-                        guard rest.first == ":" else { return nil }
-                        rest = rest.dropFirst().drop(while: space)
-                    } else if opening?.explicit == false {
-                        // Only a shortcut can be the display text of a link
-                        // starting here. In [text][id][next](url), id is final.
-                        if rest.first == "[" && !rest.hasPrefix("[]") { return nil }
-                        if rest.first == "(" {
-                            var destination = ManuscriptInlineCode.Destination()
-                            _ = destination.consume(rows[index].body as NSString, after: offset + 1)
-                            guard destination.malformed else { return nil }
-                        }
-                    }
+                    guard rest.first == ":" else { return nil }
+                    rest = rest.dropFirst().drop(while: space)
                     let key = ManuscriptInlineCode.normalizedLabel(label)
                     return key.isEmpty ? nil : key
                 }

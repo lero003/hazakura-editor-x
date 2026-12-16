@@ -5,7 +5,17 @@ struct ManuscriptInlineCode {
     let ranges: [NSRange]
 
     init(_ line: String) {
-        guard line.utf8.contains(96) else { ranges = []; return }
+        var spans: [NSRange] = []
+        for range in Self.codeCandidates(in: line) where range.location >= (spans.last?.upperBound ?? 0) {
+            spans.append(range)
+        }
+        ranges = spans
+    }
+
+    // Keep all possible openers until the scanner reaches them. A backtick
+    // inside a URL, attribute or title cannot open a code span in later prose.
+    private static func codeCandidates(in line: String) -> [NSRange] {
+        guard line.utf8.contains(96) else { return [] }
         let text = line as NSString
         var runs: [(range: NSRange, escaped: Bool)] = []
         var offset = 0
@@ -19,20 +29,15 @@ struct ManuscriptInlineCode {
             } else { offset += 1 }
             escaped = unit == 92 && !escaped
         }
-        var next = Array<Int?>(repeating: nil, count: runs.count)
-        var last: [Int: Int] = [:]
-        for i in runs.indices.reversed() {
-            next[i] = last.updateValue(i, forKey: runs[i].range.length)
+        var nextEnd: [Int: Int] = [:]
+        var candidates: [NSRange] = []
+        for (run, escaped) in runs.reversed() {
+            if let end = nextEnd.updateValue(run.upperBound, forKey: run.length), !escaped {
+                candidates.append(NSRange(location: run.location, length: end - run.location))
+            }
         }
-        var spans: [NSRange] = []
-        var i = 0
-        while i < runs.count {
-            if !runs[i].escaped, let end = next[i] {
-                spans.append(NSUnionRange(runs[i].range, runs[end].range))
-                i = end + 1
-            } else { i += 1 }
-        }
-        ranges = spans
+        candidates.reverse()
+        return candidates
     }
 
     func transform(_ line: String, prose: (String) -> String, code: (String) -> String = { $0 }) -> String {
@@ -51,112 +56,121 @@ struct ManuscriptInlineCode {
         transform(line, prose: { $0 }, code: { String(repeating: " ", count: $0.utf16.count) })
     }
 
-    private static func isEscaped(in text: NSString, at position: Int) -> Bool {
-        var i = position
-        while i > 0 && text.character(at: i - 1) == 92 { i -= 1 }
-        return !(position - i).isMultiple(of: 2)
-    }
-
     static func normalizedLabel(_ label: String) -> String {
         label.split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
     }
 
-    // Resolve bracket pairs in order. Once [text][id] has consumed an
-    // identifier, the next '[' belongs to a new link, even without a space.
-    struct Labels {
-        struct Opening {
-            let offset: Int
-            let explicit: Bool
+    /// Offsets belong to the entire paragraph, including the line breaks
+    /// and container prefixes (represented by the same number of spaces).
+    /// Consume each construct before inspecting any punctuation inside it.
+    static func protectedRanges(in paragraph: String, references: Set<String>) -> [NSRange] {
+        guard paragraph.utf8.contains(91) || paragraph.utf8.contains(60) else {
+            return ManuscriptInlineCode(paragraph).ranges
         }
-
-        private(set) var identifiers: [Int: Int] = [:]
-        private(set) var continued: Opening?
-        private(set) var depth: Int
-
-        init(_ text: NSString, from offset: Int = 0, references: Set<String>, initialDepth: Int) {
-            var textEnd: Int?
-            depth = initialDepth
-            var skipUntil = offset
-            for i in offset..<text.length {
-                if i < skipUntil { continue }
-                let c = text.character(at: i)
-                guard (c == 91 || c == 93), !isEscaped(in: text, at: i) else { continue }
-                if c == 91 {
-                    // An identifier cannot contain an unescaped opening bracket.
-                    depth += 1
-                    continued = Opening(offset: i, explicit: textEnd == i)
-                    continue
-                }
-                guard depth > 0 else { continue }
-                depth -= 1
-                textEnd = i + 1
-                guard let opening = continued else { continue }
-                continued = nil
-                let start = opening.offset
-                let length = i - start - 1
-                let next = i + 1 < text.length ? text.character(at: i + 1) : 0
-                let collapsed = next == 91 && i + 2 < text.length && text.character(at: i + 2) == 93
-                let defined = !references.isEmpty && references.contains(normalizedLabel(
-                    text.substring(with: NSRange(location: start + 1, length: length))
-                ))
-                let standalone = next != 40 && next != 91
-                if opening.explicit && (defined || standalone) {
-                    textEnd = nil
-                    identifiers[start] = i + 1
-                } else if defined && collapsed {
-                    textEnd = nil
-                    skipUntil = i + 3
-                    identifiers[start] = skipUntil
-                } else if defined && next == 40 {
-                    // A failed inline destination can leave a valid shortcut
-                    // followed by parenthesized prose, e.g. [id](x y).
-                    var destination = Destination()
-                    skipUntil = destination.consume(text, after: i + 2) ?? text.length
-                    if destination.malformed { identifiers[start] = i + 1 }
-                } else if collapsed || (standalone && defined) {
-                    identifiers[start] = i + 1
-                }
-            }
-        }
-    }
-
-    /// Formatting may change a link's visible label, never its identifier, destination or title.
-    /// Advance past each protected interval once, including unfinished destinations.
-    static func transformProse(_ line: String, references: Set<String>, initialDepth: Int, _ edit: (String) -> String) -> String {
-        let code = ManuscriptInlineCode(line)
-        let checkLabels = line.contains("][") || (!references.isEmpty && line.utf8.contains(91))
-        guard checkLabels || line.contains("](") || line.contains("<") else {
-            return code.transform(line, prose: edit)
-        }
-        let text = line as NSString
-        let labels = checkLabels ? Labels(text, references: references, initialDepth: initialDepth) : nil
+        let code = codeCandidates(in: paragraph)
+        let text = paragraph as NSString
         let lastAngle = text.range(of: ">", options: .backwards).location
-        var result = ""
-        var start = 0, i = 0, span = 0
-        while i < text.length {
-            while span < code.ranges.count && code.ranges[span].upperBound <= i { span += 1 }
+        var ranges: [NSRange] = []
+        func protect(_ start: Int, to end: Int) {
+            // A shortcut identifier can include a previously scanned code span.
+            var lower = start
+            while let last = ranges.last, last.upperBound >= lower {
+                lower = min(lower, last.location)
+                ranges.removeLast()
+            }
+            ranges.append(NSRange(location: lower, length: end - lower))
+        }
+        func defined(_ open: Int, _ close: Int) -> Bool {
+            guard !references.isEmpty, close > open + 1 else { return false }
+            let raw = text.substring(with: NSRange(location: open + 1, length: close - open - 1))
+            return references.contains(normalizedLabel(raw))
+        }
+
+        // A rejected link can contain another real link. Allow a second
+        // pass over its UTF-16 units in aggregate, never one per nested opener.
+        var destinationBudget = text.length * 2
+        var i = 0, span = 0, depth = 0
+        var opening: Int?
+        scan: while i < text.length {
+            while span < code.count && code[span].location < i { span += 1 }
+            if span < code.count, code[span].location == i {
+                protect(i, to: code[span].upperBound)
+                i = code[span].upperBound
+                continue
+            }
             let c = text.character(at: i)
-            let end: Int
-            if span < code.ranges.count, code.ranges[span].location <= i {
-                end = code.ranges[span].upperBound
-            } else if c == 93, i + 1 < text.length, text.character(at: i + 1) == 40, !isEscaped(in: text, at: i) { // ](
-                var destination = Destination()
-                end = destination.consume(text, after: i + 2) ?? text.length
-            } else if c == 91, let close = labels?.identifiers[i] {
-                end = close
-            } else if c == 60, lastAngle != NSNotFound, i < lastAngle, !isEscaped(in: text, at: i),
-                      let close = markupEnd(in: text, after: i + 1) {
-                end = close
-            } else {
+            if c == 92 {
+                i = min(i + 2, text.length)
+                continue
+            }
+            if c == 60, lastAngle != NSNotFound, i < lastAngle,
+               let end = markupEnd(in: text, after: i + 1) {
+                protect(i, to: end)
+                i = end
+                continue
+            }
+            if c == 91 {
+                depth += 1
+                opening = i
                 i += 1
                 continue
             }
-            if start < i { result += edit(text.substring(with: NSRange(location: start, length: i - start))) }
-            result += text.substring(with: NSRange(location: i, length: end - i))
-            i = end
-            start = i
+            guard c == 93, depth > 0 else { i += 1; continue }
+            depth -= 1
+            let start = opening
+            opening = nil
+            let close = i
+            i += 1
+            if i < text.length, text.character(at: i) == 40 {
+                switch Destination.read(text, after: i + 1, budget: &destinationBudget) {
+                case .link(let end):
+                    protect(close, to: end)
+                    i = end
+                case .invalid:
+                    // Parenthesized prose can follow a shortcut reference.
+                    if let start, defined(start, close) { protect(start, to: i) }
+                case .incomplete:
+                    // An unfinished or overly complex link can contain other
+                    // protected markup. Leave the ambiguous block suffix alone.
+                    protect(start ?? close, to: text.length)
+                    break scan
+                }
+                continue
+            }
+            if i < text.length, text.character(at: i) == 91 {
+                // [text][id] uses label escaping, not the rules for inline
+                // code or tags in the visible [text]. Consume the full pair
+                // before looking for an immediately adjacent link.
+                guard let end = identifierEnd(in: text, after: i + 1) else {
+                    if let start, defined(start, close) { protect(start, to: i) }
+                    continue
+                }
+                let following = end + 1 < text.length ? text.character(at: end + 1) : 0
+                if end == i + 1, let start {
+                    protect(start, to: end + 1)
+                    if defined(start, close) { i = end + 1 }
+                } else if defined(i, end) || (following != 40 && following != 91) {
+                    protect(i, to: end + 1)
+                    i = end + 1
+                }
+                continue
+            }
+            if let start, defined(start, close) { protect(start, to: i) }
         }
-        return result + edit(text.substring(from: start))
+        return ranges
+    }
+
+    private static func identifierEnd(in text: NSString, after start: Int) -> Int? {
+        var i = start
+        while i < text.length {
+            switch text.character(at: i) {
+            case 91: return nil
+            case 93: return i
+            case 92: i += 2
+            default: i += 1
+            }
+        }
+        return nil
     }
 
     // Require a tag name or a complete autolink. A comparison like
@@ -167,7 +181,7 @@ struct ManuscriptInlineCode {
         let autolink = #"(?:[a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[^\s<>@]+@[a-zA-Z0-9.-]+)>"#
         let link = text.range(of: autolink, options: options, range: range)
         if link.location != NSNotFound { return link.upperBound }
-        let tag = #"[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=/?>|[ \t]+(?:/?>|[a-zA-Z_:]))"#
+        let tag = #"[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=/?>|[ \t\r\n]+(?:/?>|[a-zA-Z_:]))"#
         let name = text.range(of: tag, options: options, range: range)
         guard name.location != NSNotFound else { return nil }
 
@@ -190,7 +204,7 @@ struct ManuscriptInlineCode {
             } else if c == 62 {
                 if afterOperand && bareWords && !hasValue && !declaration { return nil }
                 return i + 1
-            } else if c != 32 && c != 9 {
+            } else if !isSpace(c) {
                 if afterEquals && (c == 34 || c == 39) { quote = c }
                 afterEquals = c == 61
                 if afterEquals { hasValue = true }
@@ -200,74 +214,72 @@ struct ManuscriptInlineCode {
         return text.length
     }
 
-    // A newline can separate the URL from its title. Only a bare URL has
-    // balanced parentheses. In a title, '<' and quotes are just text unless
-    // the character closes that specific title.
-    struct Destination {
-        private enum Part {
-            case leading, bareURL, angleURL, afterURL, title(unichar), afterTitle
-        }
-        private var part = Part.leading
-        private var depth = 0
-        private(set) var malformed = false
+    private static func isSpace(_ unit: unichar) -> Bool {
+        unit == 32 || unit == 9 || unit == 10 || unit == 13
+    }
 
-        mutating func consume(_ text: NSString, after start: Int) -> Int? {
-            var i = start
-            while i < text.length {
+    // A newline can separate the URL from its title, but cannot occur in
+    // the URL. Parentheses nest only within bare URLs.
+    private enum Destination {
+        case link(Int), invalid, incomplete
+
+        private enum Part {
+            case leading, bareURL, angleURL, afterAngle, afterURL, title(unichar), afterTitle
+        }
+
+        static func read(_ text: NSString, after start: Int, budget: inout Int) -> Self {
+            var part = Part.leading
+            var i = start, depth = 0
+            while i < text.length && budget > 0 {
+                budget -= 1
                 let c = text.character(at: i)
                 i += 1
-                if c == 92 {
-                    if case .leading = part { part = .bareURL }
-                    i = min(text.length, i + 1)
+                if c == 92, i < text.length, !isSpace(text.character(at: i)) {
+                    switch part {
+                    case .leading: part = .bareURL
+                    case .afterAngle, .afterURL, .afterTitle: return .invalid
+                    default: break
+                    }
+                    i += 1
                     continue
                 }
                 switch part {
                 case .leading:
-                    if c == 32 || c == 9 { continue }
+                    if isSpace(c) { continue }
                     if c == 60 { part = .angleURL; continue }
                     part = .bareURL
                     fallthrough
                 case .bareURL:
                     if c == 40 { depth += 1 }
                     if c == 41 {
-                        if depth == 0 { return i }
+                        if depth == 0 { return .link(i) }
                         depth -= 1
                     }
-                    if depth == 0 && (c == 32 || c == 9) { part = .afterURL }
+                    if isSpace(c) {
+                        guard depth == 0 else { return .invalid }
+                        part = .afterURL
+                    }
                 case .angleURL:
-                    if c == 62 { part = .afterURL }
+                    if c == 10 || c == 13 || c == 60 { return .invalid }
+                    if c == 62 { part = .afterAngle }
+                case .afterAngle:
+                    if c == 41 { return .link(i) }
+                    guard isSpace(c) else { return .invalid }
+                    part = .afterURL
                 case .afterURL:
-                    if c == 41 { return i }
+                    if c == 41 { return .link(i) }
                     if c == 40 { part = .title(41) }
                     else if c == 34 || c == 39 { part = .title(c) }
-                    else if c != 32 && c != 9 { malformed = true }
+                    else if !isSpace(c) { return .invalid }
                 case .title(let close):
+                    if close == 41 && c == 40 { return .invalid }
                     if c == close { part = .afterTitle }
                 case .afterTitle:
-                    if c == 41 { return i }
-                    if c != 32 && c != 9 { malformed = true }
+                    if c == 41 { return .link(i) }
+                    if !isSpace(c) { return .invalid }
                 }
             }
-            if case .bareURL = part, depth == 0 { part = .afterURL }
-            return nil
+            return .incomplete
         }
-    }
-
-    static func unfinishedDestination(in line: String, from offset: Int) -> (start: Int, destination: Destination)? {
-        guard line.contains("](") else { return nil }
-        let text = line as NSString
-        let code = ManuscriptInlineCode(line).ranges
-        var i = offset, span = 0
-        while i + 1 < text.length {
-            while span < code.count && code[span].upperBound <= i { span += 1 }
-            if span < code.count, code[span].location <= i {
-                i = code[span].upperBound
-            } else if text.character(at: i) == 93, text.character(at: i + 1) == 40, !isEscaped(in: text, at: i) {
-                var destination = Destination()
-                guard let end = destination.consume(text, after: i + 2) else { return (i, destination) }
-                i = end
-            } else { i += 1 }
-        }
-        return nil
     }
 }

@@ -948,6 +948,50 @@ extension WorkspaceHTMLExportTests {
         #expect(try Data(contentsOf: file) == Data(source.utf8))
     }
 
+    @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub], [false, true])
+    func omittedHTMLTagsPreserveAllBodyTextWithoutImportingEmbeds(
+        _ format: WorkspaceSession.ExportFormat, _ existing: Bool
+    ) async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "draft.html")
+        let output = root.appending(path: "reading." + format.rawValue)
+        let original = Data("""
+        <!doctype html><title>omit-title</title><style>omit-style</style><script>omit-script</script>
+        <article><p>冒頭の章</p></article><p>中間の段落</p><embed src="omit-embed.pdf">
+        <p>終<wbr>章<ruby>桜<rp>(<rt>さくら<rp>)</ruby>末尾</p>
+        """.utf8)
+        try original.write(to: file)
+        let sentinel = Data("previous output".utf8)
+        if existing { try sentinel.write(to: output) }
+        let session = WorkspaceSession(source: "")
+        try #require(session.appendReadOnlyTab(try await SelectedTextFile.read(from: file)) != nil)
+        session.requestExport(format)
+        let id = try #require(session.exportRequest).id
+        if format == .epub {
+            try #require(session.confirmEPUBMetadata(id, metadata: .standard))
+            session.startPickingExportDestination(id)
+        }
+        await session.writeRequestedExport(id, to: output)
+        #expect(try Data(contentsOf: file) == original)
+        let bytes = try Data(contentsOf: output)
+        if existing {
+            #expect(bytes == sentinel)
+            #expect(session.completedExport == nil)
+            return
+        }
+        try #require(session.completedExport?.id == id)
+        let text = format == .pdf ? try #require(PDFDocument(data: bytes)?.string) : String(decoding: bytes, as: UTF8.self)
+        var rest = text[...]
+        for word in ["冒頭の章", "中間の段落", "終章桜（さくら）末尾"] {
+            let range = try #require(rest.range(of: word))
+            rest = rest[range.upperBound...]
+        }
+        for omitted in ["omit-title", "omit-style", "omit-script", "omit-embed.pdf"] {
+            #expect(!text.contains(omitted))
+        }
+    }
+
     @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub], [
         "<html><body><p>前</p></body><p>後</p></html>",
         "<html><body><p>前</p></body><body><p>後</p></body></html>"
