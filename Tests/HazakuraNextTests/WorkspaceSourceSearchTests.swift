@@ -826,3 +826,64 @@ extension WorkspaceSourceSearchTests {
         #expect(session.requestAllSourceReplacements(request.id, reportID: report.id, text: "仮名"))
     }
 }
+
+extension WorkspaceSourceSearchTests {
+    @Test(arguments: [false, true])
+    func shrinkingLargeJapaneseSourceUsesTheEditingBudgetAndOneUndo(_ all: Bool) async throws {
+        _ = NSApplication.shared
+        let line = String(repeating: "桜", count: 341) + "\n"
+        let body = String(repeating: line, count: 11 * 1_024)
+        let source = "旧題\r\n" + body + "旧題"
+        let expected = (all ? "題\r\n" : "旧題\r\n") + body + "題"
+        try #require(expected.utf8.count > SelectedTextFile.byteLimit)
+        let session = WorkspaceSession(source: source)
+        let id = try #require(session.tabs.selectedID)
+        let coordinator = TextKitEditor.Coordinator(canEdit: { session.canEditSource }) { source in
+            session.applyCommittedSource(source, to: id)
+        }
+        let scroll = TextKitEditor.makeScrollView(initialText: source, documentID: id, coordinator: coordinator)
+        let editor = try #require(scroll.documentView as? NSTextView)
+        let window = ReplacementHost(contentRect: .init(x: 0, y: 0, width: 300, height: 200),
+                                     styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scroll
+        try #require(window.makeFirstResponder(editor))
+        session.window = window
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        let report = try #require(await session.searchSource(request.id, query: "旧題"))
+        let last = try #require(report.results.matches.last)
+        let accepted = all
+            ? session.requestAllSourceReplacements(request.id, reportID: report.id, text: "題")
+            : session.requestSourceReplacement(request.id, reportID: report.id, matchID: last.id, text: "題")
+        try #require(accepted)
+        let pending = try #require(session.readySourceReplacementID)
+        session.performSourceReplacement(pending, documentID: id, in: editor)
+        let committed = editor.string.utf8.elementsEqual(expected.utf8)
+        let checkpoint = session.tabs.recoveryDraft(for: id)?.source.utf8.elementsEqual(expected.utf8)
+        #expect(committed && checkpoint == true)
+        let undo = try #require(editor.undoManager)
+        try #require(undo.canUndo)
+        undo.undo()
+        let restored = editor.string.utf8.elementsEqual(source.utf8)
+        #expect(restored && !undo.canUndo)
+    }
+
+    @Test func replacementReportsRecoveryOverflowAndLeavesTheSearchAvailable() async throws {
+        let line = String(repeating: "桜", count: 341) + "\n"
+        let source = "!!" + String(line.dropFirst()) + "x" +
+            String(repeating: line, count: EditorSourceAdmission.maximumEditBytes / 1_024 - 1)
+        try #require(source.utf8.count == EditorSourceAdmission.maximumEditBytes)
+        let session = WorkspaceSession(source: source)
+        session.requestSourceSearch()
+        let request = try #require(session.sourceSearchRequest)
+        let report = try #require(await session.searchSource(request.id, query: "!"))
+        var reason: EditorSourceAdmission.Rejection?
+        let accepted = session.requestAllSourceReplacements(request.id, reportID: report.id, text: "xx") { reason = $0 }
+        #expect(!accepted && reason == .recoveryCapacityExceeded)
+        #expect(session.sourceSearchRequest?.id == request.id)
+        #expect(session.readySourceReplacementID == nil)
+        #expect(session.requestAllSourceReplacements(request.id, reportID: report.id, text: ""))
+    }
+}

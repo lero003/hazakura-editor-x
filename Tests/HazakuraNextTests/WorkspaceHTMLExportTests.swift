@@ -907,8 +907,9 @@ extension WorkspaceHTMLExportTests {
         let file = root.appending(path: format == .html ? "sample.HTM" : "sample.html")
         let output = root.appending(path: "output." + format.rawValue)
         let source = """
-        <!doctype html><html><head><title>private-title</title><style>body{display:none}</style></head>
+        <!doctype html><html><head><meta charset="Shift_JIS"><title>private-title</title><style>body{display:none}</style></head>
         <body><h1>見出し</h1><section>本文検証用</section><p><b>大切</b>な &lt;例&gt; &amp; [text]</p>
+        <p><ruby><rb>桜</rb><rt>さくら</rt></ruby></p>
         <img src="https://example.invalid/path" alt="画像の代替文"><script>private-script</script>
         <a href="file:///private-path" onclick="never-run()">リンク本文</a></body></html>
         """
@@ -939,12 +940,38 @@ extension WorkspaceHTMLExportTests {
             #expect(text.contains("<h1>見出し</h1>"))
             #expect(text.contains("<strong>大切</strong>な &lt;例&gt; &amp; [text]"))
         }
-        for expected in ["本文検証用", "画像の代替文", "リンク本文"] { #expect(text.contains(expected)) }
+        for expected in ["本文検証用", "桜（さくら）", "画像の代替文", "リンク本文"] { #expect(text.contains(expected)) }
         for omitted in ["HTMLの表示には対応していません", "private-title", "example.invalid", "private-script",
                         "private-path", "never-run", "display:none"] {
             #expect(!text.contains(omitted))
         }
         #expect(try Data(contentsOf: file) == Data(source.utf8))
+    }
+
+    @Test(arguments: [WorkspaceSession.ExportFormat.html, .pdf, .epub])
+    func interruptedHTMLNeverPublishesAnEarlierParagraph(_ format: WorkspaceSession.ExportFormat) async throws {
+        let root = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "draft.html")
+        let output = root.appending(path: "reading." + format.rawValue)
+        // These children are omitted from projection, but parsing can stop
+        // inside them before the final paragraph ever reaches the DOM.
+        let deep = String(repeating: "<div>", count: 400) + String(repeating: "</div>", count: 400)
+        let original = Data("<p>冒頭だけ</p><template>\(deep)</template><p>終章</p>".utf8)
+        try original.write(to: file)
+        let session = WorkspaceSession(source: "")
+        try #require(session.appendReadOnlyTab(try await SelectedTextFile.read(from: file)) != nil)
+        session.requestExport(format)
+        let id = try #require(session.exportRequest).id
+        if format == .epub {
+            try #require(session.confirmEPUBMetadata(id, metadata: .standard))
+            session.startPickingExportDestination(id)
+        }
+        await session.writeRequestedExport(id, to: output)
+        #expect(session.completedExport == nil)
+        #expect(session.fileNotice?.contains("本文") == true)
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+        #expect(try Data(contentsOf: file) == original)
     }
 
     @Test func htmlDocumentWithNoPrintableBodyCannotBePublishedAsASuccess() async throws {

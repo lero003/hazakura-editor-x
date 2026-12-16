@@ -307,3 +307,74 @@ extension MarkdownHTMLExportTests {
         #expect(!html.contains("ignored.png"))
     }
 }
+
+extension MarkdownHTMLExportTests {
+    @Test func explicitRubyBaseSurvivesPreviewReadingAndExport() async throws {
+        let source = "<section><ruby><rb>桜</rb><rp>(</rp><rt>さくら</rt><rp>)</rp></ruby></section>"
+        let fragment = try #require(HTMLPreviewFragment(source))
+        #expect(fragment.parts.contains(.markup(source)))
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
+        #expect(blocks.flatMap(\.runs).map(\.text).joined() == "桜（さくら）")
+        let html = try await MarkdownHTMLExport.renderHTMLDocument(source)
+        #expect(html.contains("桜（さくら）"))
+    }
+
+    @Test func stoppedHTMLParserNeverReturnsAPrefixEvenInsideAnOmittedElement() async throws {
+        let deep = String(repeating: "<div>", count: 400) + "中" + String(repeating: "</div>", count: 400)
+        let cases = [
+            "<p>前</p><template>" + deep + "</template><p>後</p>",
+            "<html><body><p>前</p></body></html><p>後</p>",
+            "<p>前</p><!-- 未完 <p>後</p>",
+            "<p>前</p><span title='未完<p>後</p>",
+            "<p>前\u{0}後</p>"
+        ]
+        for source in cases {
+            let accepted = HTMLPreviewFragment(source) != nil
+            #expect(!accepted)
+            await #expect(throws: MarkdownHTMLExport.ExportError.unavailable(.parseFailed)) {
+                _ = try await MarkdownHTMLExport.renderHTMLDocument(source)
+            }
+        }
+    }
+
+    @Test func paragraphsInsideHTMLCellsStayInTheirRowAndColumn() async throws {
+        let source = """
+        <p>前</p>
+        <table>
+          <tr><th><p>名前</p></th><th><div>内容</div></th><th></th></tr>
+          <tr><td><p>A1</p><p><b>A2</b></p></td><td><p>B</p></td><td>C</td></tr>
+          <tr><td><p> </p></td><td><div><p>中央</p></div></td><td></td></tr>
+        </table>
+        <p>後</p>
+        """
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(source)
+        #expect(blocks.map { $0.runs.map(\.text).joined() } == ["前", "名前\t内容\t", "A1 A2\tB\tC", "\t中央\t", "後"])
+        #expect(blocks.allSatisfy { $0.kind == .paragraph })
+    }
+}
+
+extension MarkdownHTMLExportTests {
+    @Test func aRejectedHTMLChunkCannotBeFinalizedAsAnEarlierFragment() throws {
+        let first = "<p>冒頭</p>"
+        let parser = try #require(HTMLPreviewFragment.Parser(byteLimit: first.utf8.count))
+        try #require(parser.append(first))
+        #expect(!parser.append("末"))
+        #expect(parser.finish() == nil)
+        #expect(!parser.append(""))
+    }
+
+    @Test func completeChunksKeepHTML5TagsLiteralAmpersandsAndTheLastParagraph() throws {
+        let parser = try #require(HTMLPreviewFragment.Parser())
+        try #require(parser.append("<section>作曲 & 作詞"))
+        try #require(parser.append("<p>桜</p></section>"))
+        let fragment = try #require(parser.finish())
+        #expect(fragment.parts == [.markup("<section>作曲 &amp; 作詞<p>桜</p></section>")])
+        #expect(parser.finish() == nil)
+    }
+
+    @Test func cellBlocksPreservePreformattedSpacingAndNestedListBoundaries() async throws {
+        let html = "<table><tr><td><pre> a  b </pre></td><td><ul><li>一</li><li>二</li></ul></td></tr></table>"
+        let blocks = try await MarkdownHTMLExport.projectedHTMLDocument(html)
+        #expect(blocks.map { $0.runs.map(\.text).joined() } == [" a  b \t一 二"])
+    }
+}

@@ -620,7 +620,9 @@ extension WorkspaceSession {
         guard let edit = Self.makeSourceReplacement(request: request, source: source, matches: matches, text: text) else {
             return false
         }
-        if let rejection = EditorSourceAdmission.rejection(for: edit.result) {
+        // A decoded Japanese manuscript can exceed the on-disk save limit.
+        // Match TextKit's editing and recovery limits before closing Find.
+        if let rejection = EditorSourceAdmission.rejection(for: edit.result, editing: source.utf8.count) {
             onLimitExceeded(rejection)
             return false
         }
@@ -662,7 +664,6 @@ extension WorkspaceSession {
         var result = String(source[..<start])
         result.append(contentsOf: replacement)
         result.append(contentsOf: source[cursor...])
-        guard result.utf8.count <= SelectedTextFile.byteLimit else { return nil }
         let span = NSRange(location: first.location, length: offset - first.location)
         return SourceReplacement(request: request, source: source, range: span, text: replacement, result: result)
     }

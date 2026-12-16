@@ -9,6 +9,7 @@ struct HTMLDocumentProjection {
         var emphasis = false
         var strong = false
         var code = false
+        var preformatted = false
         var strike = false
     }
     private static let boundaries: Set<String> = [
@@ -56,6 +57,20 @@ struct HTMLDocumentProjection {
                                 code: style.code, strikethrough: style.strike))
     }
 
+    private var followsText: Bool {
+        !runs.isEmpty && runs.last?.text != "\t" && runs.last?.text != "\n"
+    }
+
+    // Each outer table row is one text block. Paragraphs or nested lists in
+    // a cell can separate words, but only sibling cells may advance a column.
+    private mutating func separateBlocks(inCell: Bool) {
+        if inCell {
+            pendingSpace = followsText
+        } else {
+            flush()
+        }
+    }
+
     private mutating func append(_ text: String, _ style: Style) {
         let visible = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let beginsReading = !pendingReadings.isEmpty
@@ -71,10 +86,14 @@ struct HTMLDocumentProjection {
             }
         }
         if visible { hasText = true }
-        guard kind != .codeBlock else { emit(text, style); return }
+        if style.preformatted {
+            emit(pendingSpace ? " " + text : text, style)
+            pendingSpace = false
+            return
+        }
         // Collapse HTML whitespace across inline element boundaries. Keep
         // non-breaking and ideographic spaces as authored.
-        let continuesText = !beginsReading && !runs.isEmpty && runs.last?.text != "\t" && runs.last?.text != "\n"
+        let continuesText = !beginsReading && followsText
         var normalized = ""
         for scalar in text.unicodeScalars {
             switch scalar.value {
@@ -88,7 +107,7 @@ struct HTMLDocumentProjection {
         emit(normalized, style)
     }
 
-    private mutating func visit(_ first: xmlNodePtr?, style: Style, depth: Int) {
+    private mutating func visit(_ first: xmlNodePtr?, style: Style, depth: Int, inCell: Bool = false) {
         guard depth <= HTMLPreviewFragment.htmlDocumentMaxDepth else { failure = .tooComplex; return }
         var node = first
         var sawCell = false
@@ -107,11 +126,17 @@ struct HTMLDocumentProjection {
             let prior = kind
             let heading = ["h1", "h2", "h3", "h4", "h5", "h6"].firstIndex(of: tag)
             let boundary = heading != nil || tag == "pre" || tag == "hr" || Self.boundaries.contains(tag)
-            if boundary { flush() }
-            if let heading { kind = .heading(level: heading + 1) }
+            let cell = tag == "td" || tag == "th"
+            if boundary { separateBlocks(inCell: inCell) }
+            if let heading {
+                if inCell { nested.strong = true } else { kind = .heading(level: heading + 1) }
+            }
             switch tag {
-            case "pre": kind = .codeBlock
-            case "hr": kind = .thematicBreak
+            case "pre":
+                nested.preformatted = true
+                if inCell { nested.code = true } else { kind = .codeBlock }
+            case "hr":
+                if !inCell { kind = .thematicBreak }
             case "br":
                 if pendingReadings.isEmpty { pendingSpace = false; emit("\n", style) }
             case "b", "strong": nested.strong = true
@@ -119,8 +144,8 @@ struct HTMLDocumentProjection {
             case "code", "kbd", "samp": nested.code = true
             case "s", "del": nested.strike = true
             case "td", "th":
-                pendingSpace = false
-                if sawCell { emit("\t", style) }
+                pendingSpace = inCell && followsText
+                if sawCell && !inCell { emit("\t", style) }
                 sawCell = true
                 if tag == "th" { nested.strong = true }
             case "img":
@@ -129,12 +154,14 @@ struct HTMLDocumentProjection {
             case "rp": continue
             default: break
             }
-            if let child = current.pointee.children { visit(child, style: nested, depth: depth + 1) }
+            if let child = current.pointee.children {
+                visit(child, style: nested, depth: depth + 1, inCell: inCell || cell)
+            }
             if tag == "rt", pendingReadings.popLast() == nil {
                 pendingSpace = false
                 emit("）", style)
             }
-            if boundary { flush() }
+            if boundary { separateBlocks(inCell: inCell) }
             kind = prior
         }
     }

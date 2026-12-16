@@ -70,18 +70,8 @@ struct ManuscriptInlineCode {
         return nil
     }
 
-    private static func label(in text: NSString, from start: Int, to end: Int) -> String {
-        text.substring(with: NSRange(location: start + 1, length: end - start - 2))
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
-    }
-
-    static func referenceDefinition(in line: String) -> String? {
-        guard line.utf8.contains(58), line.drop(while: { $0.isWhitespace || $0 == ">" }).first == "[" else { return nil }
-        let text = line as NSString
-        let start = text.range(of: "[").location
-        guard let end = labelEnd(in: text, at: start), end < text.length, text.character(at: end) == 58 else { return nil }
-        let key = label(in: text, from: start, to: end)
-        return key.isEmpty ? nil : key
+    static func normalizedLabel(_ label: String) -> String {
+        label.split(whereSeparator: \.isWhitespace).joined(separator: " ").folding(options: .caseInsensitive, locale: nil)
     }
 
     private static func isIdentifier(in text: NSString, from start: Int, to end: Int, references: Set<String>) -> Bool {
@@ -93,7 +83,9 @@ struct ManuscriptInlineCode {
             default: break
             }
         }
-        return !references.isEmpty && references.contains(label(in: text, from: start, to: end))
+        guard !references.isEmpty else { return false }
+        let label = text.substring(with: NSRange(location: start + 1, length: end - start - 2))
+        return references.contains(normalizedLabel(label))
     }
 
     /// Formatting may change a link's visible label, never its identifier, destination or title.
@@ -115,7 +107,8 @@ struct ManuscriptInlineCode {
             if span < code.ranges.count, code.ranges[span].location <= i {
                 end = code.ranges[span].upperBound
             } else if c == 93, i + 1 < text.length, text.character(at: i + 1) == 40, !isEscaped(in: text, at: i) { // ](
-                end = destinationEnd(in: text, after: i + 2)
+                var destination = Destination()
+                end = destination.consume(text, after: i + 2) ?? text.length
             } else if checkLabels, c == 91, !isEscaped(in: text, at: i), let close = labelEnd(in: text, at: i),
                       isIdentifier(in: text, from: i, to: close, references: references) {
                 end = close
@@ -143,45 +136,82 @@ struct ManuscriptInlineCode {
         let link = text.range(of: autolink, options: options, range: range)
         if link.location != NSNotFound { return link.upperBound }
         let tag = #"[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=/?>|[ \t]+(?:/?>|[a-zA-Z_:]))"#
-        guard text.range(of: tag, options: options, range: range).location != NSNotFound else { return nil }
+        let name = text.range(of: tag, options: options, range: range)
+        guard name.location != NSNotFound else { return nil }
 
-        // An attribute's quoted value may contain '>'.
+        // An ASCII operand immediately before '<' makes a run of bare
+        // words like "x<y and z>0" ambiguous. Keep ordinary <em> delimiters
+        // and attributes with values, including quoted '>' characters.
+        let previous = start >= 2 ? text.character(at: start - 2) : 0
+        let afterOperand = (48...57).contains(previous) || (65...90).contains(previous)
+            || (97...122).contains(previous) || previous == 41 || previous == 93
+        let declaration = text.character(at: start) == 33 || text.character(at: start) == 63
+        var bareWords = false, hasValue = false
         var quote: unichar?
         var afterEquals = false
-        for i in start..<text.length {
+        for i in name.upperBound..<text.length {
             let c = text.character(at: i)
             if let delimiter = quote {
                 if c == delimiter { quote = nil }
+            } else if c == 60 && !declaration {
+                return nil // A later, real tag starts here.
             } else if c == 62 {
+                if afterOperand && bareWords && !hasValue && !declaration { return nil }
                 return i + 1
             } else if c != 32 && c != 9 {
                 if afterEquals && (c == 34 || c == 39) { quote = c }
                 afterEquals = c == 61
+                if afterEquals { hasValue = true }
+                if c != 47 { bareWords = true }
             }
         }
         return text.length
     }
 
-    private static func destinationEnd(in text: NSString, after start: Int) -> Int {
-        var depth = 1, i = start
-        var closing: unichar?
-        while i < text.length {
-            let c = text.character(at: i)
-            i += 1
-            if c == 92 { i = min(text.length, i + 1); continue } // escaped punctuation
-            if let delimiter = closing {
-                if delimiter == c { closing = nil }
-            } else if c == 60 {
-                closing = 62
-            } else if (c == 34 || c == 39), i > start + 1, [9, 32].contains(text.character(at: i - 2)) {
-                closing = c
-            } else if c == 40 {
-                depth += 1
-            } else if c == 41 {
-                depth -= 1
-                if depth == 0 { break }
+    // Carry only delimiter state across physical lines, never a joined copy
+    // of the paragraph. A title may contain a literal closing parenthesis.
+    struct Destination {
+        private var depth = 1
+        private var closing: unichar?
+
+        mutating func consume(_ text: NSString, after start: Int) -> Int? {
+            var i = start
+            while i < text.length {
+                let c = text.character(at: i)
+                i += 1
+                if c == 92 { i = min(text.length, i + 1); continue }
+                if let delimiter = closing {
+                    if delimiter == c { closing = nil }
+                } else if c == 60 {
+                    closing = 62
+                } else if (c == 34 || c == 39), i == 1 || (i > start + 1 && [9, 32].contains(text.character(at: i - 2))) {
+                    closing = c
+                } else if c == 40 {
+                    depth += 1
+                } else if c == 41 {
+                    depth -= 1
+                    if depth == 0 { return i }
+                }
             }
+            return nil
         }
-        return i
+    }
+
+    static func unfinishedDestination(in line: String, from offset: Int) -> (start: Int, destination: Destination)? {
+        guard line.contains("](") else { return nil }
+        let text = line as NSString
+        let code = ManuscriptInlineCode(line).ranges
+        var i = offset, span = 0
+        while i + 1 < text.length {
+            while span < code.count && code[span].upperBound <= i { span += 1 }
+            if span < code.count, code[span].location <= i {
+                i = code[span].upperBound
+            } else if text.character(at: i) == 93, text.character(at: i + 1) == 40, !isEscaped(in: text, at: i) {
+                var destination = Destination()
+                guard let end = destination.consume(text, after: i + 2) else { return (i, destination) }
+                i = end
+            } else { i += 1 }
+        }
+        return nil
     }
 }

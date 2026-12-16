@@ -402,9 +402,9 @@ extension WorkspaceSession {
             if request.input.includesHTMLDocument,
                case .unavailable(.parseFailed) = error as? MarkdownHTMLExport.ExportError {
                 fileNotice = request.failure(language.title(
-                    "HTML文書から書き出せる本文を読み取れませんでした。本文や画像の代替テキストを確認してください。",
-                    "Could not extract text from the HTML document. Check the body and image alt text.",
-                    "HTMLぶんしょから ほんぶんを よめませんでした。ほんぶんや がぞうの せつめいを たしかめてください。"))
+                    "HTML文書を最後まで読み取れないか、書き出せる本文がありません。タグや本文、画像の代替テキストを確認してください。",
+                    "The HTML document could not be read in full or has no text to export. Check the tags, body and image alt text.",
+                    "HTMLぶんしょを さいごまで よめないか、かきだせる ほんぶんが ありません。たぐや ほんぶん、がぞうの せつめいを たしかめてください。"))
             } else {
                 fileNotice = request.failure(Self.exportRenderFailure(error, format: request.format, language: language))
             }

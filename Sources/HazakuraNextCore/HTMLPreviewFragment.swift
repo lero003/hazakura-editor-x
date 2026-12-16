@@ -28,7 +28,7 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         "a", "abbr", "address", "article", "aside", "b", "bdi", "bdo", "blockquote", "br", "caption",
         "center", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn", "div", "dl", "dt",
         "em", "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
-        "i", "img", "ins", "kbd", "li", "main", "mark", "ol", "p", "pre", "q", "rp", "rt", "ruby",
+        "i", "img", "ins", "kbd", "li", "main", "mark", "ol", "p", "pre", "q", "rb", "rp", "rt", "ruby",
         "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody",
         "td", "tfoot", "th", "thead", "time", "tr", "u", "ul", "var", "wbr"
     ]
@@ -53,12 +53,16 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         private let context: htmlParserCtxtPtr
         private let byteLimit: Int
         private var byteCount = 0
+        private var acceptingInput = true
 
         init?(byteLimit: Int = HTMLPreviewFragment.defaultByteLimit) {
             guard let context = htmlCreatePushParserCtxt(nil, nil, nil, 0, nil, XML_CHAR_ENCODING_UTF8) else { return nil }
             self.context = context
             self.byteLimit = byteLimit
+            // The editor has already decoded the file. A meta charset must
+            // never reinterpret the UTF-8 bytes supplied by Swift.
             let flags = HTML_PARSE_NONET.rawValue | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue
+                | HTML_PARSE_IGNORE_ENC.rawValue
             htmlCtxtUseOptions(context, Int32(flags))
         }
 
@@ -68,10 +72,28 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         }
 
         func append(_ markup: String) -> Bool {
-            byteCount += markup.utf8.count
-            guard byteCount <= byteLimit, !Task.isCancelled else { return false }
-            htmlParseChunk(context, markup, Int32(markup.utf8.count), 0)
-            return true
+            let count = markup.utf8.count
+            guard acceptingInput, !Task.isCancelled, count <= byteLimit - byteCount,
+                  let size = Int32(exactly: count), !markup.utf8.contains(0) else {
+                acceptingInput = false
+                return false
+            }
+            byteCount += count
+            let status = htmlParseChunk(context, markup, size, 0)
+            acceptingInput = usable(status) && context.pointee.instate != XML_PARSER_EOF
+            return acceptingInput
+        }
+
+        // The system HTML parser also reports HTML5 tags (including ruby)
+        // and literal ampersands as diagnostics. A partial DOM alone is never
+        // evidence that parsing continued through the end of the manuscript.
+        private func usable(_ status: Int32) -> Bool {
+            guard context.pointee.disableSAX == 0, context.pointee.lastError.level != XML_ERR_FATAL else { return false }
+            switch status {
+            case 0, Int32(XML_HTML_UNKNOWN_TAG.rawValue), Int32(XML_ERR_NAME_REQUIRED.rawValue),
+                 Int32(XML_ERR_ENTITYREF_SEMICOL_MISSING.rawValue): return true
+            default: return false
+            }
         }
 
         var hasOpenContainer: Bool {
@@ -90,8 +112,11 @@ package struct HTMLPreviewFragment: Sendable, Equatable {
         /// The parser owns the document. Both the pane and the static text
         /// projection inspect only the body, while the parser is still alive.
         func withBody<Result>(_ project: (xmlNodePtr?) -> Result?) -> Result? {
-            htmlParseChunk(context, nil, 0, 1)
-            guard let doc = context.pointee.myDoc else { return nil }
+            guard acceptingInput, !Task.isCancelled else { return nil }
+            acceptingInput = false
+            let status = htmlParseChunk(context, nil, 0, 1)
+            guard usable(status), context.pointee.instate == XML_PARSER_EOF,
+                  xmlByteConsumed(context) == byteCount, let doc = context.pointee.myDoc else { return nil }
             defer { withExtendedLifetime(self) {} }
             var node = xmlDocGetRootElement(doc)?.pointee.children
             while let child = node {

@@ -204,3 +204,122 @@ extension ManuscriptEditingTests {
         #expect(ruby.replacement == "# <ruby>桜<rt>さくら</rt></ruby>\n|---|\n<ruby>春<rt>はる</rt></ruby>")
     }
 }
+
+extension ManuscriptEditingTests {
+    @Test(arguments: ["\n", "\r\n", "\r"], ["", "> ", "  > > "])
+    func multilineReferenceDestinationsAndTitlesSurviveFormatting(_ newline: String, _ prefix: String) throws {
+        let destination = prefix + "  <images/春  夏｜花《はな》.png>   "
+        let title = prefix + #"  "挿絵  の \"名前\""# + newline + prefix + #"  ｜春《はる》  の庭" "#
+        let definition = prefix + "[fig]:" + newline + destination + newline + title
+        let before = "![挿絵][fig]" + newline + newline + definition + newline
+        let outline = try #require(ManuscriptOutline(before + "次の  ｜章《しょう》"))
+        let caret = NSRange(location: 0, length: 0)
+        let tidy = try #require(outline.tidy(selection: caret))
+        #expect(tidy.replacement.utf8.elementsEqual((before + "次の ｜章《しょう》").utf8))
+        let ruby = try #require(outline.format(.ruby, selection: caret))
+        #expect(ruby.replacement.utf8.elementsEqual((before + "次の  <ruby>章<rt>しょう</rt></ruby>").utf8))
+        let pathOnly = (before as NSString).range(of: "春  夏")
+        let one = try #require(outline.tidy(selection: pathOnly))
+        #expect(one.replacement.utf8.elementsEqual((destination + newline).utf8))
+        let converted = try #require(outline.format(.ruby, selection: pathOnly))
+        #expect(converted.replacement.utf8.elementsEqual((destination + newline).utf8))
+    }
+
+    @Test func referenceContinuationStopsBeforeBlankLinesAndOrdinaryProse() throws {
+        let definitions = "[a]: <a  b> '｜題《だい》  先頭\n末尾  文'\n[b]:\nimage.png\n(名前  その二)"
+        let source = definitions + "\n本文  その一\n\n[c]:\n\n本文  その二"
+        let outline = try #require(ManuscriptOutline(source))
+        let caret = NSRange(location: 0, length: 0)
+        let tidy = try #require(outline.tidy(selection: caret))
+        #expect(tidy.replacement == definitions + "\n本文 その一\n\n[c]:\n\n本文 その二")
+        let ruby = try #require(outline.format(.ruby, selection: caret))
+        #expect(ruby.replacement == source)
+        let indent = try #require(outline.format(.indent, selection: (source as NSString).range(of: "image.png")))
+        #expect(indent.replacement == "image.png\n")
+    }
+
+    @Test func englishComparisonsDoNotConsumeProseOrTheNextRealTag() throws {
+        let tag = #"<span title="a > b  c" hidden>本文</span>"#
+        for math in ["x<y and  z>0", "x<y and  ｜春《はる》  z>0", "x<y and  z", "x<y &&  z>0"] {
+            let source = math + "  " + tag
+            let outline = try #require(ManuscriptOutline(source))
+            let caret = NSRange(location: 0, length: 0)
+            let tidy = try #require(outline.tidy(selection: caret))
+            #expect(tidy.replacement == math.replacingOccurrences(of: "  ", with: " ") + " " + tag)
+            let ruby = try #require(outline.format(.ruby, selection: caret))
+            #expect(ruby.replacement == source.replacingOccurrences(of: "｜春《はる》", with: "<ruby>春<rt>はる</rt></ruby>"))
+        }
+    }
+}
+
+extension ManuscriptEditingTests {
+    @Test(arguments: [
+        "[fig]:\n  <images/春  夏.png>",
+        "- [fig]:\n  <images/春  夏.png>",
+        "> 1. [fig]:\r\n>    <images/春  夏.png> \"姓  名\"",
+        "[fig\n  one]:\n  <images/春  夏.png>",
+        "![挿絵](\n  <images/春  夏.png>\n  \"題  一\"\n)",
+        "[テキスト](\n  <images/春  夏.png> \"題  一\")",
+        "![挿絵](a.png \"前  編\n後  編\")"
+    ])
+    func splitLinksPreserveAllAuthoredSpaces(_ link: String) throws {
+        let source = "前  文\n\n" + link + "\n\n後  文"
+        let outline = try #require(ManuscriptOutline(source))
+        let edit = try #require(outline.tidy(selection: NSRange(location: 0, length: 0)))
+        #expect(edit.replacement.utf8.elementsEqual(("前 文\n\n" + link + "\n\n後 文").utf8))
+    }
+}
+
+extension ManuscriptEditingTests {
+    @Test func onlyDestinationPortionsAreProtectedOnTheFirstAndLastLines() throws {
+        let path = "(\n    <images/春  夏.png>\n  \"題  ) ｜秋《あき》\")"
+        let source = "前  文 [｜桜《さくら》]" + path + "  ｜冬《ふゆ》  後"
+        let outline = try #require(ManuscriptOutline(source))
+        let caret = NSRange(location: 0, length: 0)
+        let tidy = try #require(outline.tidy(selection: caret))
+        #expect(tidy.replacement == "前 文 [｜桜《さくら》]" + path + " ｜冬《ふゆ》 後")
+        let ruby = try #require(outline.format(.ruby, selection: caret))
+        #expect(ruby.replacement == "前  文 [<ruby>桜<rt>さくら</rt></ruby>]" + path + "  <ruby>冬<rt>ふゆ</rt></ruby>  後")
+    }
+
+    @Test func brokenLinkOrCodeDoesNotHideOtherParagraphs() throws {
+        let source = "[未完](\n\n後  文)\n\n\u{60}[例](\u{60}\n次  の行)\n\n[別]: 画像 (未完\n\n末  尾"
+        let outline = try #require(ManuscriptOutline(source))
+        let tidy = try #require(outline.tidy(selection: NSRange(location: 0, length: 0)))
+        #expect(tidy.replacement == source.replacingOccurrences(of: "  ", with: " "))
+    }
+}
+
+extension ManuscriptEditingTests {
+    @Test func formattingKeepsTheExactImageURLInTheWorkspacePreview() async throws {
+        let source = "![挿絵][fig]\n\n[fig]:\n  <images/春  夏.png>"
+        let outline = try #require(ManuscriptOutline(source))
+        let edit = try #require(outline.tidy(selection: NSRange(location: 0, length: 0)))
+        for draft in [source, edit.replacement] {
+            guard case let .rendered(blocks) = try await MarkdownPreview.renderForWorkspacePreview(draft) else {
+                Issue.record("Expected a workspace image")
+                return
+            }
+            let image = try #require(blocks.flatMap(\.runs).compactMap(\.imageDestination).first)
+            #expect(image.relativeString.removingPercentEncoding == "images/春  夏.png")
+        }
+    }
+
+    @Test(arguments: ["[表示]", ""])
+    func splitIdentifiersStillResolveToTheirOriginalLink(_ visible: String) async throws {
+        let link = visible + "[｜春《はる》\n   季節]"
+        let definition = "\n\n[｜春《はる》 季節]: ./chapter.md"
+        let source = "｜前《まえ》 " + link + " ｜後《あと》" + definition
+        let outline = try #require(ManuscriptOutline(source))
+        let ruby = try #require(outline.format(.ruby, selection: NSRange(location: 0, length: 0)))
+        #expect(ruby.replacement == "<ruby>前<rt>まえ</rt></ruby> " + link + " <ruby>後<rt>あと</rt></ruby>" + definition)
+        for draft in [source, ruby.replacement] {
+            guard case let .rendered(blocks) = try await MarkdownPreview.renderForWorkspacePreview(draft, includesLinkDestinations: true) else {
+                Issue.record("Expected a workspace link")
+                return
+            }
+            let destinations = blocks.flatMap(\.runs).compactMap(\.linkDestination)
+            #expect(destinations.first?.relativeString == "./chapter.md")
+        }
+    }
+}

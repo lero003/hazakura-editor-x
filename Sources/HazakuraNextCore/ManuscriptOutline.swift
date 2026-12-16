@@ -104,27 +104,13 @@ package struct ManuscriptOutline {
         return first..<(last + 1)
     }
 
-    // A shortcut reference can depend on a definition outside the selection.
-    private var references: (lines: IndexSet, labels: Set<String>) {
-        var lines = IndexSet()
-        var labels = Set<String>()
-        guard source.contains("]:") else { return (lines, labels) }
-        for i in rows.indices where !rows[i].protected {
-            if let label = ManuscriptInlineCode.referenceDefinition(in: rows[i].body) {
-                lines.insert(i)
-                labels.insert(label)
-            }
-        }
-        return (lines, labels)
-    }
-
     package func tidy(selection: NSRange) -> MarkdownWritingAssist.Edit? {
         guard Range(selection, in: source) != nil, let chosen = selectedRows(selection) else { return nil }
         let first = rows[chosen.lowerBound], last = rows[chosen.upperBound - 1]
         let range = NSRange(location: first.line.start, length: last.line.end - first.line.start)
         var previousLevel = rows[..<chosen.lowerBound].last(where: { $0.level > 0 })?.level ?? 0
         var previousBlank = chosen.lowerBound > 0 && rows[chosen.lowerBound - 1].body.allSatisfy { $0.isWhitespace }
-        let references = self.references
+        let references = ManuscriptLinks(rows: rows, source: source)
         var output = ""
         for i in chosen {
             let row = rows[i]
@@ -136,22 +122,23 @@ package struct ManuscriptOutline {
             }
             let blank = row.body.allSatisfy { $0 == " " || $0 == "\t" || $0 == "　" }
             if !blank {
-                var body = row.body
-                if row.level > 0 {
+                let (prefix, proseBody, suffix) = references.split(row.body, at: i)
+                var body = proseBody
+                if row.level > 0 && prefix.isEmpty {
                     let level = min(row.level, previousLevel + 1)
                     let indent = body.prefix { $0 == " " }
                     body = indent + String(repeating: "#", count: level) + body.dropFirst(indent.count + row.level)
                     previousLevel = level
                 }
                 // Preserve Markdown hard breaks, indentation, and Japanese paragraph indents.
-                let indent = body.prefix { $0.isWhitespace }
+                let indent = body.prefix { prefix.isEmpty && $0.isWhitespace }
                 let rest = body.dropFirst(indent.count)
-                let trailing = rest.reversed().prefix { $0 == " " }.count
+                let trailing = suffix.isEmpty ? rest.reversed().prefix { $0 == " " }.count : 0
                 let prose = String(rest.dropLast(trailing))
                 body = indent + ManuscriptInlineCode.transformProse(prose, references: references.labels) {
                     $0.replacingOccurrences(of: "[ 　]{2,}", with: " ", options: .regularExpression)
                 }
-                output += body + (trailing >= 2 ? "  " : "") + ending
+                output += prefix + body + suffix + (trailing >= 2 ? "  " : "") + ending
             } else if !previousBlank {
                 output += ending
             }
@@ -196,18 +183,20 @@ extension ManuscriptOutline {
         guard let first = chosen.first, let last = chosen.last else { return nil }
         var result = ""
         let tables = kind == .ruby ? tableLines : IndexSet()
-        let references = kind == .ruby ? self.references : (lines: IndexSet(), labels: Set<String>())
+        let references = ManuscriptLinks(rows: rows, source: source)
         for index in indices {
             let row = rows[index]
             var body = row.body
-            if !row.protected && !body.isEmpty && !references.lines.contains(index) {
+            if !row.protected && !body.isEmpty && !references.lines.contains(index)
+                && (kind == .ruby || !references.startsInDestination(index)) {
                 switch kind {
                 case .ruby:
                     let marker = tables.contains(index) ? #"(?<!\\)｜"# : #"(?<!\\)[｜|]"#
-                    body = ManuscriptInlineCode.transformProse(body, references: references.labels) {
+                    let (prefix, prose, suffix) = references.split(body, at: index)
+                    body = prefix + ManuscriptInlineCode.transformProse(prose, references: references.labels) {
                         $0.replacingOccurrences(of: marker + #"([^｜|《》<>\s&]+)《([^|《》<>\s&]+)》"#,
                             with: "<ruby>$1<rt>$2</rt></ruby>", options: .regularExpression)
-                    }
+                    } + suffix
                 case .indent:
                     let marker = body.range(of: #"^(?:[0-9]{1,9}[.)](?:[ \t]|$)|_(?:[ \t]*_){2,}[ \t]*$)"#, options: .regularExpression)
                     if let c = body.first, !c.isWhitespace, !"#>-*+|[`~<!「『".contains(c), marker == nil {
