@@ -181,20 +181,40 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test func repeatedMetadataChangesStopBeforeExchangeAndKeepTheOriginal() async throws {
+    @Test func repeatedPermissionChangesStopBeforeExchangeAndKeepTheOriginal() async throws {
         try await withOriginal { url, baseline in
             var checks = 0
             #expect(throws: OriginalFileWriter.SaveError.unsupportedMetadata(.changing)) {
                 try OriginalFileWriter.save(source: "変更", baseline: baseline, at: url, beforeFinalCheck: {
                     checks += 1
-                    try Self.setFinderTags(Data("同期中\(checks)".utf8), at: url)
+                    let mode: mode_t = checks.isMultiple(of: 2) ? 0o600 : 0o644
+                    try #require(chmod(url.path, mode) == 0)
                 }, afterReplacement: { Issue.record("Unexpected exchange") })
             }
             let bytes = try Data(contentsOf: url)
             let names = try Self.names(nextTo: url)
-            #expect(checks == 2)
+            #expect(checks == 3)
             #expect(bytes == baseline.originalBytes)
             #expect(names == [url.lastPathComponent])
+        }
+    }
+
+    @Test func repeatedUnknownXattrChangesStillSaveVerifiedTextAfterOneRetry() async throws {
+        try await withOriginal { url, baseline in
+            var checks = 0
+            let outcome = try OriginalFileWriter.save(source: "変更", baseline: baseline, at: url, beforeFinalCheck: {
+                checks += 1
+                let value = Data("同期中\(checks)".utf8)
+                let status = value.withUnsafeBytes {
+                    setxattr(url.path, "com.example.unknown-sync", $0.baseAddress, $0.count, 0, 0)
+                }
+                try #require(status == 0)
+            }, afterReplacement: {})
+            guard case let .saved(saved) = outcome else { Issue.record("Expected save despite sync xattr churn"); return }
+            #expect(checks == 2)
+            #expect(saved.source == "変更")
+            #expect(try Data(contentsOf: url) == Data("\u{FEFF}変更".utf8))
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
         }
     }
 
@@ -228,33 +248,23 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func linkDuringVerificationRetriesBothReadsOnlyOnce(displaced: Bool, keepChanging: Bool) async throws {
+    @Test(arguments: [false, true])
+    func linkDuringVerificationDoesNotBlockVerifiedSave(displaced: Bool) async throws {
         try await withOriginal { url, baseline in
             var swaps = 0
             var observations = 0
             let outcome = try OriginalFileWriter.save(source: "改稿", baseline: baseline, at: url,
                 beforeFinalCheck: {}, afterReplacement: { swaps += 1 }, duringVerification: {
                     observations += 1
-                    if observations == 1 || keepChanging {
-                        let source = try displaced ? Self.stagedOriginal(nextTo: url) : url
-                        let link = url.deletingLastPathComponent().appending(path: "mirror-\(observations)")
-                        try FileManager.default.linkItem(at: source, to: link)
-                    }
+                    let source = try displaced ? Self.stagedOriginal(nextTo: url) : url
+                    let link = url.deletingLastPathComponent().appending(path: "mirror-\(observations)")
+                    try FileManager.default.linkItem(at: source, to: link)
                 })
             #expect(swaps == 1)
-            #expect(observations == 2)
+            #expect(observations == 1)
             #expect(try Data(contentsOf: url) == Data("\u{FEFF}改稿".utf8))
-            if keepChanging {
-                guard case let .unverifiedAfterReplacement(retained, issue) = outcome else {
-                    Issue.record("An unstable read must leave the original in recovery"); return
-                }
-                #expect(issue == (displaced ? .oldRead : .newRead))
-                #expect(try Data(contentsOf: retained.appending(path: "contents")) == baseline.originalBytes)
-            } else {
-                guard case let .saved(saved) = outcome else { Issue.record("Expected verified save"); return }
-                #expect(saved.version == (try await SelectedTextFile.read(from: url)).version)
-            }
+            guard case let .saved(saved) = outcome else { Issue.record("Expected verified save"); return }
+            #expect(saved.version == (try await SelectedTextFile.read(from: url)).version)
         }
     }
 
@@ -280,7 +290,7 @@ struct OriginalFileWriterTests {
             guard case let .unverifiedAfterReplacement(retained, .newBytes) = outcome else {
                 Issue.record("A changed publication must not be confirmed"); return
             }
-            #expect(checks == 2)
+            #expect(checks == 1)
             #expect(try Data(contentsOf: url) == external)
             #expect(try Data(contentsOf: retained.appending(path: "contents")) == baseline.originalBytes)
         }
@@ -347,10 +357,10 @@ struct OriginalFileWriterTests {
         }
     }
 
-    enum TimestampChange: CaseIterable { case timestampOnly, sameSizeEdit, replacement }
+    enum TimestampChange: CaseIterable { case timestampOnly, sameSizeEdit, identicalReplacement, modifiedReplacement }
 
     @Test(arguments: TimestampChange.allCases)
-    func newerModificationTimeRequiresTheSameObjectAndExactBytes(_ change: TimestampChange) async throws {
+    func newerModificationTimeOrSyncRecreationRequiresExactBaselineBytes(_ change: TimestampChange) async throws {
         try await withOriginal { url, baseline in
             var bytes = baseline.originalBytes
             switch change {
@@ -359,7 +369,11 @@ struct OriginalFileWriterTests {
                 bytes = Data("\u{FEFF}外部\r\n".utf8)
                 try #require(bytes.count == baseline.originalBytes.count)
                 try bytes.write(to: url)
-            case .replacement:
+            case .identicalReplacement:
+                try bytes.write(to: url, options: .atomic)
+            case .modifiedReplacement:
+                bytes = Data("\u{FEFF}外部\r\n".utf8)
+                try #require(bytes.count == baseline.originalBytes.count)
                 try bytes.write(to: url, options: .atomic)
             }
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -367,11 +381,12 @@ struct OriginalFileWriterTests {
             try FileManager.default.setAttributes([.modificationDate: time.addingTimeInterval(60)], ofItemAtPath: url.path)
             let observed = try await SelectedTextFile.read(from: url)
             try #require(observed.version != baseline.version)
-            try #require(observed.version.identifiesSameObject(as: baseline.version) == (change != .replacement))
+            let replaced = change == .identicalReplacement || change == .modifiedReplacement
+            try #require(observed.version.identifiesSameObject(as: baseline.version) == !replaced)
 
             let outcome = try await OriginalFileWriter.save(source: "編集後", baseline: baseline, at: url)
-            if change == .timestampOnly {
-                guard case let .saved(saved) = outcome else { Issue.record("Timestamp alone blocked saving"); return }
+            if change == .timestampOnly || change == .identicalReplacement {
+                guard case let .saved(saved) = outcome else { Issue.record("Expected save when baseline bytes match"); return }
                 #expect(saved.originalBytes == Data("\u{FEFF}編集後".utf8))
             } else {
                 guard case .conflict = outcome else { Issue.record("Expected a conflict"); return }
@@ -536,31 +551,34 @@ struct OriginalFileWriterTests {
         }
     }
 
-    enum ChangedAfterSwap: CaseIterable { case attribute, permissions, name }
+    enum ChangedAfterSwap: CaseIterable { case executableBit, name }
 
     @Test(arguments: ChangedAfterSwap.allCases, [false, true])
-    func verificationIssueIdentifiesTheCheckAndFile(_ change: ChangedAfterSwap, displaced: Bool) async throws {
+    func verificationIssueIdentifiesStructuralProblemsAfterSwap(_ change: ChangedAfterSwap, displaced: Bool) async throws {
         try await withOriginal { url, baseline in
             let renamed = url.deletingLastPathComponent().appending(path: "renamed.md")
             let result = try OriginalFileWriter.save(source: "保存案", baseline: baseline, at: url,
                 beforeFinalCheck: {}, afterReplacement: {
                     let file = try displaced ? Self.stagedOriginal(nextTo: url) : url
                     switch change {
-                    case .attribute:
-                        var value: UInt8 = 42
-                        try #require(setxattr(file.path, "com.example.synthetic", &value, 1, 0, XATTR_CREATE) == 0)
-                    case .permissions:
-                        try #require(chmod(file.path, 0o600) == 0)
+                    case .executableBit:
+                        try #require(chmod(file.path, 0o700) == 0)
                     case .name:
                         try FileManager.default.moveItem(at: file, to: renamed)
                     }
                 })
+            if displaced && change == .executableBit {
+                guard case let .saved(saved) = result else {
+                    Issue.record("Displaced-only mode changes must not block a verified save"); return
+                }
+                #expect(saved.source == "保存案")
+                return
+            }
             guard case let .unverifiedAfterReplacement(directory, issue) = result else {
-                Issue.record("A post-swap mismatch must not be confirmed"); return
+                Issue.record("A structural post-swap mismatch must not be confirmed"); return
             }
             let expected: OriginalFileWriter.VerificationIssue = switch change {
-            case .attribute: displaced ? .oldExtra : .newExtra
-            case .permissions: displaced ? .oldPermissions : .newPermissions
+            case .executableBit: .newPermissions
             case .name: displaced ? .oldName : .newName
             }
             #expect(issue == expected)
@@ -569,16 +587,18 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test func aDifferentObservedModificationDateAfterExchangeIsNotConfirmed() async throws {
+    @Test func aSyncedModificationDateAfterExchangeIsAdoptedWhenBytesMatch() async throws {
         try await withOriginal { url, baseline in
+            let syncedDate = Date(timeIntervalSince1970: 1_600_000_000)
             let result = try OriginalFileWriter.save(source: "確定稿\n", baseline: baseline, at: url, beforeFinalCheck: {}, afterReplacement: {
-                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)],
-                                                      ofItemAtPath: url.path)
+                try FileManager.default.setAttributes([.modificationDate: syncedDate], ofItemAtPath: url.path)
             })
-            guard case let .unverifiedAfterReplacement(retainedDirectory, .newMtime) = result else {
-                Issue.record("An unverified version must not become the new baseline"); return
+            guard case let .saved(saved) = result else {
+                Issue.record("A timestamp-only adjustment after exchange must not leave the save unverified"); return
             }
-            #expect(try Data(contentsOf: retainedDirectory.appendingPathComponent("contents")) == baseline.originalBytes)
+            #expect(saved.originalBytes == Data("\u{FEFF}確定稿\n".utf8))
+            #expect(saved.version == (try await SelectedTextFile.read(from: url)).version)
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
         }
     }
 
@@ -779,7 +799,7 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test(arguments: [false, true]) func anACLChangeAfterExchangeKeepsTheDisplacedFile(changeDisplaced: Bool) async throws {
+    @Test(arguments: [false, true]) func anACLChangeAfterExchangeOnlyBlocksOnPublishedFile(changeDisplaced: Bool) async throws {
         try await withOriginal { url, _ in
             try Self.setACL(["allow:readattr"], at: url)
             let originalACL = try Self.observedACL(at: url)
@@ -793,14 +813,36 @@ struct OriginalFileWriterTests {
                 }
                 try Self.setACL(["deny:execute"], at: changedURL)
             })
-            guard case let .unverifiedAfterReplacement(retainedDirectory, issue) = result else {
-                Issue.record("Expected the changed ACL to make the save unverified"); return
+            if changeDisplaced {
+                guard case let .saved(saved) = result else {
+                    Issue.record("Displaced-only ACL change must not leave a verified publication unconfirmed"); return
+                }
+                #expect(saved.source == "保存案")
+                #expect(try Self.observedACL(at: url) == originalACL)
+            } else {
+                guard case let .unverifiedAfterReplacement(retainedDirectory, .newACL) = result else {
+                    Issue.record("Expected the changed published ACL to make the save unverified"); return
+                }
+                let displaced = retainedDirectory.appendingPathComponent("contents")
+                #expect(try Data(contentsOf: displaced) == baseline.originalBytes)
+                #expect(try Self.observedACL(at: displaced) == originalACL)
+                #expect(try Self.observedACL(at: url) != originalACL)
             }
-            #expect(issue == (changeDisplaced ? .oldACL : .newACL))
-            let displaced = retainedDirectory.appendingPathComponent("contents")
-            #expect(try Data(contentsOf: displaced) == baseline.originalBytes)
-            #expect(try Self.observedACL(at: changeDisplaced ? url : displaced) == originalACL)
-            #expect(try Self.observedACL(at: changeDisplaced ? displaced : url) != originalACL)
+        }
+    }
+
+    @Test func preservesACLAlongsideFinderTagsWhenCloning() async throws {
+        try await withOriginal { url, _ in
+            let tags = try PropertyListSerialization.data(fromPropertyList: ["確認用\n6"], format: .binary, options: 0)
+            try Self.setFinderTags(tags, at: url)
+            try Self.setACL(["deny:execute", "allow:readattr"], at: url)
+            let originalACL = try Self.observedACL(at: url)
+            let baseline = try await SelectedTextFile.read(from: url)
+            let outcome = try await OriginalFileWriter.save(source: "変更後\r\n", baseline: baseline, at: url)
+            guard case let .saved(saved) = outcome else { Issue.record("Expected verified save"); return }
+            #expect(saved.source == "変更後\r\n")
+            #expect(try Self.observedACL(at: url) == originalACL)
+            #expect(try Self.finderTags(at: url, count: tags.count) == tags)
         }
     }
 
@@ -821,23 +863,29 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test func aTagChangeAfterExchangeDoesNotConfirmSaveOrDiscardTheDisplacedFile() async throws {
+    @Test func aTagOrLabelChangeAfterExchangeStillConfirmsVerifiedBytes() async throws {
         try await withOriginal { url, _ in
             let tags = try PropertyListSerialization.data(fromPropertyList: ["変更前\n6"], format: .binary, options: 0)
             let updated = try PropertyListSerialization.data(fromPropertyList: ["変更後\n6"], format: .binary, options: 0)
+            var finderInfo = Data(count: 32)
+            finderInfo[9] = 12
+            var updatedInfo = finderInfo
+            updatedInfo[9] = 4
             try Self.setFinderTags(tags, at: url)
+            try Self.setFinderInfo(finderInfo, at: url)
             let baseline = try await SelectedTextFile.read(from: url)
             let result = try OriginalFileWriter.save(source: "保存案", baseline: baseline, at: url,
                                                      beforeFinalCheck: {}, afterReplacement: {
                 try Self.setFinderTags(updated, at: url)
+                try Self.setFinderInfo(updatedInfo, at: url)
             })
-            guard case let .unverifiedAfterReplacement(retainedDirectory, .newFinder) = result else {
-                Issue.record("Expected the changed replacement to remain unconfirmed"); return
+            guard case let .saved(saved) = result else {
+                Issue.record("Post-swap Finder metadata changes must not fail a byte-verified save"); return
             }
-            let displaced = retainedDirectory.appendingPathComponent("contents")
+            #expect(saved.source == "保存案")
             #expect(try Self.finderTags(at: url, count: updated.count) == updated)
-            #expect(try Self.finderTags(at: displaced, count: tags.count) == tags)
-            #expect(try Data(contentsOf: displaced) == baseline.originalBytes)
+            #expect(try Self.finderInfo(at: url) == updatedInfo)
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
         }
     }
 
@@ -883,28 +931,6 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test func aLabelChangeAfterExchangeRetainsTheDisplacedFile() async throws {
-        try await withOriginal { url, _ in
-            var finderInfo = Data(count: 32)
-            finderInfo[9] = 12
-            var changed = finderInfo
-            changed[9] = 4
-            try Self.setFinderInfo(finderInfo, at: url)
-            let baseline = try await SelectedTextFile.read(from: url)
-            let result = try OriginalFileWriter.save(source: "保存案", baseline: baseline, at: url,
-                                                     beforeFinalCheck: {}, afterReplacement: {
-                try Self.setFinderInfo(changed, at: url)
-            })
-            guard case let .unverifiedAfterReplacement(retainedDirectory, .newFinder) = result else {
-                Issue.record("Expected the changed label to make the save unverified"); return
-            }
-            let displaced = retainedDirectory.appendingPathComponent("contents")
-            #expect(try Self.finderInfo(at: url) == changed)
-            #expect(try Self.finderInfo(at: displaced) == finderInfo)
-            #expect(try Data(contentsOf: displaced) == baseline.originalBytes)
-        }
-    }
-
     @Test func acceptsLocalDocumentStampsWhileKeepingQuarantineFlagsAndDownloadEvents() {
         let first = Data("0086;65000001;Hazakura;".utf8)
         let later = Data("0086;65000002;Hazakura;".utf8)
@@ -924,157 +950,171 @@ struct OriginalFileWriterTests {
         #expect(!OriginalFileWriter.canInheritQuarantine(from: Data([255]), onNewFile: later))
     }
 
-    @Test(arguments: ["2082", "2086"], ["0082", "0086"])
-    func syncedEditorDocumentPinsBothQuarantineRecordsAcrossExchange(_ originalFlags: String, _ nativeFlags: String) throws {
-        let original = Data("\(originalFlags);65000001;HazakuraNext;".utf8)
-        let native = Data("\(nativeFlags);65000002;HazakuraNext;".utf8)
-        let exchange = try #require(OriginalFileWriter.editorQuarantineExchange(original: original, staged: native, originalMode: 0o600))
-        #expect(exchange.published == Data("20\(nativeFlags.suffix(2));65000002;HazakuraNext;".utf8))
-        #expect(exchange.displaced == Data("\(nativeFlags);65000001;HazakuraNext;".utf8))
-        #expect(OriginalFileWriter.canInheritQuarantine(from: original, onNewFile: native) == false)
-        #expect(OriginalFileWriter.editorQuarantineExchange(original: original, staged: native, originalMode: 0o755) == nil)
-        #expect(OriginalFileWriter.editorQuarantineExchange(original: native, staged: original, originalMode: 0o600) == nil)
-    }
-
-    @Test(arguments: [
-        "2082;65000001;HazakuraNext;event", "2082;65000001;Other;", "2082;bad;HazakuraNext;",
-        "2083;65000001;HazakuraNext;", "2182;65000001;HazakuraNext;"
-    ])
-    func otherQuarantineRecordsCannotUseTheEditorExchange(_ record: String) {
-        let native = Data("0086;65000002;HazakuraNext;".utf8)
-        #expect(OriginalFileWriter.editorQuarantineExchange(original: Data(record.utf8), staged: native, originalMode: 0o600) == nil)
-    }
-
-    @Test func syncedEditorDocumentRequiresAnIntactEditorStampOnTheReplacement() {
-        let original = Data("2082;65000001;HazakuraNext;".utf8)
-        let replacements: [Data?] = [nil, Data("0082;65000002;Other;".utf8), Data("0086;65000002;HazakuraNext;event".utf8),
-                                     Data("0000;65000002;HazakuraNext;".utf8)]
-        for replacement in replacements {
-            #expect(OriginalFileWriter.editorQuarantineExchange(original: original, staged: replacement, originalMode: 0o600) == nil)
+    @Test func identifiesVolatileOSAndCloudSyncAttributes() {
+        for volatile in [
+            "com.apple.provenance",
+            "com.apple.macl",
+            "com.apple.lastuseddate#PS",
+            "com.apple.decmpfs",
+            "com.apple.fileprovider.fpfs#P",
+            "com.google.drivefs.item-id#S",
+            "com.dropbox.attrs",
+            "com.microsoft.OneDrive.sync",
+            "com.box.metadata",
+            "com.apple.icloud.desktop",
+            "com.apple.bird.state",
+        ] {
+            #expect(OriginalFileWriter.isVolatileSystemOrSyncAttribute(volatile))
+        }
+        for preserved in [
+            "com.apple.metadata:_kMDItemUserTags",
+            "com.apple.FinderInfo",
+            "com.apple.quarantine",
+            "com.example.hazakura-synthetic",
+        ] {
+            #expect(!OriginalFileWriter.isVolatileSystemOrSyncAttribute(preserved))
         }
     }
 
     @Test(arguments: [
-        ("0082;65000001;Other;", "0082", "0086;65000001;Other;"),
-        ("0086;65000001;HazakuraNext;", "0082", "0086;65000001;HazakuraNext;"),
-        ("2082;65000001;HazakuraNext;", "2082", "0086;65000001;HazakuraNext;"),
-        ("2086;65000001;HazakuraNext;", "2082", "0086;65000001;HazakuraNext;")
+        "0081;65f1c300;Chrome;11111111-2222-3333-4444-555555555555",
+        "2082;65f1c300;Google Drive;",
+        "0083;65f1c300;Safari;AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
     ])
-    func privateStagePinsBothSandboxStamps(_ original: String, _ flags: String, _ displaced: String) throws {
-        let staged = Data("0086;65000002;HazakuraNext;".utf8)
-        let pair = try #require(OriginalFileWriter.privateStageQuarantineExchange(
-            original: Data(original.utf8), staged: staged, originalMode: 0o600
-        ))
-        #expect(pair.published == Data("\(flags);65000002;HazakuraNext;".utf8))
-        #expect(pair.displaced == Data(displaced.utf8))
-    }
-
-    @Test func privateStageRequiresANativeStampAndANonExecutableLocalDocument() throws {
-        let staged = Data("0086;65000002;HazakuraNext;".utf8)
-        let pair = try #require(OriginalFileWriter.privateStageQuarantineExchange(
-            original: nil, staged: staged, originalMode: 0o600
-        ))
-        #expect(pair.published == Data("0082;65000002;HazakuraNext;".utf8))
-        #expect(pair.displaced == staged)
-        #expect(OriginalFileWriter.privateStageQuarantineExchange(original: nil, staged: staged, originalMode: 0o755) == nil)
-        for record in ["0086;65000001;Browser;event", "2082;65000001;Other;", "0086;bad;HazakuraNext;", "0083;65000001;HazakuraNext;"] {
-            let bytes = Data(record.utf8)
-            #expect(OriginalFileWriter.privateStageQuarantineExchange(original: bytes, staged: staged, originalMode: 0o600) == nil)
-            #expect(OriginalFileWriter.privateStageQuarantineExchange(original: nil, staged: bytes, originalMode: 0o600) == nil)
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func privateStageRetainsTheOriginalIfEitherStampChangesTime(changeDisplaced: Bool) async throws {
+    func nonExecutableManuscriptSavesDespiteExternalOrSyncedQuarantineRestamp(_ originalRecord: String) async throws {
         try await withOriginal { url, _ in
             let root = url.deletingLastPathComponent().appending(path: "Recovery", directoryHint: .isDirectory)
             let lease = try DraftRecoveryStore.claimApplicationSession(in: root)
             defer { withExtendedLifetime(lease) {} }
-            func stamp(_ file: URL, flags: String, time: String) throws {
-                let bytes = Data("\(flags);\(time);HazakuraNext;".utf8)
+            func setQuarantine(_ value: String, at file: URL) throws {
+                let bytes = Data(value.utf8)
                 let status = bytes.withUnsafeBytes {
                     setxattr(file.path, Self.quarantineName, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW)
                 }
                 try #require(status == 0)
-                try #require(try Self.quarantine(at: file) == bytes)
             }
-            try stamp(url, flags: "0086", time: "65000001")
+            try setQuarantine(originalRecord, at: url)
             let baseline = try await SelectedTextFile.read(from: url)
-            let outcome = try OriginalFileWriter.save(source: "更新", baseline: baseline, at: url, stagingRoot: root,
-                beforeFinalCheck: {}, afterReplacement: {
+            let outcome = try OriginalFileWriter.save(
+                source: "Googleドライブ上の更新\r\n", baseline: baseline, at: url, stagingRoot: root,
+                beforeFinalCheck: {
+                    let stage = try Self.stagedOriginal(nextTo: root.appending(path: "manifest"))
+                    // Simulate macOS App Sandbox stamping the staged file differently from the original.
+                    try setQuarantine("0086;65f1c301;HazakuraNext;", at: stage)
+                }, afterReplacement: {
+                    // Simulate FileProvider/macOS restamping both published and displaced files at swap.
                     let old = try Self.stagedOriginal(nextTo: root.appending(path: "manifest"))
-                    try stamp(url, flags: "0082", time: changeDisplaced ? "65000001" : "65000002")
-                    if changeDisplaced { try stamp(old, flags: "0086", time: "65000002") }
-                })
-            guard case let .unverifiedAfterReplacement(directory, issue) = outcome else {
-                Issue.record("A changed timestamp must prevent confirmation"); return
+                    try setQuarantine("2082;65f1c302;HazakuraNext;", at: url)
+                    try setQuarantine("0086;65f1c302;HazakuraNext;", at: old)
+                }
+            )
+            guard case let .saved(saved) = outcome else {
+                Issue.record("Non-executable text save must succeed despite OS/sync quarantine changes"); return
             }
-            #expect(issue == (changeDisplaced ? .oldQuarantine : .newQuarantine))
-            #expect(try Data(contentsOf: directory.appending(path: "contents")) == baseline.originalBytes)
+            #expect(saved.source == "Googleドライブ上の更新\r\n")
+            #expect(try Data(contentsOf: url) == Data("\u{FEFF}Googleドライブ上の更新\r\n".utf8))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["application.lock"])
         }
     }
 
-    @Test func replacingExistingProvenanceRequiresBothFilesToMatchBothPreSwapStamps() {
-        // Opaque binary fixtures. Do not read or set the test process's system stamp.
-        let a = Data([1, 0, 2])
-        let b = Data([1, 0, 3])
-        let c = Data([1, 0, 4])
-        func accepted(_ original: Data?, _ staged: Data?, _ directory: Data?,
-                      _ displaced: Data?, _ published: Data?) -> Bool {
-            OriginalFileWriter.acceptsProvenanceRestamp(original: original, staged: staged, directory: directory,
-                                                        displaced: displaced, published: published)
-        }
-        #expect(accepted(a, b, b, b, b))
-        #expect(accepted(nil, b, nil, b, b))
-        #expect(!accepted(Data(), b, b, b, b))
-        #expect(!accepted(a, Data(), Data(), Data(), Data()))
-        #expect(!accepted(a, b, b, b, a))
-        #expect(!accepted(a, b, b, c, c))
-        for other in [nil, Data(), a, c] as [Data?] {
-            #expect(!accepted(a, other, b, b, b))
-            #expect(!accepted(a, b, other, b, b))
-            #expect(!accepted(a, b, b, other, b))
-            #expect(!accepted(a, b, b, b, other))
+    @Test func volatileCloudSyncXattrsBeforeDuringAndAfterSwapDoNotBlockSaving() async throws {
+        try await withOriginal { url, _ in
+            func setAttr(_ name: String, _ text: String, at file: URL) throws {
+                let bytes = Data(text.utf8)
+                let status = bytes.withUnsafeBytes { setxattr(file.path, name, $0.baseAddress, $0.count, 0, 0) }
+                try #require(status == 0)
+            }
+            try setAttr("com.google.drivefs.item-id#S", "drive-1", at: url)
+            try setAttr("com.apple.fileprovider.fpfs#P", "fp-1", at: url)
+            let baseline = try await SelectedTextFile.read(from: url)
+            let outcome = try OriginalFileWriter.save(
+                source: "同期中保存\r\n", baseline: baseline, at: url,
+                beforeFinalCheck: {
+                    try setAttr("com.google.drivefs.item-id#S", "drive-2", at: url)
+                    try setAttr("com.apple.fileprovider.fpfs#P", "fp-2", at: url)
+                }, afterReplacement: {
+                    let old = try Self.stagedOriginal(nextTo: url)
+                    try setAttr("com.google.drivefs.item-id#S", "drive-3", at: url)
+                    try setAttr("com.google.drivefs.item-id#S", "drive-old", at: old)
+                }
+            )
+            guard case let .saved(saved) = outcome else {
+                Issue.record("Volatile cloud-sync xattrs must not block saving"); return
+            }
+            #expect(saved.source == "同期中保存\r\n")
+            #expect(try Data(contentsOf: url) == Data("\u{FEFF}同期中保存\r\n".utf8))
+            #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
         }
     }
 
-    @Test func firstSiblingQuarantineStampMustMatchTheAgentFlagsAndExchangeTime() {
-        let native = Data("0082;65000001;HazakuraNext;".utf8)
-        func accepted(_ text: String) -> Bool {
-            OriginalFileWriter.isNewDisplacedStamp(Data(text.utf8), matching: native, from: 0x65000002, through: 0x65000003)
+    @Test func privateStageSwitchesToSiblingWhenSyncAddsHardLinkBeforeExchange() async throws {
+        try await withOriginal { url, baseline in
+            let root = url.deletingLastPathComponent().appending(path: "Recovery", directoryHint: .isDirectory)
+            let lease = try DraftRecoveryStore.claimApplicationSession(in: root)
+            defer { withExtendedLifetime(lease) {} }
+            let syncMirror = url.deletingLastPathComponent().appending(path: "sync-mirror.md")
+            var checks = 0
+            let outcome = try OriginalFileWriter.save(
+                source: "リンク追加後の保存\r\n", baseline: baseline, at: url, stagingRoot: root,
+                beforeFinalCheck: {
+                    checks += 1
+                    if checks == 1 {
+                        // Private stage was chosen; simulate Google Drive adding a hard link mid-save.
+                        try #require(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
+                        try FileManager.default.linkItem(at: url, to: syncMirror)
+                    } else {
+                        // Retry switched cleanly to a sibling stage.
+                        #expect(try Self.names(nextTo: url).contains { $0.hasPrefix(".hazakura-save-") })
+                    }
+                }, afterReplacement: {}
+            )
+            guard case let .saved(saved) = outcome else {
+                Issue.record("Expected fallback to sibling stage to succeed"); return
+            }
+            #expect(checks == 2)
+            #expect(saved.source == "リンク追加後の保存\r\n")
+            #expect(try Data(contentsOf: url) == Data("\u{FEFF}リンク追加後の保存\r\n".utf8))
+            #expect(try Data(contentsOf: syncMirror) == baseline.originalBytes)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["application.lock"])
         }
-        #expect(accepted("0082;65000003;HazakuraNext;"))
-        #expect(!accepted("0082;65000001;HazakuraNext;"))
-        #expect(!accepted("0082;65000004;HazakuraNext;"))
-        #expect(!accepted("0086;65000002;HazakuraNext;"))
-        #expect(!accepted("0082;65000002;Other;"))
-        #expect(!accepted("0082;65000002;HazakuraNext;event"))
     }
 
-    @Test func unmarkedDisplacedStampOnlyAcceptsTheNativeAgentAtExchangeTime() {
-        let native = Data("0086;65000001;HazakuraNext;".utf8)
-        func accepted(_ text: String) -> Bool {
-            OriginalFileWriter.isNewDisplacedStamp(Data(text.utf8), matching: native, from: 0x65000002, through: 0x65000003)
+    @Test func preservesHiddenAndNodumpFlagsWithoutRejectingSave() async throws {
+        try await withOriginal { url, _ in
+            try #require(chflags(url.path, UInt32(UF_HIDDEN | UF_NODUMP)) == 0)
+            let baseline = try await SelectedTextFile.read(from: url)
+            let outcome = try await OriginalFileWriter.save(source: "隠し原稿\r\n", baseline: baseline, at: url)
+            guard case let .saved(saved) = outcome else {
+                Issue.record("UF_HIDDEN / UF_NODUMP must not block saving"); return
+            }
+            #expect(saved.source == "隠し原稿\r\n")
+            var after = stat()
+            try #require(lstat(url.path, &after) == 0)
+            #expect(after.st_flags & UInt32(UF_HIDDEN | UF_NODUMP) == UInt32(UF_HIDDEN | UF_NODUMP))
         }
-        #expect(accepted("0086;65000002;HazakuraNext;"))
-        #expect(accepted("0086;65000003;HazakuraNext;"))
-        #expect(accepted("0086;65000000;HazakuraNext;") == false)
-        #expect(accepted("0086;65000004;HazakuraNext;") == false)
-        #expect(accepted("0086;65000002;Other;") == false)
-        #expect(accepted("0082;65000002;HazakuraNext;") == false)
-        #expect(accepted("0086;65000002;HazakuraNext;event") == false)
     }
 
-    @Test func displacedFileMayGainTheLocalQuarantineStampAtExchangeTime() {
-        let stamp = Data("0082;65000001;Hazakura;".utf8)
-        let other = Data("0082;65000002;Hazakura;".utf8)
-        let event = Data("0082;65000001;Hazakura;download".utf8)
-        #expect(OriginalFileWriter.acceptsDisplacedStamp(original: nil, observed: stamp, native: stamp))
-        #expect(OriginalFileWriter.acceptsDisplacedStamp(original: nil, observed: other, native: stamp))
-        #expect(!OriginalFileWriter.acceptsDisplacedStamp(original: event, observed: stamp, native: stamp))
-        #expect(OriginalFileWriter.acceptsDisplacedStamp(original: other, observed: stamp, native: stamp))
-        #expect(!OriginalFileWriter.acceptsDisplacedStamp(original: stamp, observed: nil, native: stamp))
-        #expect(OriginalFileWriter.acceptsDisplacedStamp(original: nil, observed: event, native: event))
+    @Test func executableFileStillProtectsDownloadQuarantineAcrossSave() async throws {
+        try await withOriginal { url, _ in
+            try #require(chmod(url.path, 0o700) == 0)
+            let download = Data("0081;65f1c300;Chrome;11111111-2222-3333-4444-555555555555".utf8)
+            let setStatus = download.withUnsafeBytes {
+                setxattr(url.path, Self.quarantineName, $0.baseAddress, $0.count, 0, XATTR_CREATE | XATTR_NOFOLLOW)
+            }
+            try #require(setStatus == 0)
+            let baseline = try await SelectedTextFile.read(from: url)
+            let outcome = try OriginalFileWriter.save(
+                source: "#!/bin/sh\necho ok\n", baseline: baseline, at: url,
+                beforeFinalCheck: {}, afterReplacement: {
+                    // Stripping download quarantine on an executable must fail verification.
+                    _ = removexattr(url.path, Self.quarantineName, XATTR_NOFOLLOW)
+                }
+            )
+            guard case let .unverifiedAfterReplacement(retained, .newQuarantine) = outcome else {
+                Issue.record("Executable file must still verify quarantine preservation"); return
+            }
+            #expect(try Data(contentsOf: retained.appending(path: "contents")) == baseline.originalBytes)
+        }
     }
 
     @Test func preservesOriginalQuarantineAcrossRepeatedSaves() async throws {
@@ -1092,22 +1132,24 @@ struct OriginalFileWriterTests {
         }
     }
 
-    @Test func quarantineAddedToThePreparedStageDoesNotReachTheOriginal() async throws {
-        try await withOriginal { url, baseline in
-            try #require(try Self.quarantine(at: url) == nil)
+    @Test func executableStageQuarantineTamperingDoesNotReachTheOriginal() async throws {
+        try await withOriginal { url, _ in
+            try #require(chmod(url.path, 0o700) == 0)
+            try Self.attachFixtureQuarantine(to: url)
+            let baseline = try await SelectedTextFile.read(from: url)
             let result = try OriginalFileWriter.save(source: "保存しない", baseline: baseline, at: url,
                                                       beforeFinalCheck: {
                 let stage = try Self.stagedOriginal(nextTo: url)
-                // Change only the private stage after its initial metadata check.
-                try Self.attachFixtureQuarantine(to: stage)
+                // Stripping the executable's quarantine on the prepared stage must prevent exchange.
+                try #require(removexattr(stage.path, Self.quarantineName, XATTR_NOFOLLOW) == 0)
             }, afterReplacement: {
-                Issue.record("A nonmatching stage must not replace the original")
+                Issue.record("A nonmatching executable stage must not replace the original")
             })
             guard case .conflict = result else { Issue.record("Expected a conflict"); return }
             let current = try await SelectedTextFile.read(from: url)
             #expect(current.version == baseline.version)
             #expect(current.originalBytes == baseline.originalBytes)
-            #expect(try Self.quarantine(at: url) == nil)
+            #expect(try Self.quarantine(at: url) == Self.fixtureQuarantine)
             #expect(try Self.names(nextTo: url) == [url.lastPathComponent])
         }
     }

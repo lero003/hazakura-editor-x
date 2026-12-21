@@ -162,8 +162,11 @@ package enum SelectedFileBytes {
     }
 
     /// The caller owns the file descriptor and revalidates the selection before delivery.
-    static func readPinned(_ fd: Int32, before: stat, byteLimit: Int) throws -> (Data, SelectedTextFile.Version) {
-        let (bytes, _, version) = try consumePinned(fd, before: before, byteLimit: byteLimit, initial: {
+    static func readPinned(
+        _ fd: Int32, before: stat, byteLimit: Int, allowMetadataTimeDrift: Bool = false
+    ) throws -> (Data, SelectedTextFile.Version) {
+        let (bytes, _, version) = try consumePinned(
+            fd, before: before, byteLimit: byteLimit, allowMetadataTimeDrift: allowMetadataTimeDrift, initial: {
             var bytes = Data()
             bytes.reserveCapacity(Int(before.st_size))
             return bytes
@@ -175,7 +178,7 @@ package enum SelectedFileBytes {
 
     /// Reuses one buffer. A chunk is valid only for the duration of its callback.
     private static func consumePinned<Output>(
-        _ fd: Int32, before: stat, byteLimit: Int, initial: () -> Output,
+        _ fd: Int32, before: stat, byteLimit: Int, allowMetadataTimeDrift: Bool = false, initial: () -> Output,
         consume: (inout Output, UnsafeRawBufferPointer) throws -> Void
     ) throws -> (Output, Int, Version) {
         try Task.checkCancellation()
@@ -205,10 +208,14 @@ package enum SelectedFileBytes {
         var after = stat()
         guard fstat(fd, &after) == 0 else { throw ReadError.accessDenied }
         let version = Version(before)
+        let afterVersion = Version(after)
+        let versionMatches = allowMetadataTimeDrift
+            ? afterVersion.matchesPinnedContent(of: version)
+            : afterVersion == version
         guard after.st_mode & S_IFMT == S_IFREG, byteCount == after.st_size,
-              Version(after) == version else { throw ReadError.changedWhileReading }
+              versionMatches else { throw ReadError.changedWhileReading }
         try Task.checkCancellation()
-        return (output, byteCount, version)
+        return (output, byteCount, allowMetadataTimeDrift ? afterVersion : version)
     }
 
     private static func requireDownloaded(_ info: stat) throws {

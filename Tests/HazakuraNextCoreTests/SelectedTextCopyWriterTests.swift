@@ -597,6 +597,44 @@ extension SelectedTextCopyWriterTests {
         }
     }
 
+    @Test func firstSaveAndCopySucceedWhenSyncAdjustsPermissionsLinksAndTimestampsAfterPublication() async throws {
+        try await withFixture { folder in
+            let firstDestination = folder.appending(path: "first.md")
+            let attempt = try firstSaveAttempt(source: "初回保存の本文\n")
+            let firstReceipt = try SelectedTextCopyWriter.writeFirstSave(
+                attempt, to: firstDestination,
+                afterPublication: {
+                    let mirror = folder.appending(path: "first-sync-link.md")
+                    try FileManager.default.linkItem(at: firstDestination, to: mirror)
+                    try #require(chmod(firstDestination.path(percentEncoded: false), 0o644) == 0)
+                    try FileManager.default.setAttributes(
+                        [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                        ofItemAtPath: firstDestination.path(percentEncoded: false)
+                    )
+                }
+            )
+            guard case let .saved(saved) = firstReceipt.outcome else {
+                Issue.record("Expected first save to succeed after sync metadata adjustments"); return
+            }
+            #expect(saved.originalBytes == Data(attempt.source.utf8))
+            #expect(saved.version == (try await SelectedTextFile.read(from: firstDestination)).version)
+
+            let copyDestination = folder.appending(path: "copy.md")
+            let copyReceipt = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                source: "コピー本文\n", encoding: .utf8, to: copyDestination
+            ) {
+                let mirror = folder.appending(path: "copy-sync-link.md")
+                try FileManager.default.linkItem(at: copyDestination, to: mirror)
+                try #require(chmod(copyDestination.path(percentEncoded: false), 0o644) == 0)
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: 1_700_000_001)],
+                    ofItemAtPath: copyDestination.path(percentEncoded: false)
+                )
+            }
+            #expect(copyReceipt == .verified(bytes: Data("コピー本文\n".utf8).count))
+        }
+    }
+
     @Test func fullUTF16RecoverySnapshotCanOnlyBeWrittenAsANewCopy() async throws {
         try await withFixture { folder in
             let copy = folder.appending(path: "large.txt")

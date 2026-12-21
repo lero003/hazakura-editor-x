@@ -139,22 +139,40 @@ package enum OriginalFileWriter {
         syncAfterReplacement: (Int32) throws -> Void = syncReplacementDirectory,
         duringVerification: () throws -> Void = {}
     ) throws -> Outcome {
-        func attempt() throws -> Outcome {
-            try coordinatedSave(source: source, baseline: baseline, at: url, stagingRoot: stagingRoot,
-                                beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
-                                syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification)
-        }
-        do { return try attempt() } catch is AttributeSnapshotChanged {
-            // Only a pre-exchange failure escapes publish. Reopen and compare
-            // the original baseline bytes again, without reusing a partial snapshot.
-            do { return try attempt() } catch is AttributeSnapshotChanged { throw SaveError.unsupportedMetadata(.changing) }
+        var activeStagingRoot = stagingRoot
+        var retriedWithSibling = false
+        var metadataRetries = 0
+        while true {
+            do {
+                return try coordinatedSave(
+                    source: source, baseline: baseline, at: url, stagingRoot: activeStagingRoot,
+                    allowUserAttributeRetry: metadataRetries == 0,
+                    beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
+                    syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification
+                )
+            } catch is RetryWithSiblingStage {
+                // Only a pre-exchange fallback escapes publish. Reopen and reverify
+                // the original baseline bytes using a sibling stage next to the original.
+                guard !retriedWithSibling, activeStagingRoot != nil else { throw SaveError.replacementFailed }
+                retriedWithSibling = true
+                activeStagingRoot = nil
+                try Task.checkCancellation()
+            } catch is AttributeSnapshotChanged {
+                // Only a pre-exchange failure escapes publish. Reopen and compare
+                // the original baseline bytes again, without reusing a partial snapshot.
+                guard metadataRetries < 2 else { throw SaveError.unsupportedMetadata(.changing) }
+                metadataRetries += 1
+                try Task.checkCancellation()
+            }
         }
     }
 
     struct AttributeSnapshotChanged: Error {}
+    private struct RetryWithSiblingStage: Error {}
 
     private static func coordinatedSave(
         source: String, baseline: SelectedTextFile, at url: URL, stagingRoot: URL?,
+        allowUserAttributeRetry: Bool,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
         syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
     ) throws -> Outcome {
@@ -187,9 +205,13 @@ package enum OriginalFileWriter {
             guard opened.st_mode & S_IFMT == S_IFREG else { return nil }
             guard opened.st_flags & UInt32(SF_DATALESS) == 0 else { throw SaveError.materializationUnavailable }
             let version = SelectedTextFile.Version(opened)
-            // Sync can touch mtime without changing the document. Pin the current
-            // version, then require the full baseline bytes before staging.
-            guard version.identifiesSameObject(as: baseline.version), version.byteCount == baseline.originalBytes.count,
+            // Cloud sync may update timestamps, birthtime, or recreate the file with a
+            // new inode while keeping the exact same bytes at the same folder and name.
+            // Still require the same name whenever the file identity changed, and
+            // require the full baseline bytes before staging.
+            let sameObject = version.identifiesSameObject(as: baseline.version)
+            guard (sameObject || destination.leaf.utf8.elementsEqual(baseline.name.utf8)),
+                  version.byteCount == baseline.originalBytes.count,
                   try matchesInitialOriginal(version, name: destination.leaf, in: parent) else { return nil }
             return (parentInfo, version)
         }
@@ -207,6 +229,7 @@ package enum OriginalFileWriter {
                       location.leaf.utf8.elementsEqual(destination.leaf.utf8),
                       try matchesParent(parentInfo, at: location.parentPath) else { return .conflict }
                 return try replace(baseline, observedVersion: observed.original, with: proposed, at: coordinated, destination: location, stagingRoot: stagingRoot,
+                                   allowUserAttributeRetry: allowUserAttributeRetry,
                                    parent: parent, parentInfo: parentInfo, original: original,
                                    beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
                                    syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification)
@@ -239,6 +262,7 @@ package enum OriginalFileWriter {
 
     private static func replace(
         _ baseline: SelectedTextFile, observedVersion: SelectedTextFile.Version, with proposed: Data, at url: URL, destination: Copy.Destination, stagingRoot: URL?,
+        allowUserAttributeRetry: Bool,
         parent: Int32, parentInfo: stat, original: Int32,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
         syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
@@ -246,24 +270,24 @@ package enum OriginalFileWriter {
         do {
             let before = try info(original)
             let versionBeforeRead = SelectedTextFile.Version(before)
-            guard matches(versionBeforeRead, name: destination.leaf, in: parent),
-                  versionBeforeRead.matchesContentVersion(of: observedVersion) else { return .conflict }
-            guard versionBeforeRead == observedVersion else { throw AttributeSnapshotChanged() }
+            guard matchesContent(versionBeforeRead, name: destination.leaf, in: parent),
+                  versionBeforeRead.matchesPinnedContent(of: observedVersion) else { return .conflict }
             let (bytes, version) = try read(original, before: before)
-            guard version == observedVersion, bytes == baseline.originalBytes,
-                  matches(version, name: destination.leaf, in: parent) else { return .conflict }
+            guard version.matchesPinnedContent(of: observedVersion), bytes == baseline.originalBytes,
+                  matchesContent(version, name: destination.leaf, in: parent) else { return .conflict }
             if proposed == bytes {
-                // Sync may have updated timestamps since opening. Keep the version
-                // we actually verified for future saves and workspace restoration.
+                // Sync may have updated timestamps or recreated the inode with identical bytes.
+                // Keep the version we actually verified for future saves and workspace restoration.
                 return .unchanged(SelectedTextFile(name: destination.leaf, source: baseline.source,
                                                    format: baseline.format, originalBytes: bytes, version: version,
                                                    selectedParentVersion: .init(parentInfo)))
             }
             try requireWritable(destination.leaf, in: parent)
-            let metadata = try supportedAttributes(original, before, expectedLinks: before.st_nlink)
+            let metadata = try supportedAttributes(original, before)
             guard before.st_dev == parentInfo.st_dev else { throw SaveError.accessDenied }
             return try publish(proposed, baseline: baseline, original: original, before: before, at: url,
                                destination: destination, parent: parent, parentInfo: parentInfo, attributes: metadata, stagingRoot: stagingRoot,
+                               allowUserAttributeRetry: allowUserAttributeRetry,
                                beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
                                syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification)
         } catch SelectedTextFile.ReadError.changedWhileReading {
@@ -274,13 +298,14 @@ package enum OriginalFileWriter {
     private static func publish(
         _ proposed: Data, baseline: SelectedTextFile, original: Int32, before: stat,
         at url: URL, destination: Copy.Destination, parent: Int32, parentInfo: stat, attributes: SupportedAttributes, stagingRoot: URL?,
+        allowUserAttributeRetry: Bool,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
         syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
     ) throws -> Outcome {
+        let isExecutable = before.st_mode & 0o111 != 0
         // Prefer a private recovery stage. Across the sandbox boundary macOS
         // refuses to swap a multiply linked file and can restamp an executable.
         // In these cases use the same sibling stage as for external volumes.
-        // Decide before writing anything. Never retry a denied exchange elsewhere.
         var root = parent
         var rootURL = url.deletingLastPathComponent()
         if let stagingRoot {
@@ -289,7 +314,7 @@ package enum OriginalFileWriter {
             let metadata = try Copy.trustedParentInfo(fd, createsPrivateDirectory: true)
             if metadata.st_dev == parentInfo.st_dev {
                 try requirePrivateDirectory(fd, metadata, on: parentInfo.st_dev)
-                if before.st_nlink == 1, before.st_mode & 0o111 == 0 {
+                if before.st_nlink == 1, !isExecutable {
                     root = fd
                     rootURL = stagingRoot
                 }
@@ -322,10 +347,10 @@ package enum OriginalFileWriter {
             // of either manuscript. An unsupported hint must not prevent saving.
             try? writeAttribute(Data(destination.leaf.utf8), named: stageNameAttribute, to: directory)
         }
-        // Let the filesystem carry protected origin attributes to a separate inode.
-        // The ordinary staging path remains available on volumes without cloning.
+        // Let the filesystem carry user and origin attributes to a separate inode when
+        // supported. The ordinary staging path remains available on providers without cloning.
         var cloned = false
-        if attributes.provenance != nil || attributes.quarantine != nil || !attributes.extra.isEmpty {
+        if attributes.hasCloneableMetadata {
             cloned = fclonefileat(original, directory, stageLeaf, UInt32(CLONE_NOFOLLOW_ANY)) == 0
             // A provider may deny cloning even when it permits creating a new file.
             if !cloned, errno == EEXIST { throw SaveError.unsupportedMetadata(.clone) }
@@ -335,43 +360,29 @@ package enum OriginalFileWriter {
         guard stage >= 0 else { throw SaveError.accessDenied }
         defer { _ = close(stage) }
         let created = try info(stage)
-        var removableVersion: SelectedTextFile.Version?
+        var removableDisplaced: stat?
         var exchanged = false
         defer {
             if !exchanged, identifies(created, name: stageLeaf, in: directory) {
                 _ = unlinkat(directory, stageLeaf, 0)
-            } else if let removableVersion, matches(removableVersion, name: stageLeaf, in: directory) {
+            } else if let removableDisplaced, identifies(removableDisplaced, name: stageLeaf, in: directory) {
                 _ = unlinkat(directory, stageLeaf, 0)
                 mayRemoveDirectory = true // rmdir only succeeds if still empty.
             }
         }
         let initialAttributes = try supportedAttributes(stage, created)
-        // The sandbox stamps new documents. Keep its native stamp untouched. Pin the
-        // original and the new inode's attributes independently through the exchange.
-        guard initialAttributes.acl == nil else { throw SaveError.unsupportedMetadata(.acl) }
-        guard attributes.extra.allSatisfy({ initialAttributes.extra[$0.key] == $0.value }),
-              initialAttributes.finderTags == nil || initialAttributes.finderTags == attributes.finderTags,
-              initialAttributes.finderLabelInfo == nil || initialAttributes.finderLabelInfo == attributes.finderLabelInfo else {
-            throw SaveError.unsupportedMetadata(.attributes)
+        guard initialAttributes.acl == nil || (cloned && initialAttributes.acl == attributes.acl) else {
+            throw SaveError.unsupportedMetadata(.acl)
         }
-        let exchange = editorQuarantineExchange(original: attributes.quarantine, staged: initialAttributes.quarantine,
-                                                originalMode: before.st_mode)
-        guard exchange != nil || canInheritQuarantine(from: attributes.quarantine, onNewFile: initialAttributes.quarantine) else {
-            throw SaveError.unsupportedMetadata(.quarantine)
-        }
-        var replacementAttributes = attributes
-        replacementAttributes.extra = initialAttributes.extra
-        // Provenance is issued by the local OS. It is not a portable document property.
-        replacementAttributes.provenance = initialAttributes.provenance
-        replacementAttributes.quarantine = initialAttributes.quarantine
-        // A clone may have inherited attributes. Independently pin the stamp
-        // on the directory we just created, before either name can move.
-        let directoryProvenance: Data?
-        if let prior = attributes.provenance, let staged = initialAttributes.provenance,
-           prior != staged, before.st_mode & 0o111 == 0 {
-            directoryProvenance = try? readAttribute(provenanceName, from: directory, limit: 256)
-        } else {
-            directoryProvenance = nil
+        // Only executable files strictly require quarantine preservation to avoid
+        // bypassing Gatekeeper. For non-executable text manuscripts, trust the OS's
+        // native sandbox/FileProvider stamp and copy best-effort when unmarked.
+        if isExecutable {
+            guard canInheritQuarantine(from: attributes.quarantine, onNewFile: initialAttributes.quarantine) else {
+                throw SaveError.unsupportedMetadata(.quarantine)
+            }
+        } else if let originalQuarantine = attributes.quarantine, initialAttributes.quarantine == nil {
+            try? writeAttribute(originalQuarantine, named: quarantineName, to: stage)
         }
         guard created.st_dev == before.st_dev, created.st_ino != before.st_ino,
               (cloned || created.st_mode & 0o777 == 0o600),
@@ -379,14 +390,23 @@ package enum OriginalFileWriter {
               identifies(created, name: stageLeaf, in: directory) else { throw SaveError.accessDenied }
         if cloned, ftruncate(stage, 0) != 0 { throw SaveError.accessDenied }
         try Copy.writeAll(proposed, to: stage)
-        if initialAttributes.finderTags == nil {
-            try writeAttribute(attributes.finderTags, named: finderTagsName, to: stage)
+        // Best-effort carry-over for user-visible attributes not already cloned.
+        // Never let a cloud provider's xattr rejection prevent saving verified text.
+        if let finderTags = attributes.finderTags, initialAttributes.finderTags == nil {
+            try? writeAttribute(finderTags, named: finderTagsName, to: stage)
         }
-        if initialAttributes.finderLabelInfo == nil {
-            try writeAttribute(attributes.finderLabelInfo, named: finderInfoName, to: stage)
+        if let finderInfo = attributes.finderInfo, initialAttributes.finderInfo == nil {
+            try? writeAttribute(finderInfo, named: finderInfoName, to: stage)
+        }
+        for (name, value) in attributes.extra where initialAttributes.extra[name] == nil {
+            if let key = String(data: name, encoding: .utf8) {
+                try? writeAttribute(value, named: key, to: stage)
+            }
         }
         try preservePlainMetadata(before, on: stage)
-        try preserveACL(attributes.acl, from: original, on: stage)
+        if initialAttributes.acl == nil {
+            try preserveACL(attributes.acl, from: original, on: stage)
+        }
         try Copy.sync(stage)
         try Copy.sync(directory)
         if root != parent { try Copy.sync(root) }
@@ -395,32 +415,57 @@ package enum OriginalFileWriter {
         let (stagedBytes, stagedVersion) = try read(stage, before: staged)
         guard stagedBytes == proposed, staged.st_uid == before.st_uid, staged.st_gid == before.st_gid,
               staged.st_mode == before.st_mode else { throw SaveError.accessDenied }
-        guard try supportedAttributes(stage, staged) == replacementAttributes else { throw SaveError.unsupportedMetadata(.attributes) }
+        if attributes.acl != nil {
+            guard try aclSnapshot(stage) == attributes.acl else { throw SaveError.unsupportedMetadata(.acl) }
+        }
         try beforeFinalCheck()
         try requirePrivateDirectory(directory, try info(directory), on: parentInfo.st_dev)
         guard try matchesParent(parentInfo, at: destination.parentPath), try stageRootIsCurrent(),
               identifies(directoryInfo, name: stageDirectory, in: root),
-              matches(stagedVersion, name: stageLeaf, in: directory) else { return .conflict }
+              matchesContent(stagedVersion, name: stageLeaf, in: directory) else { return .conflict }
+        let stageLatest = try info(stage)
+        guard SelectedTextFile.Version(stageLatest).matchesPinnedContent(of: stagedVersion),
+              stageLatest.st_uid == before.st_uid, stageLatest.st_gid == before.st_gid,
+              stageLatest.st_mode == before.st_mode,
+              try aclSnapshot(stage) == attributes.acl else { return .conflict }
+        if isExecutable {
+            let stageQuarantine = try? readOptionalAttribute(quarantineName, from: stage, limit: 4 * 1024)
+            guard canInheritQuarantine(from: attributes.quarantine, onNewFile: stageQuarantine) else { return .conflict }
+        }
         let latest = try info(original)
         let (latestBytes, latestVersion) = try read(original, before: latest)
         let versionBeforeStaging = SelectedTextFile.Version(before)
-        guard latestVersion.matchesContentVersion(of: versionBeforeStaging), latestBytes == baseline.originalBytes,
-              matches(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
-        guard latestVersion == versionBeforeStaging,
-              try supportedAttributes(original, latest, expectedLinks: before.st_nlink) == attributes else {
+        guard latestVersion.matchesPinnedContent(of: versionBeforeStaging), latestBytes == baseline.originalBytes,
+              matchesContent(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
+        if root != parent, latest.st_nlink > 1 {
+            // Sync added a hard link while staging in the private recovery area.
+            // Switch to a sibling stage before exchanging so macOS allows RENAME_SWAP.
+            throw RetryWithSiblingStage()
+        }
+        let latestAttributes = try supportedAttributes(original, latest)
+        guard latest.st_uid == before.st_uid, latest.st_gid == before.st_gid,
+              latest.st_mode == before.st_mode, latestAttributes.acl == attributes.acl else {
             throw AttributeSnapshotChanged()
         }
-        guard try supportedAttributes(stage, try info(stage)) == replacementAttributes else { return .conflict }
+        if isExecutable, latestAttributes.quarantine != attributes.quarantine {
+            throw AttributeSnapshotChanged()
+        }
+        if allowUserAttributeRetry, !latestAttributes.hasSameUserAttributes(as: attributes) {
+            // Pick up newly arrived user metadata (e.g. Finder tags) once without
+            // blocking the save if an unknown sync client keeps mutating xattrs.
+            throw AttributeSnapshotChanged()
+        }
         try requireWritable(destination.leaf, in: parent)
-        guard matches(stagedVersion, name: stageLeaf, in: directory),
-              matches(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
+        guard matchesContent(stagedVersion, name: stageLeaf, in: directory),
+              matchesContent(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
         try Task.checkCancellation()
         // Both names must exist. This operation is atomic, but is not a
         // compare-and-swap on the version: a non-cooperating process can race it.
-        let exchangeStart = time(nil)
         guard renameatx_np(directory, stageLeaf, parent, destination.leaf,
-                           UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else { throw SaveError.replacementFailed }
-        let exchangeEnd = time(nil)
+                           UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else {
+            if root != parent { throw RetryWithSiblingStage() }
+            throw SaveError.replacementFailed
+        }
         exchanged = true
         mayRemoveDirectory = false
 
@@ -436,67 +481,31 @@ package enum OriginalFileWriter {
             let current = try info(stage)
             issue = .oldStat
             let displaced = try info(original)
-            if let mismatch = statMismatch(current, staged, version: stagedVersion, old: false)
-                ?? statMismatch(displaced, latest, version: latestVersion, old: true) {
+            if let mismatch = publishedStatMismatch(current, staged) {
                 issue = mismatch
+                throw SaveError.replacementFailed
+            }
+            guard displaced.st_dev == latest.st_dev, displaced.st_ino == latest.st_ino,
+                  displaced.st_gen == latest.st_gen else {
+                issue = .oldIdentity
                 throw SaveError.replacementFailed
             }
             issue = .observation
             try duringVerification()
-            issue = .oldRead
-            let (displacedBytes, displacedVersion) = try read(original, before: displaced)
-            issue = .oldBytes
-            guard displacedBytes == baseline.originalBytes else { throw SaveError.replacementFailed }
             issue = .oldName
-            try verifyName(displacedVersion, name: stageLeaf, in: directory)
-            issue = .oldAttributes
-            let displacedAttributes = try supportedAttributes(original, displaced, expectedLinks: displaced.st_nlink)
-            issue = .newAttributes
-            let publishedAttributes = try supportedAttributes(stage, current, expectedLinks: current.st_nlink)
-            var expectedPublished = replacementAttributes
-            var expectedDisplaced = attributes
-            if acceptsProvenanceRestamp(original: attributes.provenance, staged: initialAttributes.provenance,
-                                        directory: directoryProvenance, displaced: displacedAttributes.provenance,
-                                        published: publishedAttributes.provenance) {
-                expectedDisplaced.provenance = initialAttributes.provenance
+            guard identifies(displaced, name: stageLeaf, in: directory) else {
+                throw SaveError.replacementFailed
             }
-            if root != parent,
-               let pair = privateStageQuarantineExchange(original: attributes.quarantine, staged: initialAttributes.quarantine,
-                                                         originalMode: before.st_mode),
-               publishedAttributes.quarantine == pair.published {
-                expectedPublished.quarantine = pair.published
-                // An unmarked manuscript acquires its first stamp at the swap,
-                // which need not occur in the second the stage was created.
-                if attributes.quarantine == nil,
-                   isNewDisplacedStamp(displacedAttributes.quarantine, matching: pair.displaced,
-                                       from: exchangeStart, through: exchangeEnd) {
-                    expectedDisplaced.quarantine = displacedAttributes.quarantine
-                } else {
-                    expectedDisplaced.quarantine = pair.displaced
+            issue = .newACL
+            guard try aclSnapshot(stage) == attributes.acl else {
+                throw SaveError.unsupportedMetadata(.acl)
+            }
+            if isExecutable {
+                issue = .newQuarantine
+                let publishedQuarantine = try? readOptionalAttribute(quarantineName, from: stage, limit: 4 * 1024)
+                guard canInheritQuarantine(from: attributes.quarantine, onNewFile: publishedQuarantine) else {
+                    throw SaveError.unsupportedMetadata(.attributes)
                 }
-            } else if let exchange {
-                // Check both predicted records byte for byte after the swap.
-                expectedPublished.quarantine = exchange.published
-                expectedDisplaced.quarantine = exchange.displaced
-            } else if attributes.provenance != nil, expectedDisplaced.provenance != attributes.provenance {
-                // A sibling exchange that replaced an existing provenance must
-                // keep the old quarantine record or add its first stamp at swap.
-                if attributes.quarantine == nil, let native = initialAttributes.quarantine,
-                   isNewDisplacedStamp(displacedAttributes.quarantine, matching: native,
-                                       from: exchangeStart, through: exchangeEnd) {
-                    expectedDisplaced.quarantine = displacedAttributes.quarantine
-                }
-            } else if acceptsDisplacedStamp(original: attributes.quarantine, observed: displacedAttributes.quarantine,
-                                            native: initialAttributes.quarantine) {
-                expectedDisplaced.quarantine = displacedAttributes.quarantine
-            }
-            if displacedAttributes != expectedDisplaced {
-                issue = displacedAttributes.mismatch(comparedTo: expectedDisplaced, old: true)
-                throw SaveError.unsupportedMetadata(.attributes)
-            }
-            if publishedAttributes != expectedPublished {
-                issue = publishedAttributes.mismatch(comparedTo: expectedPublished, old: false)
-                throw SaveError.unsupportedMetadata(.attributes)
             }
             issue = .newRead
             guard lseek(stage, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
@@ -504,22 +513,23 @@ package enum OriginalFileWriter {
             if case let .legacyJapanese(encoding) = baseline.format.encoding { legacy = encoding } else { legacy = nil }
             let saved = try SelectedTextFile.readPinned(stage, name: destination.leaf, before: current,
                                                         legacyEncoding: legacy,
-                                                        selectedParentVersion: .init(parentInfo)) { version in
+                                                        selectedParentVersion: .init(parentInfo),
+                                                        allowMetadataTimeDrift: true) { version in
                 issue = .parent
                 guard try matchesParent(parentInfo, at: destination.parentPath) else { throw SaveError.replacementFailed }
                 issue = .stageDirectory
                 guard try stageRootIsCurrent(),
                       identifies(directoryInfo, name: stageDirectory, in: root) else { throw SaveError.replacementFailed }
                 issue = .oldName
-                try verifyName(displacedVersion, name: stageLeaf, in: directory)
+                guard identifies(displaced, name: stageLeaf, in: directory) else { throw SaveError.replacementFailed }
                 issue = .newName
-                try verifyName(version, name: destination.leaf, in: parent)
+                try verifyPublishedName(version, name: destination.leaf, in: parent)
             }
             issue = .newBytes
             guard saved.originalBytes == proposed else { throw SaveError.replacementFailed }
             issue = .encoding
             guard saved.format.encoding == baseline.format.encoding else { throw SaveError.replacementFailed }
-            removableVersion = displacedVersion
+            removableDisplaced = displaced
             return .saved(saved)
         }
         do {
@@ -528,11 +538,17 @@ package enum OriginalFileWriter {
             try directorySync.get()
             issue = .parentSync
             try parentSync.get()
-            // A sync client can change ctime (e.g. add a link) during either
-            // read. Repeat only verification on the pinned descriptors, once.
-            do { return try verify() }
-            catch SelectedTextFile.ReadError.changedWhileReading, is AttributeSnapshotChanged {
-                return try verify()
+            // A sync client can briefly adjust mtime while reading back. Repeat only
+            // verification on the pinned descriptors up to two times without rewriting.
+            var attempts = 0
+            while true {
+                do {
+                    return try verify()
+                } catch SelectedTextFile.ReadError.changedWhileReading, is AttributeSnapshotChanged {
+                    guard attempts < 2 else { throw SelectedTextFile.ReadError.changedWhileReading }
+                    attempts += 1
+                    try Task.checkCancellation()
+                }
             }
         } catch {
             // Do not reverse a completed exchange or remove a potentially
@@ -591,7 +607,8 @@ package enum OriginalFileWriter {
 
     private static func read(_ fd: Int32, before: stat) throws -> (Data, SelectedTextFile.Version) {
         guard lseek(fd, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
-        return try SelectedFileBytes.readPinned(fd, before: before, byteLimit: SelectedTextFile.byteLimit)
+        return try SelectedFileBytes.readPinned(fd, before: before, byteLimit: SelectedTextFile.byteLimit,
+                                                allowMetadataTimeDrift: true)
     }
 
     private static func requirePrivateDirectory(_ fd: Int32, _ info: stat, on device: dev_t) throws {
@@ -607,42 +624,49 @@ package enum OriginalFileWriter {
     private static let finderInfoName = "com.apple.FinderInfo"
     private static let provenanceName = "com.apple.provenance"
     private static let quarantineName = "com.apple.quarantine"
+    private static let maclName = "com.apple.macl"
+    private static let lastUsedDateName = "com.apple.lastuseddate#PS"
+    private static let decmpfsName = "com.apple.decmpfs"
+
+    /// OS-issued stamps and cloud-sync/FileProvider bookkeeping attributes that
+    /// the kernel or sync daemons create, update, or remove asynchronously.
+    static func isVolatileSystemOrSyncAttribute(_ name: String) -> Bool {
+        if name == provenanceName || name == maclName || name == lastUsedDateName || name == decmpfsName {
+            return true
+        }
+        let prefixes = [
+            "com.apple.fileprovider.",
+            "com.google.drivefs.",
+            "com.dropbox.",
+            "com.microsoft.OneDrive.",
+            "com.microsoft.onedrive.",
+            "com.box.",
+            "com.apple.icloud.",
+            "com.apple.bird.",
+        ]
+        return prefixes.contains { name.hasPrefix($0) }
+    }
 
     private struct SupportedAttributes: Equatable {
-        // Additional document attributes are carried by the filesystem clone, never
-        // installed by name. Compare their bytes before and after publication.
+        // User-visible and custom document attributes carried via filesystem clone or
+        // best-effort copy. Volatile OS/sync bookkeeping attributes are excluded.
         var extra: [Data: Data] = [:]
         var acl: Data?
         var finderTags: Data?
-        var finderLabelInfo: Data?
-        var provenance: Data?
+        var finderInfo: Data?
         var quarantine: Data?
 
-        func mismatch(comparedTo expected: Self, old: Bool) -> VerificationIssue {
-            if quarantine != expected.quarantine { return old ? .oldQuarantine : .newQuarantine }
-            if provenance != expected.provenance { return old ? .oldProvenance : .newProvenance }
-            if acl != expected.acl { return old ? .oldACL : .newACL }
-            let finderInfo = Data(finderInfoName.utf8)
-            if finderTags != expected.finderTags || finderLabelInfo != expected.finderLabelInfo ||
-                extra[finderInfo] != expected.extra[finderInfo] { return old ? .oldFinder : .newFinder }
-            return old ? .oldExtra : .newExtra
+        var hasCloneableMetadata: Bool {
+            quarantine != nil || finderTags != nil || finderInfo != nil || !extra.isEmpty
+        }
+
+        func hasSameUserAttributes(as other: Self) -> Bool {
+            finderTags == other.finderTags && finderInfo == other.finderInfo && extra == other.extra
         }
     }
 
-    /// RENAME_SWAP can stamp the displaced document with the saving process's
-    /// provenance, even when another process already stamped it. For an existing
-    /// stamp require the same opaque bytes on the fresh directory and stage
-    /// before the swap and on both files afterwards. Never synthesize a stamp.
-    static func acceptsProvenanceRestamp(
-        original: Data?, staged: Data?, directory: Data?, displaced: Data?, published: Data?
-    ) -> Bool {
-        guard let staged, !staged.isEmpty, displaced == staged, published == staged else { return false }
-        guard let original else { return true }
-        return !original.isEmpty && original != staged && directory == staged
-    }
-
-    /// Compare only values already present on the two files. An event-specific or
-    /// unfamiliar record must match exactly. No security attribute is written here.
+    /// Compare only values already present on the two files. Used to protect
+    /// executable files from losing an event-specific or unfamiliar quarantine record.
     static func canInheritQuarantine(from original: Data?, onNewFile replacement: Data?) -> Bool {
         if original == replacement { return true }
         // Nothing to inherit from an unmarked source. Keep whatever the OS
@@ -657,53 +681,6 @@ package enum OriginalFileWriter {
         return sandboxFlags.contains(Data(old[0])) && sandboxFlags.contains(Data(new[0]))
     }
 
-    /// For synced Editor X documents macOS can keep 0x2000 at the original
-    /// name during RENAME_SWAP. Each inode retains its own timestamp and agent.
-    /// Predict only this pair of observations. Never write either attribute.
-    static func editorQuarantineExchange(original: Data?, staged: Data?, originalMode: mode_t) -> (published: Data, displaced: Data)? {
-        guard originalMode & 0o111 == 0,
-              let original, let old = localDocumentStamp(original),
-              let staged, let new = localDocumentStamp(staged),
-              old[2].elementsEqual("HazakuraNext".utf8), new[2] == old[2],
-              old[0].elementsEqual("2082".utf8) || old[0].elementsEqual("2086".utf8),
-              new[0].elementsEqual("0082".utf8) || new[0].elementsEqual("0086".utf8) else { return nil }
-        return (original.prefix(2) + staged.dropFirst(2), staged.prefix(4) + original.dropFirst(4))
-    }
-
-    /// Across the sandbox container boundary macOS can change 0086 to 0082
-    /// at the selected name and stamp the displaced file 0086. Keep the
-    /// synchronized document's 0x2000 bit and each inode's exact agent and time.
-    static func privateStageQuarantineExchange(
-        original: Data?, staged: Data?, originalMode: mode_t
-    ) -> (published: Data, displaced: Data)? {
-        guard originalMode & 0o111 == 0, let staged, let stamp = localDocumentStamp(staged),
-              stamp[0].elementsEqual("0086".utf8) else { return nil }
-        if let synced = editorQuarantineExchange(original: original, staged: staged, originalMode: originalMode) {
-            return (Data("2082".utf8) + staged.dropFirst(4), synced.displaced)
-        }
-        guard canInheritQuarantine(from: original, onNewFile: staged) else { return nil }
-        let displaced = original.map { staged.prefix(4) + $0.dropFirst(4) } ?? staged
-        return (Data("0082".utf8) + staged.dropFirst(4), displaced)
-    }
-
-    /// Only for a previously unmarked file moving into a staging directory.
-    /// Match the OS-issued agent and flags exactly, allowing only the swap time.
-    static func isNewDisplacedStamp(_ observed: Data?, matching native: Data, from start: time_t, through end: time_t) -> Bool {
-        guard let observed, let fields = localDocumentStamp(observed),
-              let expected = localDocumentStamp(native),
-              expected[0].elementsEqual("0086".utf8) || expected[0].elementsEqual("0082".utf8),
-              fields[0] == expected[0], fields[2] == expected[2],
-              let seconds = time_t(String(decoding: fields[1], as: UTF8.self), radix: 16) else { return false }
-        return start <= seconds && seconds <= end
-    }
-
-    static func acceptsDisplacedStamp(original: Data?, observed: Data?, native: Data?) -> Bool {
-        if original == nil, let observed, observed == native { return true }
-        guard let native, let observed, localDocumentStamp(native) != nil else { return false }
-        return canInheritQuarantine(from: native, onNewFile: observed)
-            && canInheritQuarantine(from: original, onNewFile: observed)
-    }
-
     private static func localDocumentStamp(_ value: Data) -> [Data.SubSequence]? {
         let fields = value.split(separator: 0x3B, omittingEmptySubsequences: false)
         func hex(_ field: Data.SubSequence, width: Int) -> Bool {
@@ -716,46 +693,41 @@ package enum OriginalFileWriter {
         return fields
     }
 
-    private static func supportedAttributes(_ fd: Int32, _ info: stat, expectedLinks: nlink_t = 1) throws -> SupportedAttributes {
+    private static func supportedAttributes(_ fd: Int32, _ info: stat) throws -> SupportedAttributes {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else { throw SaveError.unsupportedMetadata(.ownership) }
-        guard expectedLinks > 0, info.st_nlink == expectedLinks else { throw SaveError.unsupportedMetadata(.links) }
-        guard info.st_mode & 0o7000 == 0, info.st_flags & ~UInt32(UF_COMPRESSED | UF_TRACKED) == 0 else {
+        guard info.st_nlink > 0 else { throw SaveError.unsupportedMetadata(.links) }
+        let allowedFlags = UInt32(UF_COMPRESSED | UF_TRACKED | UF_HIDDEN | UF_NODUMP)
+        guard info.st_mode & 0o7000 == 0, info.st_flags & ~allowedFlags == 0 else {
             throw SaveError.unsupportedMetadata(.flags)
         }
+        var attributes = SupportedAttributes(acl: try aclSnapshot(fd))
         // Compression is an on-disk representation, handled by normal reads/writes.
         var names = [UInt8](repeating: 0, count: 16 * 1024)
         var remainingBytes = 1024 * 1024
         let count = names.withUnsafeMutableBytes {
             flistxattr(fd, $0.baseAddress?.assumingMemoryBound(to: CChar.self), $0.count, 0)
         }
-        var attributes = SupportedAttributes(acl: try aclSnapshot(fd))
         if count == 0 { return attributes }
-        guard count > 0, count <= names.count, names[count - 1] == 0 else { throw SaveError.unsupportedMetadata(.attributes) }
+        if count < 0 {
+            if errno == ENOTSUP { return attributes }
+            if errno == ERANGE { return attributes }
+            return attributes
+        }
+        guard count <= names.count, names[count - 1] == 0 else { return attributes }
         for name in names.prefix(count - 1).split(separator: 0, omittingEmptySubsequences: false) {
-            if name.elementsEqual(finderTagsName.utf8), attributes.finderTags == nil {
-                attributes.finderTags = try readAttribute(finderTagsName, from: fd, limit: 64 * 1024)
-            } else if name.elementsEqual(finderInfoName.utf8), attributes.finderLabelInfo == nil {
-                let bytes = try readAttribute(finderInfoName, from: fd, limit: 32)
-                // Finder.h: FileInfo + ExtendedFileInfo. Allow only kColor (0x000e)
-                // in the big-endian finderFlags field at bytes 8–9.
-                guard bytes.count == 32 else { throw SaveError.unsupportedMetadata(.attributes) }
-                if bytes[9] & 0x0e != 0, bytes.enumerated().allSatisfy({ index, byte in
-                    index == 9 ? byte & 0xf1 == 0 : byte == 0
-                }) {
-                    attributes.finderLabelInfo = bytes
-                } else {
-                    // Never synthesize other Finder fields. Accept an exact filesystem clone.
+            guard let key = String(bytes: name, encoding: .utf8), !key.isEmpty else { continue }
+            if isVolatileSystemOrSyncAttribute(key) { continue }
+            if key == finderTagsName, attributes.finderTags == nil {
+                attributes.finderTags = try? readOptionalAttribute(finderTagsName, from: fd, limit: 64 * 1024)
+            } else if key == finderInfoName, attributes.finderInfo == nil {
+                attributes.finderInfo = try? readOptionalAttribute(finderInfoName, from: fd, limit: 32)
+            } else if key == quarantineName, attributes.quarantine == nil {
+                attributes.quarantine = try? readOptionalAttribute(quarantineName, from: fd, limit: 4 * 1024)
+            } else if remainingBytes > 0 {
+                if let bytes = try? readOptionalAttribute(key, from: fd, limit: remainingBytes) {
                     attributes.extra[Data(name)] = bytes
+                    remainingBytes -= bytes.count
                 }
-            } else if name.elementsEqual(provenanceName.utf8), attributes.provenance == nil {
-                attributes.provenance = try readAttribute(provenanceName, from: fd, limit: 256)
-            } else if name.elementsEqual(quarantineName.utf8), attributes.quarantine == nil {
-                attributes.quarantine = try readAttribute(quarantineName, from: fd, limit: 4 * 1024)
-            } else {
-                guard let key = String(bytes: name, encoding: .utf8) else { throw SaveError.unsupportedMetadata(.attributes) }
-                let bytes = try readAttribute(key, from: fd, limit: remainingBytes)
-                attributes.extra[Data(name)] = bytes
-                remainingBytes -= bytes.count
             }
         }
         return attributes
@@ -823,6 +795,23 @@ package enum OriginalFileWriter {
         }
     }
 
+    private static func readOptionalAttribute(_ name: String, from fd: Int32, limit: Int) throws -> Data? {
+        let size = fgetxattr(fd, name, nil, 0, 0, 0)
+        if size < 0 {
+            if errno == ENOATTR || errno == ENOTSUP { return nil }
+            throw SaveError.unsupportedMetadata(.attributes)
+        }
+        guard size <= limit else { return nil }
+        var bytes = Data(count: size)
+        let read = bytes.withUnsafeMutableBytes { fgetxattr(fd, name, $0.baseAddress, $0.count, 0, 0) }
+        if read < 0 {
+            if errno == ENOATTR || errno == ERANGE || errno == ENOTSUP { return nil }
+            throw SaveError.unsupportedMetadata(.attributes)
+        }
+        guard read == size else { return nil }
+        return bytes
+    }
+
     private static func readAttribute(_ name: String, from fd: Int32, limit: Int) throws -> Data {
         let size = fgetxattr(fd, name, nil, 0, 0, 0)
         if size < 0, errno == ENOATTR { throw AttributeSnapshotChanged() }
@@ -860,20 +849,20 @@ package enum OriginalFileWriter {
         if initial.st_mode & 0o777 != original.st_mode & 0o777 {
             guard fchmod(stage, original.st_mode & 0o777) == 0 else { throw SaveError.unsupportedMetadata(.permissions) }
         }
+        let preservedFlags = original.st_flags & UInt32(UF_HIDDEN | UF_NODUMP)
+        if preservedFlags != 0, initial.st_flags & UInt32(UF_HIDDEN | UF_NODUMP) != preservedFlags {
+            _ = fchflags(stage, (initial.st_flags & ~UInt32(UF_HIDDEN | UF_NODUMP)) | preservedFlags)
+        }
     }
 
-    private static func statMismatch(_ lhs: stat, _ rhs: stat, version: SelectedTextFile.Version, old: Bool) -> VerificationIssue? {
-        if !SelectedTextFile.Version(lhs).matchesContentVersion(of: version) {
-            if lhs.st_dev != rhs.st_dev || lhs.st_ino != rhs.st_ino || lhs.st_gen != rhs.st_gen {
-                return old ? .oldIdentity : .newIdentity
-            }
-            if lhs.st_size != rhs.st_size { return old ? .oldSize : .newSize }
-            if !sameTime(lhs.st_mtimespec, rhs.st_mtimespec) { return old ? .oldMtime : .newMtime }
-            return old ? .oldBirth : .newBirth
+    private static func publishedStatMismatch(_ current: stat, _ staged: stat) -> VerificationIssue? {
+        if current.st_dev != staged.st_dev || current.st_ino != staged.st_ino || current.st_gen != staged.st_gen {
+            return .newIdentity
         }
-        guard sameTime(lhs.st_birthtimespec, rhs.st_birthtimespec) else { return old ? .oldBirth : .newBirth }
-        guard lhs.st_uid == rhs.st_uid, lhs.st_gid == rhs.st_gid, lhs.st_mode == rhs.st_mode else {
-            return old ? .oldPermissions : .newPermissions
+        if current.st_size != staged.st_size { return .newSize }
+        if current.st_uid != staged.st_uid || current.st_mode & S_IFMT != S_IFREG ||
+            current.st_mode & 0o7111 != staged.st_mode & 0o7111 {
+            return .newPermissions
         }
         return nil
     }
@@ -904,19 +893,23 @@ package enum OriginalFileWriter {
         }
         guard current.st_mode & S_IFMT == S_IFREG else { return false }
         guard current.st_flags & UInt32(SF_DATALESS) == 0 else { throw SaveError.materializationUnavailable }
-        return SelectedTextFile.Version(current) == expected
+        return SelectedTextFile.Version(current).matchesPinnedContent(of: expected)
     }
 
-    private static func verifyName(_ expected: SelectedTextFile.Version, name: String, in parent: Int32) throws {
+    private static func verifyPublishedName(_ expected: SelectedTextFile.Version, name: String, in parent: Int32) throws {
         var named = stat()
-        guard fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0, named.st_mode & S_IFMT == S_IFREG,
-              SelectedTextFile.Version(named).matchesContentVersion(of: expected) else { throw SaveError.replacementFailed }
-        guard SelectedTextFile.Version(named) == expected else { throw SelectedTextFile.ReadError.changedWhileReading }
+        guard fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0, named.st_mode & S_IFMT == S_IFREG else {
+            throw SaveError.replacementFailed
+        }
+        let current = SelectedTextFile.Version(named)
+        guard current.identifiesSameFileNode(as: expected) else { throw SaveError.replacementFailed }
+        guard current.matchesPinnedContent(of: expected) else { throw SelectedTextFile.ReadError.changedWhileReading }
     }
 
-    private static func matches(_ expected: SelectedTextFile.Version, name: String, in parent: Int32) -> Bool {
+    private static func matchesContent(_ expected: SelectedTextFile.Version, name: String, in parent: Int32) -> Bool {
         var current = stat()
         return fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) == 0
-            && current.st_mode & S_IFMT == S_IFREG && SelectedTextFile.Version(current) == expected
+            && current.st_mode & S_IFMT == S_IFREG
+            && SelectedTextFile.Version(current).matchesPinnedContent(of: expected)
     }
 }

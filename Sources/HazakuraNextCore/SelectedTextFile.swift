@@ -117,10 +117,20 @@ public struct SelectedTextFile: Sendable {
             identity == other.identity && generation == other.generation && birthTime == other.birthTime
         }
 
+        /// Same device, inode and generation, ignoring birthtime/ctime/mtime drift from cloud sync.
+        func identifiesSameFileNode(as other: Self) -> Bool {
+            identity == other.identity && generation == other.generation
+        }
+
         /// A provider may update ctime after synchronizing. Writers using this hint
         /// must still compare all bytes and pin the full version while verifying.
         func matchesContentVersion(of other: Self) -> Bool {
             identifiesSameObject(as: other) && modificationTime == other.modificationTime && size == other.size
+        }
+
+        /// Same inode/generation, modification time and size, tolerating ctime and birthtime drift.
+        func matchesPinnedContent(of other: Self) -> Bool {
+            identifiesSameFileNode(as: other) && modificationTime == other.modificationTime && size == other.size
         }
 
         /// Hint for matching already-open book chapters, never authority to read a file.
@@ -304,9 +314,11 @@ public struct SelectedTextFile: Sendable {
     static func readPinned(
         _ fd: Int32, name: String, before: stat, legacyEncoding: LegacyJapaneseEncoding? = nil,
         selectedParentVersion: Version? = nil, byteLimit: Int = SelectedTextFile.byteLimit,
+        allowMetadataTimeDrift: Bool = false,
         revalidate: (Version) throws -> Void
     ) throws -> SelectedTextFile {
-        try readPinnedSnapshot(fd, name: name, before: before, legacyEncoding: legacyEncoding, byteLimit: byteLimit) { version in
+        try readPinnedSnapshot(fd, name: name, before: before, legacyEncoding: legacyEncoding,
+                               byteLimit: byteLimit, allowMetadataTimeDrift: allowMetadataTimeDrift) { version in
             try revalidate(version)
             return selectedParentVersion
         }
@@ -314,9 +326,13 @@ public struct SelectedTextFile: Sendable {
 
     private static func readPinnedSnapshot(
         _ fd: Int32, name: String, before: stat, legacyEncoding: LegacyJapaneseEncoding?, byteLimit: Int,
+        allowMetadataTimeDrift: Bool = false,
         revalidate: (Version) throws -> Version?
     ) throws -> Self {
-        let (bytes, version) = try SelectedFileBytes.readPinned(fd, before: before, byteLimit: min(byteLimit, Self.byteLimit))
+        let (bytes, version) = try SelectedFileBytes.readPinned(
+            fd, before: before, byteLimit: min(byteLimit, Self.byteLimit),
+            allowMetadataTimeDrift: allowMetadataTimeDrift
+        )
         guard !hasPDFHeader(bytes) else { throw ReadError.unsupportedFileFormat }
         let source: String
         let encoding: Encoding
