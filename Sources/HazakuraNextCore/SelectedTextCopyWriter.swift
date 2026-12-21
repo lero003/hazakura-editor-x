@@ -43,7 +43,8 @@ public enum SelectedTextCopyWriter {
             while Darwin.fsync(fd) != 0 {
                 if errno != EINTR { throw WriteError.accessDenied }
             }
-        }, duringVerification: () throws -> Void = {}
+        }, duringVerification: () throws -> Void = {},
+        afterReadback: () throws -> Void = {}
     ) throws -> FirstSaveReceipt {
         try Task.checkCancellation()
         let destination = try Destination(url)
@@ -57,7 +58,7 @@ public enum SelectedTextCopyWriter {
                 try observation.get()
                 func verify() throws -> SelectedTextFile {
                     try verifiedFirstSave(publication, at: destination, bytes: bytes, encoding: attempt.encoding,
-                                          duringVerification: duringVerification)
+                                          duringVerification: duringVerification, afterReadback: afterReadback)
                 }
                 // Repeat a racing read up to twice. The exclusive rename and sync are already complete.
                 let saved: SelectedTextFile
@@ -67,7 +68,7 @@ public enum SelectedTextCopyWriter {
                         saved = try verify()
                         break
                     } catch SelectedTextFile.ReadError.changedWhileReading {
-                        guard attempts < 2 else { throw SelectedTextFile.ReadError.changedWhileReading }
+                        guard attempts < 3 else { throw SelectedTextFile.ReadError.changedWhileReading }
                         attempts += 1
                         try Task.checkCancellation()
                     }
@@ -104,7 +105,8 @@ public enum SelectedTextCopyWriter {
     @concurrent
     package static func writeVerifiedCopy(
         source: String, encoding: SelectedTextFile.Encoding, to url: URL,
-        afterPublication: @Sendable () throws -> Void = {}
+        afterPublication: @Sendable () throws -> Void = {},
+        duringVerification: @Sendable () throws -> Void = {}
     ) async throws -> CopyPublication {
         try Task.checkCancellation()
         let destination = try Destination(url)
@@ -116,10 +118,15 @@ public enum SelectedTextCopyWriter {
                 func verify() throws -> CopyPublication {
                     let current = try prepareReadback(publication, byteCount: bytes.count)
                     let (published, version) = try SelectedFileBytes.readPinned(
-                        publication.stage, before: current, byteLimit: bytes.count,
-                        allowMetadataTimeDrift: true
+                        publication.stage, before: current, byteLimit: bytes.count
                     )
                     guard published == bytes else { return .unverifiedAfterPublication }
+                    try validatePublishedName(publication, at: destination, version: version)
+                    try duringVerification()
+                    let finalStat = try validatePublishedStage(publication, byteCount: bytes.count)
+                    guard SelectedTextFile.Version(finalStat) == version else {
+                        throw SelectedTextFile.ReadError.changedWhileReading
+                    }
                     try validatePublishedName(publication, at: destination, version: version)
                     return .verified(bytes: bytes.count)
                 }
@@ -128,7 +135,7 @@ public enum SelectedTextCopyWriter {
                     do {
                         return try verify()
                     } catch SelectedTextFile.ReadError.changedWhileReading {
-                        guard attempts < 2 else { return .unverifiedAfterPublication }
+                        guard attempts < 3 else { return .unverifiedAfterPublication }
                         attempts += 1
                         try Task.checkCancellation()
                     }
@@ -259,15 +266,22 @@ public enum SelectedTextCopyWriter {
 
     private static func prepareReadback(_ publication: Publication, byteCount: Int) throws -> stat {
         try Task.checkCancellation()
+        let current = try validatePublishedStage(publication, byteCount: byteCount)
+        let stage = publication.stage
+        guard lseek(stage, 0, SEEK_SET) == 0 else { throw WriteError.accessDenied }
+        return current
+    }
+
+    private static func validatePublishedStage(_ publication: Publication, byteCount: Int) throws -> stat {
         let stage = publication.stage
         let staged = publication.stagedInfo
         var current = stat()
-        // Once published a sync service can add a hard link, normalize permissions,
-        // or adjust timestamps. Verify identity, size, owner and non-executable mode,
-        // then read back all bytes from the pinned descriptor.
+        // Once published a sync service can add a hard link or normalize permissions
+        // to 0o644. It must remain non-executable, non-group/world-writable and ACL-free.
         guard fstat(stage, &current) == 0, isPublishedFile(current), current.st_size == byteCount,
-              current.st_dev == staged.st_dev, current.st_ino == staged.st_ino, current.st_gen == staged.st_gen,
-              lseek(stage, 0, SEEK_SET) == 0 else { throw WriteError.accessDenied }
+              current.st_dev == staged.st_dev, current.st_ino == staged.st_ino, current.st_gen == staged.st_gen else {
+            throw WriteError.accessDenied
+        }
         try requireNoACL(stage)
         return current
     }
@@ -287,14 +301,14 @@ public enum SelectedTextCopyWriter {
         guard observed.identifiesSameFileNode(as: version) else {
             throw WriteError.invalidLocation
         }
-        guard observed.matchesPinnedContent(of: version) else {
+        guard observed == version else {
             throw SelectedTextFile.ReadError.changedWhileReading
         }
     }
 
     private static func verifiedFirstSave(
         _ publication: Publication, at destination: Destination, bytes: Data, encoding: SelectedTextFile.Encoding,
-        duringVerification: () throws -> Void
+        duringVerification: () throws -> Void, afterReadback: () throws -> Void
     ) throws -> SelectedTextFile {
         let current = try prepareReadback(publication, byteCount: bytes.count)
         try duringVerification()
@@ -303,11 +317,16 @@ public enum SelectedTextCopyWriter {
         if case let .legacyJapanese(codec) = encoding { legacy = codec } else { legacy = nil }
         let selectedParentVersion = SelectedTextFile.Version(publication.parentInfo)
         let saved = try SelectedTextFile.readPinned(publication.stage, name: destination.leaf, before: current, legacyEncoding: legacy,
-                                                   selectedParentVersion: selectedParentVersion,
-                                                   allowMetadataTimeDrift: true) { version in
+                                                   selectedParentVersion: selectedParentVersion) { version in
             try validatePublishedName(publication, at: destination, version: version)
         }
         guard saved.originalBytes == bytes, saved.format.encoding == encoding else { throw WriteError.accessDenied }
+        try afterReadback()
+        let finalStat = try validatePublishedStage(publication, byteCount: bytes.count)
+        guard SelectedTextFile.Version(finalStat) == saved.version else {
+            throw SelectedTextFile.ReadError.changedWhileReading
+        }
+        try validatePublishedName(publication, at: destination, version: saved.version)
         return saved
     }
 
@@ -521,7 +540,7 @@ public enum SelectedTextCopyWriter {
 
     private static func isPublishedFile(_ info: stat) -> Bool {
         info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid()
-            && info.st_mode & 0o7111 == 0 && info.st_nlink > 0
+            && info.st_mode & 0o7111 == 0 && info.st_mode & 0o022 == 0 && info.st_nlink > 0
     }
 
     private static func requireNoACL(_ stage: Int32) throws {

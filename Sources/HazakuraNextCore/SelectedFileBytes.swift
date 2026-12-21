@@ -163,10 +163,11 @@ package enum SelectedFileBytes {
 
     /// The caller owns the file descriptor and revalidates the selection before delivery.
     static func readPinned(
-        _ fd: Int32, before: stat, byteLimit: Int, allowMetadataTimeDrift: Bool = false
+        _ fd: Int32, before: stat, byteLimit: Int,
+        afterChunkRead: (() throws -> Void)? = nil
     ) throws -> (Data, SelectedTextFile.Version) {
         let (bytes, _, version) = try consumePinned(
-            fd, before: before, byteLimit: byteLimit, allowMetadataTimeDrift: allowMetadataTimeDrift, initial: {
+            fd, before: before, byteLimit: byteLimit, afterChunkRead: afterChunkRead, initial: {
             var bytes = Data()
             bytes.reserveCapacity(Int(before.st_size))
             return bytes
@@ -178,7 +179,7 @@ package enum SelectedFileBytes {
 
     /// Reuses one buffer. A chunk is valid only for the duration of its callback.
     private static func consumePinned<Output>(
-        _ fd: Int32, before: stat, byteLimit: Int, allowMetadataTimeDrift: Bool = false, initial: () -> Output,
+        _ fd: Int32, before: stat, byteLimit: Int, afterChunkRead: (() throws -> Void)? = nil, initial: () -> Output,
         consume: (inout Output, UnsafeRawBufferPointer) throws -> Void
     ) throws -> (Output, Int, Version) {
         try Task.checkCancellation()
@@ -188,6 +189,7 @@ package enum SelectedFileBytes {
 
         var output = initial()
         var byteCount = 0
+        var calledAfterChunkRead = false
         var buffer = [UInt8](repeating: 0, count: 32 * 1024)
         while true {
             try Task.checkCancellation()
@@ -202,20 +204,20 @@ package enum SelectedFileBytes {
             guard count <= remaining else { throw ReadError.tooLarge }
             try buffer.withUnsafeBytes { try consume(&output, UnsafeRawBufferPointer(rebasing: $0.prefix(count))) }
             byteCount += count
+            if !calledAfterChunkRead, let afterChunkRead {
+                calledAfterChunkRead = true
+                try afterChunkRead()
+            }
         }
 
         try Task.checkCancellation()
         var after = stat()
         guard fstat(fd, &after) == 0 else { throw ReadError.accessDenied }
         let version = Version(before)
-        let afterVersion = Version(after)
-        let versionMatches = allowMetadataTimeDrift
-            ? afterVersion.matchesPinnedContent(of: version)
-            : afterVersion == version
         guard after.st_mode & S_IFMT == S_IFREG, byteCount == after.st_size,
-              versionMatches else { throw ReadError.changedWhileReading }
+              Version(after) == version else { throw ReadError.changedWhileReading }
         try Task.checkCancellation()
-        return (output, byteCount, allowMetadataTimeDrift ? afterVersion : version)
+        return (output, byteCount, version)
     }
 
     private static func requireDownloaded(_ info: stat) throws {

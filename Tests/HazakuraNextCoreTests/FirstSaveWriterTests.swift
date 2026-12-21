@@ -62,7 +62,7 @@ struct FirstSaveWriterTests {
                 if duringRead && reads == 1 { try FileManager.default.linkItem(at: destination, to: mirror) }
             })
             #expect(publications == 1)
-            #expect(reads == 1)
+            #expect(reads == (duringRead ? 2 : 1))
             let bound = tabs.recordFirstSave(attempt, receipt: receipt)
             try #require(bound)
             let first = try await SelectedTextFile.read(from: mirror)

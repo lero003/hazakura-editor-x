@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import HazakuraNextCore
+import Synchronization
 import Testing
 
 struct SelectedTextCopyWriterTests {
@@ -648,6 +649,236 @@ extension SelectedTextCopyWriterTests {
             let body = try #require(source.data(using: .utf16LittleEndian))
             let matches = actual == Data([0xFF, 0xFE]) + body
             #expect(matches)
+        }
+    }
+
+    enum VerificationChange: CaseIterable {
+        case executable, writable, normalized, acl
+    }
+
+    private static func apply(
+        _ change: VerificationChange, to url: URL
+    ) throws {
+        switch change {
+        case .executable:
+            try #require(chmod(url.path, 0o700) == 0)
+        case .writable:
+            try #require(chmod(url.path, 0o666) == 0)
+        case .normalized:
+            try #require(chmod(url.path, 0o644) == 0)
+        case .acl:
+            let rules = "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:::allow:readattr\n"
+            let acl = try #require(acl_from_text("!#acl 1\n" + rules))
+            defer { _ = acl_free(UnsafeMutableRawPointer(acl)) }
+            try #require(acl_set_file(url.path, ACL_TYPE_EXTENDED, acl) == 0)
+        }
+    }
+
+    @Test(arguments: VerificationChange.allCases)
+    func firstSaveRechecksPermissionsAndACLAfterVerification(change: VerificationChange) async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "first.md")
+            let source = "初回保存の本文\n"
+            let attempt = try firstSaveAttempt(source: source)
+            let changed = Mutex(false)
+            let receipt = try SelectedTextCopyWriter.writeFirstSave(
+                attempt, to: destination,
+                afterPublication: {},
+                duringVerification: {
+                    let shouldChange = changed.withLock { changed in
+                        guard !changed else { return false }
+                        changed = true
+                        return true
+                    }
+                    guard shouldChange else { return }
+                    try Self.apply(change, to: destination)
+                }
+            )
+            if change == .normalized {
+                guard case let .saved(saved) = receipt.outcome else {
+                    Issue.record("0o644 normalization must remain accepted"); return
+                }
+                #expect(saved.originalBytes == Data(source.utf8))
+                var final = stat()
+                try #require(lstat(destination.path, &final) == 0)
+                #expect(final.st_mode & 0o777 == 0o644)
+            } else {
+                guard case .unverifiedAfterPublication = receipt.outcome else {
+                    Issue.record("A permission or ACL change during verification must not be confirmed"); return
+                }
+                #expect(try Data(contentsOf: destination) == Data(source.utf8))
+            }
+        }
+    }
+
+    @Test(arguments: VerificationChange.allCases)
+    func copyRechecksPermissionsAndACLAfterVerification(change: VerificationChange) async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "copy.md")
+            let source = "コピー本文\n"
+            let changed = Mutex(false)
+            let receipt = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                source: source, encoding: .utf8, to: destination,
+                duringVerification: {
+                    let shouldChange = changed.withLock { changed in
+                        guard !changed else { return false }
+                        changed = true
+                        return true
+                    }
+                    guard shouldChange else { return }
+                    try Self.apply(change, to: destination)
+                }
+            )
+            if change == .normalized {
+                #expect(receipt == .verified(bytes: Data(source.utf8).count))
+                var final = stat()
+                try #require(lstat(destination.path, &final) == 0)
+                #expect(final.st_mode & 0o777 == 0o644)
+            } else {
+                #expect(receipt == .unverifiedAfterPublication)
+                #expect(try Data(contentsOf: destination) == Data(source.utf8))
+            }
+        }
+    }
+
+    enum PostReadbackChange: CaseIterable {
+        case hardLink, normalized
+    }
+
+    @Test func firstSaveRejectsPublishedBytesChangedAfterReadback() async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "first.md")
+            let source = "ZZ\n"
+            let attempt = try firstSaveAttempt(source: source)
+            var changed = false
+            let receipt = try SelectedTextCopyWriter.writeFirstSave(
+                attempt, to: destination, afterPublication: {},
+                afterReadback: {
+                    guard !changed else { return }
+                    changed = true
+                    try Self.overwriteByte(
+                        at: destination, offset: 0, with: 0x59, restoreModificationTime: true
+                    )
+                }
+            )
+            guard case .unverifiedAfterPublication = receipt.outcome else {
+                Issue.record("A changed published byte after readback must not be confirmed"); return
+            }
+            #expect(changed)
+            #expect(try Data(contentsOf: destination) == Data("YZ\n".utf8))
+        }
+    }
+
+    @Test(arguments: PostReadbackChange.allCases)
+    func firstSaveHandlesMetadataChangeAfterReadback(change: PostReadbackChange) async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "first.md")
+            let mirror = folder.appending(path: "first-mirror.md")
+            let source = "ZZ\n"
+            let attempt = try firstSaveAttempt(source: source)
+            var changed = false
+            let receipt = try SelectedTextCopyWriter.writeFirstSave(
+                attempt, to: destination, afterPublication: {},
+                afterReadback: {
+                    guard !changed else { return }
+                    changed = true
+                    switch change {
+                    case .hardLink:
+                        try FileManager.default.linkItem(at: destination, to: mirror)
+                    case .normalized:
+                        try #require(chmod(destination.path, 0o644) == 0)
+                    }
+                }
+            )
+            guard case let .saved(saved) = receipt.outcome else {
+                Issue.record("Metadata-only changes after readback must retry and save"); return
+            }
+            #expect(changed)
+            #expect(saved.originalBytes == Data(source.utf8))
+            if change == .hardLink {
+                #expect(try Data(contentsOf: mirror) == Data(source.utf8))
+            } else {
+                var final = stat()
+                try #require(lstat(destination.path, &final) == 0)
+                #expect(final.st_mode & 0o777 == 0o644)
+            }
+        }
+    }
+
+    @Test func copyRejectsPublishedBytesChangedAfterReadback() async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "copy.md")
+            let source = "ZZ\n"
+            let changed = Mutex(false)
+            let receipt = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                source: source, encoding: .utf8, to: destination,
+                duringVerification: {
+                    let shouldChange = changed.withLock { changed in
+                        guard !changed else { return false }
+                        changed = true
+                        return true
+                    }
+                    guard shouldChange else { return }
+                    try Self.overwriteByte(
+                        at: destination, offset: 0, with: 0x59, restoreModificationTime: true
+                    )
+                }
+            )
+            #expect(changed.withLock { $0 })
+            #expect(receipt == .unverifiedAfterPublication)
+            #expect(try Data(contentsOf: destination) == Data("YZ\n".utf8))
+        }
+    }
+
+    @Test(arguments: PostReadbackChange.allCases)
+    func copyHandlesMetadataChangeAfterReadback(change: PostReadbackChange) async throws {
+        try await withFixture { folder in
+            let destination = folder.appending(path: "copy.md")
+            let mirror = folder.appending(path: "copy-mirror.md")
+            let source = "ZZ\n"
+            let changed = Mutex(false)
+            let receipt = try await SelectedTextCopyWriter.writeVerifiedCopy(
+                source: source, encoding: .utf8, to: destination,
+                duringVerification: {
+                    let shouldChange = changed.withLock { changed in
+                        guard !changed else { return false }
+                        changed = true
+                        return true
+                    }
+                    guard shouldChange else { return }
+                    switch change {
+                    case .hardLink:
+                        try FileManager.default.linkItem(at: destination, to: mirror)
+                    case .normalized:
+                        try #require(chmod(destination.path, 0o644) == 0)
+                    }
+                }
+            )
+            #expect(changed.withLock { $0 })
+            #expect(receipt == .verified(bytes: Data(source.utf8).count))
+            if change == .hardLink {
+                #expect(try Data(contentsOf: mirror) == Data(source.utf8))
+            } else {
+                var final = stat()
+                try #require(lstat(destination.path, &final) == 0)
+                #expect(final.st_mode & 0o777 == 0o644)
+            }
+        }
+    }
+
+    private static func overwriteByte(
+        at url: URL, offset: off_t, with value: UInt8, restoreModificationTime: Bool
+    ) throws {
+        let fd = open(url.path, O_WRONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { _ = close(fd) }
+        var before = stat()
+        try #require(fstat(fd, &before) == 0)
+        let written = Swift.withUnsafeBytes(of: value) { pwrite(fd, $0.baseAddress, 1, offset) }
+        try #require(written == 1)
+        if restoreModificationTime {
+            let times = [before.st_atimespec, before.st_mtimespec]
+            try #require(times.withUnsafeBufferPointer { futimens(fd, $0.baseAddress) } == 0)
         }
     }
 }

@@ -137,7 +137,9 @@ package enum OriginalFileWriter {
         source: String, baseline: SelectedTextFile, at url: URL, stagingRoot: URL? = nil,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
         syncAfterReplacement: (Int32) throws -> Void = syncReplacementDirectory,
-        duringVerification: () throws -> Void = {}
+        duringVerification: () throws -> Void = {},
+        afterFinalOriginalChunkRead: (() throws -> Void)? = nil,
+        afterPublishedRead: (() throws -> Void)? = nil
     ) throws -> Outcome {
         var activeStagingRoot = stagingRoot
         var retriedWithSibling = false
@@ -148,7 +150,9 @@ package enum OriginalFileWriter {
                     source: source, baseline: baseline, at: url, stagingRoot: activeStagingRoot,
                     allowUserAttributeRetry: metadataRetries == 0,
                     beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
-                    syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification
+                    syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification,
+                    afterFinalOriginalChunkRead: afterFinalOriginalChunkRead,
+                    afterPublishedRead: afterPublishedRead
                 )
             } catch is RetryWithSiblingStage {
                 // Only a pre-exchange fallback escapes publish. Reopen and reverify
@@ -174,7 +178,9 @@ package enum OriginalFileWriter {
         source: String, baseline: SelectedTextFile, at url: URL, stagingRoot: URL?,
         allowUserAttributeRetry: Bool,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
-        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
+        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void,
+        afterFinalOriginalChunkRead: (() throws -> Void)?,
+        afterPublishedRead: (() throws -> Void)?
     ) throws -> Outcome {
         try Task.checkCancellation()
         let destination = try validatedDestination(url)
@@ -191,9 +197,9 @@ package enum OriginalFileWriter {
         let observed: (parent: stat, original: SelectedTextFile.Version)? = try withNonMaterializingPreflight {
             parent = try Copy.openParent(destination.parentPath, classifyOpenFailure: initialParentAccessError)
             let parentInfo = try Copy.trustedParentInfo(parent, createsPrivateDirectory: true)
+            guard destination.leaf.utf8.elementsEqual(baseline.name.utf8) else { return nil }
             if let selectedParent = baseline.selectedParentVersion {
-                guard selectedParent.identifiesSameObject(as: .init(parentInfo)),
-                      destination.leaf.utf8.elementsEqual(baseline.name.utf8) else { return nil }
+                guard selectedParent.identifiesSameObject(as: .init(parentInfo)) else { return nil }
             }
             guard parentInfo.st_flags & UInt32(SF_DATALESS) == 0 else { throw SaveError.materializationUnavailable }
             original = try openInitialOriginal(destination.leaf, in: parent)
@@ -207,10 +213,10 @@ package enum OriginalFileWriter {
             let version = SelectedTextFile.Version(opened)
             // Cloud sync may update timestamps, birthtime, or recreate the file with a
             // new inode while keeping the exact same bytes at the same folder and name.
-            // Still require the same name whenever the file identity changed, and
-            // require the full baseline bytes before staging.
+            // A recreated inode is trusted only when the observed parent still matches.
+            // The full baseline bytes are checked again before staging.
             let sameObject = version.identifiesSameObject(as: baseline.version)
-            guard (sameObject || destination.leaf.utf8.elementsEqual(baseline.name.utf8)),
+            guard (sameObject || baseline.selectedParentVersion != nil),
                   version.byteCount == baseline.originalBytes.count,
                   try matchesInitialOriginal(version, name: destination.leaf, in: parent) else { return nil }
             return (parentInfo, version)
@@ -232,7 +238,9 @@ package enum OriginalFileWriter {
                                    allowUserAttributeRetry: allowUserAttributeRetry,
                                    parent: parent, parentInfo: parentInfo, original: original,
                                    beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
-                                   syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification)
+                                   syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification,
+                                   afterFinalOriginalChunkRead: afterFinalOriginalChunkRead,
+                                   afterPublishedRead: afterPublishedRead)
             }
         }
         guard let result else { throw SaveError.coordinationFailed }
@@ -265,16 +273,21 @@ package enum OriginalFileWriter {
         allowUserAttributeRetry: Bool,
         parent: Int32, parentInfo: stat, original: Int32,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
-        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
+        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void,
+        afterFinalOriginalChunkRead: (() throws -> Void)?,
+        afterPublishedRead: (() throws -> Void)?
     ) throws -> Outcome {
         do {
-            let before = try info(original)
+            var before = try info(original)
             let versionBeforeRead = SelectedTextFile.Version(before)
             guard matchesContent(versionBeforeRead, name: destination.leaf, in: parent),
                   versionBeforeRead.matchesPinnedContent(of: observedVersion) else { return .conflict }
             let (bytes, version) = try read(original, before: before)
             guard version.matchesPinnedContent(of: observedVersion), bytes == baseline.originalBytes,
                   matchesContent(version, name: destination.leaf, in: parent) else { return .conflict }
+            let afterRead = try info(original)
+            guard SelectedTextFile.Version(afterRead).matchesPinnedContent(of: version) else { return .conflict }
+            before = afterRead
             if proposed == bytes {
                 // Sync may have updated timestamps or recreated the inode with identical bytes.
                 // Keep the version we actually verified for future saves and workspace restoration.
@@ -283,13 +296,17 @@ package enum OriginalFileWriter {
                                                    selectedParentVersion: .init(parentInfo)))
             }
             try requireWritable(destination.leaf, in: parent)
-            let metadata = try supportedAttributes(original, before)
+            let metadata = try supportedAttributes(
+                original, before, strictQuarantine: before.st_mode & 0o111 != 0
+            )
             guard before.st_dev == parentInfo.st_dev else { throw SaveError.accessDenied }
             return try publish(proposed, baseline: baseline, original: original, before: before, at: url,
                                destination: destination, parent: parent, parentInfo: parentInfo, attributes: metadata, stagingRoot: stagingRoot,
                                allowUserAttributeRetry: allowUserAttributeRetry,
                                beforeFinalCheck: beforeFinalCheck, afterReplacement: afterReplacement,
-                               syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification)
+                               syncAfterReplacement: syncAfterReplacement, duringVerification: duringVerification,
+                               afterFinalOriginalChunkRead: afterFinalOriginalChunkRead,
+                               afterPublishedRead: afterPublishedRead)
         } catch SelectedTextFile.ReadError.changedWhileReading {
             return .conflict
         }
@@ -300,7 +317,9 @@ package enum OriginalFileWriter {
         at url: URL, destination: Copy.Destination, parent: Int32, parentInfo: stat, attributes: SupportedAttributes, stagingRoot: URL?,
         allowUserAttributeRetry: Bool,
         beforeFinalCheck: () throws -> Void, afterReplacement: () throws -> Void,
-        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void
+        syncAfterReplacement: (Int32) throws -> Void, duringVerification: () throws -> Void,
+        afterFinalOriginalChunkRead: (() throws -> Void)?,
+        afterPublishedRead: (() throws -> Void)?
     ) throws -> Outcome {
         let isExecutable = before.st_mode & 0o111 != 0
         // Prefer a private recovery stage. Across the sandbox boundary macOS
@@ -360,17 +379,18 @@ package enum OriginalFileWriter {
         guard stage >= 0 else { throw SaveError.accessDenied }
         defer { _ = close(stage) }
         let created = try info(stage)
-        var removableDisplaced: stat?
+        var removableDisplacedVersion: SelectedTextFile.Version?
         var exchanged = false
         defer {
             if !exchanged, identifies(created, name: stageLeaf, in: directory) {
                 _ = unlinkat(directory, stageLeaf, 0)
-            } else if let removableDisplaced, identifies(removableDisplaced, name: stageLeaf, in: directory) {
+            } else if let removableDisplacedVersion,
+                      matchesContent(removableDisplacedVersion, name: stageLeaf, in: directory) {
                 _ = unlinkat(directory, stageLeaf, 0)
                 mayRemoveDirectory = true // rmdir only succeeds if still empty.
             }
         }
-        let initialAttributes = try supportedAttributes(stage, created)
+        let initialAttributes = try supportedAttributes(stage, created, strictQuarantine: isExecutable)
         guard initialAttributes.acl == nil || (cloned && initialAttributes.acl == attributes.acl) else {
             throw SaveError.unsupportedMetadata(.acl)
         }
@@ -403,6 +423,11 @@ package enum OriginalFileWriter {
                 try? writeAttribute(value, named: key, to: stage)
             }
         }
+        if attributes.hasResourceFork {
+            guard try attributeExists(resourceForkName, on: stage) else {
+                throw SaveError.unsupportedMetadata(.attributes)
+            }
+        }
         try preservePlainMetadata(before, on: stage)
         if initialAttributes.acl == nil {
             try preserveACL(attributes.acl, from: original, on: stage)
@@ -428,21 +453,27 @@ package enum OriginalFileWriter {
               stageLatest.st_uid == before.st_uid, stageLatest.st_gid == before.st_gid,
               stageLatest.st_mode == before.st_mode,
               try aclSnapshot(stage) == attributes.acl else { return .conflict }
+        if attributes.hasResourceFork {
+            guard try attributeExists(resourceForkName, on: stage) else { return .conflict }
+        }
         if isExecutable {
-            let stageQuarantine = try? readOptionalAttribute(quarantineName, from: stage, limit: 4 * 1024)
+            let stageQuarantine = try readStrictQuarantine(from: stage)
             guard canInheritQuarantine(from: attributes.quarantine, onNewFile: stageQuarantine) else { return .conflict }
         }
-        let latest = try info(original)
-        let (latestBytes, latestVersion) = try read(original, before: latest)
+        let latestBeforeRead = try info(original)
+        let (latestBytes, latestVersion) = try read(original, before: latestBeforeRead,
+                                                    afterChunkRead: afterFinalOriginalChunkRead)
         let versionBeforeStaging = SelectedTextFile.Version(before)
         guard latestVersion.matchesPinnedContent(of: versionBeforeStaging), latestBytes == baseline.originalBytes,
               matchesContent(latestVersion, name: destination.leaf, in: parent) else { return .conflict }
+        let latest = try info(original)
+        guard SelectedTextFile.Version(latest).matchesPinnedContent(of: latestVersion) else { return .conflict }
         if root != parent, latest.st_nlink > 1 {
             // Sync added a hard link while staging in the private recovery area.
             // Switch to a sibling stage before exchanging so macOS allows RENAME_SWAP.
             throw RetryWithSiblingStage()
         }
-        let latestAttributes = try supportedAttributes(original, latest)
+        let latestAttributes = try supportedAttributes(original, latest, strictQuarantine: isExecutable)
         guard latest.st_uid == before.st_uid, latest.st_gid == before.st_gid,
               latest.st_mode == before.st_mode, latestAttributes.acl == attributes.acl else {
             throw AttributeSnapshotChanged()
@@ -475,6 +506,29 @@ package enum OriginalFileWriter {
         let directorySync = Result { try syncAfterReplacement(directory) }
         let parentSync = Result { try syncAfterReplacement(parent) }
         var issue = VerificationIssue.observation
+        func revalidatePublishedState(expectedVersion: SelectedTextFile.Version? = nil) throws {
+            issue = .newStat
+            let current = try info(stage)
+            if let mismatch = publishedStatMismatch(current, staged) {
+                issue = mismatch
+                throw SaveError.replacementFailed
+            }
+            issue = .newACL
+            guard try aclSnapshot(stage) == attributes.acl else {
+                throw SaveError.unsupportedMetadata(.acl)
+            }
+            if isExecutable {
+                issue = .newQuarantine
+                let publishedQuarantine = try readStrictQuarantine(from: stage)
+                guard canInheritQuarantine(from: attributes.quarantine, onNewFile: publishedQuarantine) else {
+                    throw SaveError.unsupportedMetadata(.quarantine)
+                }
+            }
+            if let expectedVersion, SelectedTextFile.Version(current) != expectedVersion {
+                issue = .newRead
+                throw SelectedTextFile.ReadError.changedWhileReading
+            }
+        }
         func verify() throws -> Outcome {
             try Task.checkCancellation()
             issue = .newStat
@@ -490,31 +544,7 @@ package enum OriginalFileWriter {
                 issue = .oldIdentity
                 throw SaveError.replacementFailed
             }
-            issue = .observation
-            try duringVerification()
-            issue = .oldName
-            guard identifies(displaced, name: stageLeaf, in: directory) else {
-                throw SaveError.replacementFailed
-            }
-            issue = .newACL
-            guard try aclSnapshot(stage) == attributes.acl else {
-                throw SaveError.unsupportedMetadata(.acl)
-            }
-            if isExecutable {
-                issue = .newQuarantine
-                let publishedQuarantine = try? readOptionalAttribute(quarantineName, from: stage, limit: 4 * 1024)
-                guard canInheritQuarantine(from: attributes.quarantine, onNewFile: publishedQuarantine) else {
-                    throw SaveError.unsupportedMetadata(.attributes)
-                }
-            }
-            issue = .newRead
-            guard lseek(stage, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
-            let legacy: SelectedTextFile.LegacyJapaneseEncoding?
-            if case let .legacyJapanese(encoding) = baseline.format.encoding { legacy = encoding } else { legacy = nil }
-            let saved = try SelectedTextFile.readPinned(stage, name: destination.leaf, before: current,
-                                                        legacyEncoding: legacy,
-                                                        selectedParentVersion: .init(parentInfo),
-                                                        allowMetadataTimeDrift: true) { version in
+            func verifyPublishedLocations(version: SelectedTextFile.Version) throws {
                 issue = .parent
                 guard try matchesParent(parentInfo, at: destination.parentPath) else { throw SaveError.replacementFailed }
                 issue = .stageDirectory
@@ -525,11 +555,54 @@ package enum OriginalFileWriter {
                 issue = .newName
                 try verifyPublishedName(version, name: destination.leaf, in: parent)
             }
+            issue = .observation
+            try duringVerification()
+            issue = .oldRead
+            let (displacedBytes, displacedVersion) = try read(original, before: displaced)
+            issue = .oldBytes
+            guard displacedBytes == baseline.originalBytes, displacedBytes == latestBytes else {
+                throw SaveError.replacementFailed
+            }
+            issue = .oldName
+            guard identifies(displaced, name: stageLeaf, in: directory) else {
+                throw SaveError.replacementFailed
+            }
+            try revalidatePublishedState()
+            issue = .newRead
+            guard lseek(stage, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
+            let legacy: SelectedTextFile.LegacyJapaneseEncoding?
+            if case let .legacyJapanese(encoding) = baseline.format.encoding { legacy = encoding } else { legacy = nil }
+            let saved = try SelectedTextFile.readPinned(stage, name: destination.leaf, before: current,
+                                                        legacyEncoding: legacy,
+                                                        selectedParentVersion: .init(parentInfo)) { version in
+                try verifyPublishedLocations(version: version)
+                try revalidatePublishedState(expectedVersion: version)
+            }
             issue = .newBytes
             guard saved.originalBytes == proposed else { throw SaveError.replacementFailed }
             issue = .encoding
             guard saved.format.encoding == baseline.format.encoding else { throw SaveError.replacementFailed }
-            removableDisplaced = displaced
+            try afterPublishedRead?()
+            try revalidatePublishedState(expectedVersion: saved.version)
+            try verifyPublishedLocations(version: saved.version)
+            issue = .oldName
+            let displacedAfter = try info(original)
+            var namedDisplaced = stat()
+            guard displacedAfter.st_dev == displaced.st_dev, displacedAfter.st_ino == displaced.st_ino,
+                  displacedAfter.st_gen == displaced.st_gen,
+                  fstatat(directory, stageLeaf, &namedDisplaced, AT_SYMLINK_NOFOLLOW) == 0,
+                  namedDisplaced.st_mode & S_IFMT == S_IFREG,
+                  namedDisplaced.st_dev == displaced.st_dev, namedDisplaced.st_ino == displaced.st_ino,
+                  namedDisplaced.st_gen == displaced.st_gen else {
+                throw SaveError.replacementFailed
+            }
+            let displacedAfterVersion = SelectedTextFile.Version(displacedAfter)
+            let namedDisplacedVersion = SelectedTextFile.Version(namedDisplaced)
+            issue = .oldRead
+            guard displacedAfterVersion == displacedVersion, namedDisplacedVersion == displacedVersion else {
+                throw SelectedTextFile.ReadError.changedWhileReading
+            }
+            removableDisplacedVersion = displacedVersion
             return .saved(saved)
         }
         do {
@@ -538,14 +611,14 @@ package enum OriginalFileWriter {
             try directorySync.get()
             issue = .parentSync
             try parentSync.get()
-            // A sync client can briefly adjust mtime while reading back. Repeat only
-            // verification on the pinned descriptors up to two times without rewriting.
+            // A sync client can briefly adjust metadata while reading back. Repeat only
+            // verification on the pinned descriptors without rewriting.
             var attempts = 0
             while true {
                 do {
                     return try verify()
                 } catch SelectedTextFile.ReadError.changedWhileReading, is AttributeSnapshotChanged {
-                    guard attempts < 2 else { throw SelectedTextFile.ReadError.changedWhileReading }
+                    guard attempts < 3 else { throw SelectedTextFile.ReadError.changedWhileReading }
                     attempts += 1
                     try Task.checkCancellation()
                 }
@@ -605,10 +678,30 @@ package enum OriginalFileWriter {
         return value
     }
 
-    private static func read(_ fd: Int32, before: stat) throws -> (Data, SelectedTextFile.Version) {
-        guard lseek(fd, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
-        return try SelectedFileBytes.readPinned(fd, before: before, byteLimit: SelectedTextFile.byteLimit,
-                                                allowMetadataTimeDrift: true)
+    private static func read(
+        _ fd: Int32, before: stat, afterChunkRead: (() throws -> Void)? = nil
+    ) throws -> (Data, SelectedTextFile.Version) {
+        var candidate = before
+        var attempts = 0
+        while true {
+            guard lseek(fd, 0, SEEK_SET) == 0 else { throw SaveError.accessDenied }
+            do {
+                return try SelectedFileBytes.readPinned(
+                    fd, before: candidate, byteLimit: SelectedTextFile.byteLimit,
+                    afterChunkRead: afterChunkRead
+                )
+            } catch SelectedTextFile.ReadError.changedWhileReading {
+                guard attempts < 3 else { throw SelectedTextFile.ReadError.changedWhileReading }
+                attempts += 1
+                try Task.checkCancellation()
+                var current = stat()
+                guard fstat(fd, &current) == 0 else { throw SelectedTextFile.ReadError.accessDenied }
+                guard SelectedTextFile.Version(current).matchesPinnedContent(of: .init(candidate)) else {
+                    throw SelectedTextFile.ReadError.changedWhileReading
+                }
+                candidate = current
+            }
+        }
     }
 
     private static func requirePrivateDirectory(_ fd: Int32, _ info: stat, on device: dev_t) throws {
@@ -624,6 +717,7 @@ package enum OriginalFileWriter {
     private static let finderInfoName = "com.apple.FinderInfo"
     private static let provenanceName = "com.apple.provenance"
     private static let quarantineName = "com.apple.quarantine"
+    private static let resourceForkName = "com.apple.ResourceFork"
     private static let maclName = "com.apple.macl"
     private static let lastUsedDateName = "com.apple.lastuseddate#PS"
     private static let decmpfsName = "com.apple.decmpfs"
@@ -655,13 +749,17 @@ package enum OriginalFileWriter {
         var finderTags: Data?
         var finderInfo: Data?
         var quarantine: Data?
+        var hasResourceFork = false
+        var hasAdditionalMetadata = false
 
         var hasCloneableMetadata: Bool {
             quarantine != nil || finderTags != nil || finderInfo != nil || !extra.isEmpty
+                || hasAdditionalMetadata || hasResourceFork
         }
 
         func hasSameUserAttributes(as other: Self) -> Bool {
             finderTags == other.finderTags && finderInfo == other.finderInfo && extra == other.extra
+                && hasResourceFork == other.hasResourceFork
         }
     }
 
@@ -693,7 +791,36 @@ package enum OriginalFileWriter {
         return fields
     }
 
-    private static func supportedAttributes(_ fd: Int32, _ info: stat) throws -> SupportedAttributes {
+    /// Reads one nonvolatile attribute without confusing "missing" with "too large or unreadable".
+    private enum OptionalAttributeRead {
+        case missing
+        case value(Data)
+        case unavailable
+    }
+
+    /// Executable documents must fail closed when quarantine cannot be read.
+    private static func readStrictQuarantine(from fd: Int32) throws -> Data? {
+        var bytes = [UInt8](repeating: 0, count: 4 * 1024)
+        let count = bytes.withUnsafeMutableBytes {
+            fgetxattr(fd, quarantineName, $0.baseAddress, $0.count, 0, 0)
+        }
+        if count < 0 {
+            if errno == ENOATTR || errno == ENOTSUP { return nil }
+            throw SaveError.unsupportedMetadata(.quarantine)
+        }
+        return Data(bytes.prefix(count))
+    }
+
+    private static func attributeExists(_ name: String, on fd: Int32) throws -> Bool {
+        let size = fgetxattr(fd, name, nil, 0, 0, 0)
+        if size >= 0 { return true }
+        if errno == ENOATTR || errno == ENOTSUP { return false }
+        throw SaveError.unsupportedMetadata(.attributes)
+    }
+
+    private static func supportedAttributes(
+        _ fd: Int32, _ info: stat, strictQuarantine: Bool = false
+    ) throws -> SupportedAttributes {
         guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else { throw SaveError.unsupportedMetadata(.ownership) }
         guard info.st_nlink > 0 else { throw SaveError.unsupportedMetadata(.links) }
         let allowedFlags = UInt32(UF_COMPRESSED | UF_TRACKED | UF_HIDDEN | UF_NODUMP)
@@ -701,6 +828,31 @@ package enum OriginalFileWriter {
             throw SaveError.unsupportedMetadata(.flags)
         }
         var attributes = SupportedAttributes(acl: try aclSnapshot(fd))
+        if strictQuarantine {
+            attributes.quarantine = try readStrictQuarantine(from: fd)
+        }
+        let resourceForkSize = fgetxattr(fd, resourceForkName, nil, 0, 0, 0)
+        if resourceForkSize >= 0 {
+            attributes.hasResourceFork = true
+        } else if errno != ENOATTR && errno != ENOTSUP {
+            attributes.hasAdditionalMetadata = true
+        }
+        func bestEffort(_ name: String, limit: Int) -> Data? {
+            do {
+                switch try readOptionalAttribute(name, from: fd, limit: limit) {
+                case .missing:
+                    return nil
+                case let .value(data):
+                    return data
+                case .unavailable:
+                    attributes.hasAdditionalMetadata = true
+                    return nil
+                }
+            } catch {
+                attributes.hasAdditionalMetadata = true
+                return nil
+            }
+        }
         // Compression is an on-disk representation, handled by normal reads/writes.
         var names = [UInt8](repeating: 0, count: 16 * 1024)
         var remainingBytes = 1024 * 1024
@@ -710,24 +862,35 @@ package enum OriginalFileWriter {
         if count == 0 { return attributes }
         if count < 0 {
             if errno == ENOTSUP { return attributes }
-            if errno == ERANGE { return attributes }
+            attributes.hasAdditionalMetadata = true
             return attributes
         }
-        guard count <= names.count, names[count - 1] == 0 else { return attributes }
+        guard count <= names.count, names[count - 1] == 0 else {
+            attributes.hasAdditionalMetadata = true
+            return attributes
+        }
         for name in names.prefix(count - 1).split(separator: 0, omittingEmptySubsequences: false) {
-            guard let key = String(bytes: name, encoding: .utf8), !key.isEmpty else { continue }
+            guard let key = String(bytes: name, encoding: .utf8), !key.isEmpty else {
+                attributes.hasAdditionalMetadata = true
+                continue
+            }
             if isVolatileSystemOrSyncAttribute(key) { continue }
+            if key == resourceForkName { attributes.hasResourceFork = true }
             if key == finderTagsName, attributes.finderTags == nil {
-                attributes.finderTags = try? readOptionalAttribute(finderTagsName, from: fd, limit: 64 * 1024)
+                attributes.finderTags = bestEffort(finderTagsName, limit: 64 * 1024)
             } else if key == finderInfoName, attributes.finderInfo == nil {
-                attributes.finderInfo = try? readOptionalAttribute(finderInfoName, from: fd, limit: 32)
-            } else if key == quarantineName, attributes.quarantine == nil {
-                attributes.quarantine = try? readOptionalAttribute(quarantineName, from: fd, limit: 4 * 1024)
+                attributes.finderInfo = bestEffort(finderInfoName, limit: 32)
+            } else if key == quarantineName {
+                if !strictQuarantine, attributes.quarantine == nil {
+                    attributes.quarantine = bestEffort(quarantineName, limit: 4 * 1024)
+                }
             } else if remainingBytes > 0 {
-                if let bytes = try? readOptionalAttribute(key, from: fd, limit: remainingBytes) {
+                if let bytes = bestEffort(key, limit: remainingBytes) {
                     attributes.extra[Data(name)] = bytes
                     remainingBytes -= bytes.count
                 }
+            } else {
+                attributes.hasAdditionalMetadata = true
             }
         }
         return attributes
@@ -795,21 +958,24 @@ package enum OriginalFileWriter {
         }
     }
 
-    private static func readOptionalAttribute(_ name: String, from fd: Int32, limit: Int) throws -> Data? {
+    private static func readOptionalAttribute(
+        _ name: String, from fd: Int32, limit: Int
+    ) throws -> OptionalAttributeRead {
         let size = fgetxattr(fd, name, nil, 0, 0, 0)
         if size < 0 {
-            if errno == ENOATTR || errno == ENOTSUP { return nil }
+            if errno == ENOATTR || errno == ENOTSUP { return .missing }
             throw SaveError.unsupportedMetadata(.attributes)
         }
-        guard size <= limit else { return nil }
+        guard size <= limit else { return .unavailable }
         var bytes = Data(count: size)
         let read = bytes.withUnsafeMutableBytes { fgetxattr(fd, name, $0.baseAddress, $0.count, 0, 0) }
         if read < 0 {
-            if errno == ENOATTR || errno == ERANGE || errno == ENOTSUP { return nil }
+            if errno == ENOATTR || errno == ENOTSUP { return .missing }
+            if errno == ERANGE { return .unavailable }
             throw SaveError.unsupportedMetadata(.attributes)
         }
-        guard read == size else { return nil }
-        return bytes
+        guard read == size else { return .unavailable }
+        return .value(bytes)
     }
 
     private static func readAttribute(_ name: String, from fd: Int32, limit: Int) throws -> Data {
@@ -861,7 +1027,8 @@ package enum OriginalFileWriter {
         }
         if current.st_size != staged.st_size { return .newSize }
         if current.st_uid != staged.st_uid || current.st_mode & S_IFMT != S_IFREG ||
-            current.st_mode & 0o7111 != staged.st_mode & 0o7111 {
+            current.st_mode & 0o7111 != staged.st_mode & 0o7111 ||
+            (current.st_mode & 0o022) & ~(staged.st_mode & 0o022) != 0 {
             return .newPermissions
         }
         return nil
@@ -903,7 +1070,7 @@ package enum OriginalFileWriter {
         }
         let current = SelectedTextFile.Version(named)
         guard current.identifiesSameFileNode(as: expected) else { throw SaveError.replacementFailed }
-        guard current.matchesPinnedContent(of: expected) else { throw SelectedTextFile.ReadError.changedWhileReading }
+        guard current == expected else { throw SelectedTextFile.ReadError.changedWhileReading }
     }
 
     private static func matchesContent(_ expected: SelectedTextFile.Version, name: String, in parent: Int32) -> Bool {
