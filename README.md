@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  macOS 26 以降（Apple シリコン） · SwiftUI / AppKit / TextKit 2 · <a href="https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.3">v10.4.3</a>
+  macOS 26 以降（Apple シリコン） · SwiftUI / AppKit / TextKit 2 · <a href="https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.5">v10.4.5</a>
 </p>
 
 <p align="center">
@@ -74,16 +74,16 @@
 
 Apple シリコン搭載 Mac、macOS 26 以降で利用できます。
 
-1. [GitHub Releases（v10.4.3）](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.3) から `HazakuraEditorX-10.4.3-build10-macos-arm64.dmg` をダウンロードします。
+1. [GitHub Releases（v10.4.5）](https://github.com/lero003/hazakura-editor-x/releases/tag/v10.4.5) から `HazakuraEditorX-10.4.5-build12-macos-arm64.dmg` をダウンロードします。
 2. DMG を開き、**Hazakura Editor X** を「アプリケーション」フォルダへドラッグしてください。
 
 既存の Markdown・テキストファイルはそのまま開けます。Shift-JIS / EUC-JP の原稿は文字コードを指定して開けます。別のアプリで編集中の原稿は、保存を済ませてから Hazakura Editor X で開いてください。
 
-## v10.4.3 の変更点
+## v10.4.5 の変更点
 
-macOS が上書き時にファイルの由来情報を更新すると、本文が正しく保存されても `[S08/oldProvenance]` と表示され、そのタブから保存を続けられなくなる問題を修正しました。
+Google Drive などの同期フォルダや macOS の属性変化で起きていた保存失敗・保存停止を抜本的に見直し、本文バイトや実行ファイル・権限の保護を維持したまま安定して保存できるようにしました。あわせて、`v10.4.4-rc.11` までのプレビュー・検索・章移動・整形・HTML 書き出しの改善を含みます。
 
-詳細は [v10.4.3 リリースノート](docs/releases/v10.4.3.md) と [変更履歴](CHANGELOG.md) をご覧ください。
+詳細は [v10.4.5 リリースノート](docs/releases/v10.4.5.md) と [変更履歴](CHANGELOG.md) をご覧ください。
 
 ## 開発とビルド
 
